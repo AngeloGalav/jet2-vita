@@ -21,7 +21,7 @@ extern CActMan * g_lpActMan;
 extern "C" int * HostSequenceMethod(CActBase * sequence);   // CActSequence::m_NextMethod (src/JSRF/Event/HostGlue.cpp)
 
 enum {
-	GLOBAL_CHAPTER = 2, GLOBAL_MISSION = 3, GLOBAL_CHARID_P1 = 13, GLOBAL_TITLEMENUSELECTION = 460,
+	GLOBAL_CHAPTER = 2, GLOBAL_MISSION = 3, GLOBAL_MENUMISSION = 6, GLOBAL_CHARID_P1 = 13, GLOBAL_SPAWNPOS = 77, GLOBAL_TITLEMENUSELECTION = 460,
 	SEQUENCE_LOADLOGOS = 6, SEQUENCE_WAITLOGOS = 8, SEQUENCE_PREPARETITLE = 10, SEQUENCE_HANDLETITLEMENU = 14,
 	SEQUENCE_STORYMISSION = 28, TITLE_VSMENU = 2,
 };
@@ -47,27 +47,36 @@ static void NetFlow() {
 
 // Each frame: the logos become New Game from the title, and the mission it is about to create becomes the one asked for;
 // or, without a mission, the logos are taken as shown (waiting for them to end hides the loading mark, then the title).
-static int s_startAt, s_startChapter, s_startMission;
+static int s_startOnline, s_startMission;
 
-// The New Game the title is about to begin is of this mission (a player who joined a game begins where its host is:
-// src/JSRF/Menu/NetLobby.cpp)
-extern "C" void HostStartAt(int chapter, int mission) {
-	s_startAt = 1;
-	s_startChapter = chapter;
+// The New Game the title is about to begin is an online game's (src/JSRF/Menu/NetLobby.cpp): every player of one is in
+// the same game, the story over with everything open (HostNetWorld there), and begins it as a loaded game begins,
+// choosing a character (mission 97), then at the first start point of this mission of chapter 9: 0 the Garage, or
+// the mission the host is in for a player who joined.
+extern "C" void HostNetWorld(void);
+extern "C" void HostStartOnline(int mission) {
+	s_startOnline = 1;
 	s_startMission = mission;
+	// JSRF_NET_MISSION (tools/nettest.py --roam): the host's game begins in this mission, not the Garage, so that a
+	// test has its host in a stage without playing the way there
+	if (const char * test = getenv("JSRF_NET_MISSION")) s_startMission = atoi(test);
 }
 
 void HostSkipToMission() {
 	static const char * value = getenv("JSRF_START");
 	static int step = 0, chapter = 1, mission = 0, character = 6;
 	if (net::Session()) { NetFlow(); return; }
-	if (s_startAt && g_lpActMan) {
+	if (s_startOnline && g_lpActMan) {
 		CActBase * sequence = g_lpActMan->GetAction((eACTID)0);
 		if (sequence && *HostSequenceMethod(sequence) == SEQUENCE_STORYMISSION) {
-			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHAPTER, s_startChapter);
-			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_MISSION, s_startMission);
-			HostLog("starting chapter %d mission %d, where the host is", s_startChapter, s_startMission);
-			s_startAt = 0;
+			HostNetWorld();
+			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHAPTER, 9);
+			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_MISSION, 97);
+			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_MENUMISSION, s_startMission);
+			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_SPAWNPOS, 0);
+			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHARID_P1, 0xFFFFFFFF);
+			HostLog("starting the online game in mission %d", s_startMission);
+			s_startOnline = 0;
 		}
 	}
 	if (!value || step == 2 || !g_lpActMan) return;
@@ -156,6 +165,7 @@ bool HostPlaying() {
 // the hold completes is told to skip, and a new hold needs start let go first. Authentic keeps the original's press.
 double HostGameSeconds();   // host/device.cpp
 extern "C" int HostAutoSkip(void);
+extern "C" int HostNetState(void);   // host/net.cpp: 1 hosting, 3 joined
 static const double HOLD = 1.0;
 static double s_skipAsked = -1, s_holdFrom = -1, s_skipAt = -1, s_letGo = -1, s_fill;
 static bool s_waitRelease;
@@ -163,6 +173,7 @@ static bool s_waitRelease;
 extern "C" int HostSkipEvent(int startHeld) {
 	if (HostAutoSkip()) return 1;
 	if (g_options.authentic) return 0;
+	if (HostNetState() == 1 || HostNetState() == 3) return 1;   // an online game has no scenes: nobody waits for one
 	double now = HostGameSeconds();
 	s_skipAsked = now;
 	if (now == s_skipAt) return 1;

@@ -21,6 +21,7 @@
 #include <vector>
 #include "host.h"
 #include "dsp56300.h"
+#include "video.h"
 
 namespace {
 
@@ -182,6 +183,7 @@ struct Buffer {
 	HrtfEar ears[2], previousEars[2];
 	int hrtfFade = 0;  // samples of the cross-fade from the previous filters left
 	bool hrtfLoaded = false;
+	bool hrtfFlat = false;  // loaded with the HRTF off: each ear's level and delay alone
 
 	// the voice's state
 	long long cursor = 0;  // the frame the play cursor is at
@@ -812,8 +814,25 @@ void ConvertPitch(Buffer & b) {
 // the largest gain of any of the 2222 filters is 5.8, which those three bits hold without limiting.
 float Coefficient(BYTE c) { return ((c & 0x80) ? -(float)(c & 0x7F) : (float)c) * (1.0f / 1024.0f); }
 
+// How loud a filter leaves the body of a sound: its gain over 250 Hz to 2 kHz.
+float FilterLevel(const HrtfFilter & f) {
+	static const float bands[] = { 250.0f, 500.0f, 1000.0f, 2000.0f };
+	float power = 0.0f;
+	for (float hz : bands) {
+		float w = 2.0f * (float)PI * hz / RATE, re = 0.0f, im = 0.0f;
+		for (int i = 0; i < 31; i++) {
+			float c = Coefficient(f.coefficients[i]);
+			re += c * cosf(w * i);
+			im -= c * sinf(w * i);
+		}
+		power += re * re + im * im;
+	}
+	return sqrtf(power / (float)std::size(bands));
+}
+
 // CMcpxVoiceClient::LoadHrtfFilter: the pair to the voice's other filter, which the mixer fades over to. The ear
-// away from the source hears it later, by its filter's delay.
+// away from the source hears it later, by its filter's delay. With the HRTF off (jsrf.ini's hrtf=0) each ear has its
+// filter's level and delay and none of its colour: the sound is as loud and from the same side, and not muffled.
 void LoadHrtfFilter(Buffer & b, bool snap) {
 	HrtfPair pair = b.filterPair;
 	if (b.params3D.mode == MODE_DISABLE || !pair.left) pair = { &s_hrtfDisabled, &s_hrtfDisabled };
@@ -825,6 +844,14 @@ void LoadHrtfFilter(Buffer & b, bool snap) {
 	}
 	next[0].delay = itd > 0 ? itd : 0;
 	next[1].delay = itd < 0 ? -itd : 0;
+	b.hrtfFlat = !g_options.hrtf;
+	if (b.hrtfFlat) {
+		const HrtfFilter * filters[2] = { pair.left, pair.right };
+		for (int ear = 0; ear < 2; ear++) {
+			memset(next[ear].taps, 0, sizeof next[ear].taps);
+			next[ear].taps[0] = FilterLevel(*filters[ear]);
+		}
+	}
 	if (snap || !b.hrtfLoaded) {
 		b.hrtfFade = 0;
 	} else {
@@ -1091,6 +1118,7 @@ void MixVoice(Buffer & b, float bins[BINS][FRAME]) {
 	bool spatial = Is3D(b);
 	float ears[2][FRAME], reverb[FRAME];
 	if (spatial) {
+		if (b.hrtfLoaded && b.hrtfFlat == g_options.hrtf) LoadHrtfFilter(b, false);  // the setting changed: fade over
 		float directA = b.directIir * (1.0f / 65536.0f), reverbA = b.reverbIir * (1.0f / 65536.0f);
 		for (int i = 0; i < FRAME; i++) {
 			float in = source[0][i];

@@ -6,7 +6,8 @@ The launcher's distances (host/window.cpp):
   stage objects' 400 and 500, the walkers' and enemies' fades, the pickups', the effects', the particles', the tag
   marks'), multiplied by DrawScale(), the units over the original's 500, up to 44;
 - the visibility list ("visibilitylist"): the stage's lists of what can be seen from each region decide which regions are
-  drawn, as the original; off, every region is (DrawAll). The lists were made for the original's reach and are wrong in
+  drawn, as the original; off, every region that some list shows is (DrawAll: a region in no list is never seen in the
+  original, and the Garage keeps a blank white wall in one). The lists were made for the original's reach and are wrong in
   places even at it (in the skyscraper district a tower and the lights beyond Gum). The game's logic keeps to them either
   way (JSRF/Files/StageBin.cpp's g_regionsInSight).
 The fog is the original's whatever they are; the launcher's No fog (host/device.cpp) takes it away.
@@ -28,7 +29,7 @@ inline float DrawScale() {
 	return f < 1.0f ? 1.0f : f;
 }
 
-// every region of the stage drawn: the launcher's visibility list off
+// every region of the stage that some list shows drawn: the launcher's visibility list off
 extern "C" int HostVisibilityList(void);
 inline bool DrawAll() {
 	return !HostVisibilityList();

@@ -45,7 +45,7 @@ extern "C" int HostTitleOnlineDrawn(void);   // host/textures.cpp
 float TextStringWidth(float scaleFactor, char * text);
 BOOL NetLobbyAvailable();
 BOOL NetLobbyOpen();
-void NetLobbyShow(BOOL canLoad);
+void NetLobbyShow();
 BOOL NetLobbyInput();
 BOOL NetLobbyWaiting();
 int NetLobbyStart();
@@ -244,8 +244,8 @@ void CTitleScreen::RunTitleMenu() {
 		this->lastDirection = 0;
 		return;
 	}
-	// port: Multiplayer begins the game, as New Game or Load Game chosen here does: its host's choice, or a new game
-	// where the host is for a player who joined
+	// port: Online begins its game, as New Game chosen here does (host/start.cpp makes it the online game): when its
+	// host chooses Start, or for a player who joined
 	int begin = NetLobbyStart();
 	if (begin >= 0) {
 		this->menuCursor = begin;
@@ -263,7 +263,7 @@ void CTitleScreen::RunTitleMenu() {
 		this->stateFrames = 0;
 		this->lastDirection = 0;
 		// waiting for the host: nothing else to choose here (and only then: B has just closed it otherwise)
-		if (!NetLobbyOpen() && NetLobbyWaiting()) NetLobbyShow(this->saveExists != 0);
+		if (!NetLobbyOpen() && NetLobbyWaiting()) NetLobbyShow();
 		return;
 	}
 	for (UINT i = 0; i < 4; i++) {
@@ -327,7 +327,7 @@ void CTitleScreen::RunTitleMenu() {
 				}
 			}
 			if (this->menuCursor == 3) {
-				NetLobbyShow(this->saveExists != 0);
+				NetLobbyShow();
 				this->lastDirection = 0;
 				return;
 			}

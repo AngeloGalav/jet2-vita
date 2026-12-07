@@ -1,9 +1,10 @@
-/* JSRF PC port: Multiplayer, the title menu's fourth entry (CTitleScreen draws and reads it, as it does the settings).
+/* JSRF PC port: Online, the title menu's fourth entry (CTitleScreen draws and reads it, as it does the settings).
 
-Host: the game's code is shown (three words, host/net.cpp), and the host begins to play from here, New Game or Load
-Game; B stops hosting, so a game is hosted exactly when its host went into play from this menu. Join: the host's
-code is typed or pasted, and the player begins a new game in the mission the host is in, as soon as the host is in
-play (NetLobbyStart).
+Every player of an online game is in the same game, which is no save's: the story is over, and every stage and
+character is open (HostNetWorld). Host: the game's code is shown (three words, host/net.cpp), and the host begins to
+play from here with Start; B stops hosting, so a game is hosted exactly when its host went into play from this menu.
+Join: the host's code is typed or pasted, and the player begins in the stage the host is in, at its first start
+point (NetLobbyStart).
 The players who are in the same place see each other there (Player/NetGhost.cpp). */
 
 #include <stdio.h>
@@ -13,6 +14,7 @@ The players who are in the same place see each other there (Player/NetGhost.cpp)
 #include "../Menu/RoboyMenuFull.hpp"
 #include "../Hud/CTextBox.hpp"
 #include "../Event/CEventCamera.hpp"
+#include "../Files/SaveData.hpp"
 
 extern "C" {
 int  HostNetAvailable(void);                 // host/net.cpp: not in Classic
@@ -30,8 +32,9 @@ int  HostNetMember(int n);                   // the id of the host's nth player,
 int  HostNetKick(int id);
 int  HostNetLobby(char * text, int size);    // 0 closed, 1 hosting, 2 joining, 3 joined, 4 starting, 5 failed
 int  HostNetState(void);                     // the same, without the lobby's work
-int  HostNetFollow(int * chapter, int * mission);   // the joiner's: the host is in play there (once)
-void HostStartAt(int chapter, int mission);  // host/start.cpp
+int  HostNetFollow(int * mission);           // the joiner's: the mission the host is in (once)
+void HostStartOnline(int mission);           // host/start.cpp
+void HostNetWorld(void);
 int  HostNetCode(char * text, int size);     // the code of the game hosted, in words
 void HostNetEntry(int open);                 // the host's code, typed
 int  HostNetEntryText(char * text, int size);
@@ -44,34 +47,47 @@ static int s_selected, s_heldFor;
 static char s_note[64];
 static BOOL s_browse;            // the list of public games is shown
 static char s_games[10][48];
-static BOOL s_canLoad;           // there is a save: the host may load it
-static int s_begin = -1;         // the title's entry the host chose here: 0 New Game, 1 Load Game
+static BOOL s_begin;             // the host chose Start here
 
 BOOL NetLobbyAvailable() { return HostNetAvailable() != 0; }
 BOOL NetLobbyOpen() { return s_open; }
 
-// A player who joined a game: the title waits here for the host to be in play (TRUE: it does not go to its demo)
+// A player who joined a game: the title waits here to hear where the host is (TRUE: it does not go to its demo)
 BOOL NetLobbyWaiting() { return HostNetState() == 3; }
 
-// The title's entry to begin now, or -1: the host's choice of New Game or Load Game, made here so that the game is
-// hosted from this menu and nowhere else; or, for a player who joined, New Game where the host is, as soon as the
-// host is in play (host/start.cpp makes the new game's mission the host's).
+// The save data of the online game, the same for every player: the story over (chapter 9, where every stage is
+// open), every character to play as, and everything the story does once done: the characters' challenges met
+// (globals 10 to 17), the first visits made (1, 21 to 28), the tutorials open and taken (specials 384 to 396 and 416
+// to 428), the stages on the map and what a stage says once (450 to 479, 499 to 502), every scene seen. The numbers
+// are the flags the missions of Media\Mission write. The tapes, challenges, souls and graffiti are as a new game's.
+void HostNetWorld(void) {
+	static const short global[][2] = { { 1, 1 }, { 10, 17 }, { 21, 28 } };
+	static const short special[][2] = { { 384, 396 }, { 416, 428 }, { 450, 479 }, { 499, 502 } };
+	g_SaveData.Reset();
+	g_SaveData.m_SaveData.m_dwReturnChapterNo = 9;
+	for (int c = ePLAYERCHARID_BEAT; c <= ePLAYERCHARID_ZEROBEAT; c++) g_SaveData.UnlockCharacter((ePLAYERCHARID)c);
+	for (int r = 0; r < 3; r++)
+		for (int f = global[r][0]; f <= global[r][1]; f++) g_SaveData.WriteStateFlagUnpacked(eFLAGLIST_GLOBAL, f, 1);
+	for (int r = 0; r < 4; r++)
+		for (int f = special[r][0]; f <= special[r][1]; f++) g_SaveData.WriteStateFlagUnpacked(eFLAGLIST_SPECIAL, f, 1);
+	for (int e = 0; e < 16; e++) g_SaveData.m_SaveData.m_dwEventsSeen[e] = 0xFFFFFFFF;
+}
+
+// The title's entry to begin now (0, New Game: host/start.cpp makes it the online game), or -1: the host chose Start
+// here, so that the game is hosted from this menu and nowhere else, and begins in the Garage; or a player who joined
+// has heard where the host is, and begins in that stage.
 int NetLobbyStart() {
-	int chapter, mission, begin = s_begin;
-	s_begin = -1;
-	if (begin >= 0 && HostNetState() == 1) {
-		s_open = FALSE;
-		return begin;
-	}
-	if (!HostNetFollow(&chapter, &mission)) return -1;
-	HostStartAt(chapter, mission);
+	int mission = 0;
+	BOOL begin = s_begin;
+	s_begin = FALSE;
+	if (!(begin && HostNetState() == 1) && !HostNetFollow(&mission)) return -1;
+	HostStartOnline(mission);
 	s_open = FALSE;
 	return 0;
 }
 
-void NetLobbyShow(BOOL canLoad) {
+void NetLobbyShow() {
 	s_open = TRUE;
-	s_canLoad = canLoad;
 	s_selected = 0;
 	s_heldFor = 0;
 	s_note[0] = 0;
@@ -80,15 +96,14 @@ void NetLobbyShow(BOOL canLoad) {
 }
 
 // The rows of each state, and what A does on them
-enum { ROW_HOST, ROW_JOIN, ROW_PUBLIC, ROW_FIND, ROW_NEW, ROW_LOAD, ROW_COPY, ROW_LEAVE, ROW_REFRESH,
+enum { ROW_HOST, ROW_JOIN, ROW_PUBLIC, ROW_FIND, ROW_START, ROW_COPY, ROW_LEAVE, ROW_REFRESH,
        ROW_GAME, ROW_KICK = ROW_GAME + 10 };
 static char s_kick[7][24];
 static int Rows(int state, const char ** rows, int * what) {
 	int count = 0;
 	switch (state) {
 	case 1:
-		rows[count] = "New Game", what[count++] = ROW_NEW;
-		if (s_canLoad) rows[count] = "Load Game", what[count++] = ROW_LOAD;
+		rows[count] = "Start", what[count++] = ROW_START;
 		rows[count] = "Copy the code", what[count++] = ROW_COPY;
 		for (int n = 0; n < 7 && HostNetMember(n) >= 0; n++) {
 			sprintf(s_kick[n], "Remove Player %d", HostNetMember(n) + 1);
@@ -124,8 +139,7 @@ static void Choose(int what) {
 	else if (what == ROW_JOIN) HostNetEntry(1);
 	else if (what == ROW_PUBLIC) HostNetHostPublic();
 	else if (what == ROW_FIND || what == ROW_REFRESH) { s_browse = TRUE; HostNetBrowse(); }
-	else if (what == ROW_NEW) s_begin = 0;
-	else if (what == ROW_LOAD) s_begin = 1;
+	else if (what == ROW_START) s_begin = TRUE;
 	else if (what == ROW_COPY) { HostNetCopy(); strcpy(s_note, "Copied."); }
 	else if (what == ROW_LEAVE) HostNetCancel();
 	else if (what >= ROW_KICK) HostNetKick(HostNetMember(what - ROW_KICK));
@@ -221,8 +235,7 @@ void NetLobbyOverlay() {
 	if (HostNetCode(code, sizeof code)) {
 		Text(70.0f, y, 0xFFFFFFFF, 0.5f, "LOBBY CODE:");
 		Text(70.0f, y + 26.0f, 0xFFFFA000, 0.8f, code);
-		Text(70.0f, y + 62.0f, 0xFFFFFFFF, 0.5f, "Start your game first, then send the code.");
-		y += 92.0f;
+		y += 70.0f;
 	}
 	if (s_browse && (state == 0 || state == 5)) {
 		char row[48];

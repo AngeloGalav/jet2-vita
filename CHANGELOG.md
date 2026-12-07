@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.6.3 (2026-12-07)
+
+- **Online is one shared world:** no more New Game or Load Game. **Host**, **Start**, and everyone plays in the same finished-story game with every stage and all 24 characters open. Your own saves are not used or touched.
+- **You join on the host's map:** joining puts you at the entrance of the stage the host is in right now. If the host has not started yet, you start in the Garage straight away instead of waiting.
+- **No cutscenes online:** story scenes are skipped while you host or are joined.
+- **Return to Title:** press X on the pause screen in a story mission.
+- **HRTF setting:** sound effects sounded muffled, as they do on the Xbox, whose 3D sound filter dulls them. Turn **HRTF** off in Settings or the launcher for clear effects that still come from the right direction.
+- **Fixed:** the effect volume did nothing.
+- **Fixed:** joining a host who had picked a character and gone to a stage put you in the Garage.
+- **Fixed:** mystery tapes and graffiti souls showing as a black box.
+- **Fixed:** a blank white wall across the Garage with the visibility list off.
+- **Fixed:** Windows Defender removing the launcher. The launcher no longer writes the game's icon into the exes, so they keep a plain icon in Explorer; the windows still show the game's icon.
+- **Update to play online:** multiplayer in this version only connects to other players on v0.6.3.
+
 ## v0.6.2 (2026-12-07)
 
 - **Fixed:** joining a host who loaded a save sat at "Waiting for the host to start playing..." forever. You now land in the host's game.

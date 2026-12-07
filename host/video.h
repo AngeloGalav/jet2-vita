@@ -31,6 +31,7 @@ struct HostOptions {
 	// without freelook, with no picture of the scene smoothed and no frame left out: a frame the GPU is late with slows
 	// the game down, as on the Xbox. Fullscreen stays the player's choice (the 640x480 picture scaled to the screen).
 	bool authentic = false;
+	bool hrtf = true;           // a 3D sound through the Xbox's filters of its direction (host/sound.cpp); off: their level and delay alone, none of their colour
 	char lobby[160] = "";          // lobby=: the address of the list of public games (tools/lobbylist.py), none: no list
 	char lobbyName[32] = "";       // lobbyname=: what this machine's public game is called in it
 };

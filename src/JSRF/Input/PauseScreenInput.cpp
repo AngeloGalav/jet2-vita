@@ -10,6 +10,10 @@ CPauseScreen, 0x00078B50-0x00079740.
 // port: the settings on the pause screen (Menu/PauseSettings.cpp)
 BOOL PauseSettingsInput();
 void PauseSettingsShow();
+// port: Return to Title (Menu/PauseSettings.cpp); the words are CUncoveredPauseMenu.cpp's
+#include <stdio.h>
+BOOL PauseTitleOffered();
+extern char ** g_uncoveredMenuTexts[5];
 
 
 // Address: 0x00078B50
@@ -442,6 +446,18 @@ void CPauseScreen::ReadInput() {
 	if (PauseSettingsInput()) return;
 	if (this->page == 0 && (g_activeControllerInput_MAYBE.pressedButtonMask & 0x40)) {   // Y
 		PauseSettingsShow();
+		return;
+	}
+	// port: X asks "Return to Title?" in the box Retry asks in; CPauseScreen::Exec0CoveredPause's state 8 takes the
+	// answer. The words are the versus menu's entry, in the game's language.
+	if (this->page == 0 && PauseTitleOffered() && (g_activeControllerInput_MAYBE.pressedButtonMask & 0x20)) {   // X
+		char prompt[64];
+		int language = g_Language.Get();
+		sprintf(prompt, "%s%s", g_uncoveredMenuTexts[language][3], language == 0 ? "\201H" : "?");
+		playSound(eSFXFILE_SYS, 0, NULL);
+		this->state = 8;
+		this->closed = 0;
+		new CChoiceBox(this, eACTID_NOTINDEXED, (eACTFLAG)0x100, (int *)&this->closed, (int *)&this->choice, 0, prompt, 0);
 		return;
 	}
 	if (g_activeControllerInput_MAYBE.pressedButtonMask & 4) {

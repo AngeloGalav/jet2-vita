@@ -2073,7 +2073,6 @@ int HostNetLobby(char * text, int size) {
 		break;
 	case JOINED:
 		t = "Connected. Players: " + std::to_string(s_joinedPlayers) + " of " + std::to_string(ROAMERS) + "\n";
-		if (!s_followed) t += "Waiting for the host to start playing...\n";
 		break;
 	case STARTING: t = "Starting...\n"; break;
 	case FAILED: t = s_failure + "\n"; break;
@@ -2147,19 +2146,6 @@ void HostNetGhostSend(const NetGhostState * mine) {
 		return;
 	}
 	if (net::Session() || echo) return;
-	// JSRF_NET_AUTO=host|join (tools/nettest.py --roam): what the title's Multiplayer does, without it
-	static const char * automatic = getenv("JSRF_NET_AUTO");
-	static double tried;
-	if (automatic && (s_lobby == CLOSED || s_lobby == FAILED) && now - tried > 0.5) {
-		tried = now;
-		if (!strcmp(automatic, "host")) HostNetHost();
-		else if (!strcmp(automatic, "public")) HostNetHostPublic();
-		else if (!strcmp(automatic, "find")) {   // the first game of the list, once the list has one
-			if (!s_games.empty()) HostNetJoinGame(0);
-			else if (!s_browsing) HostNetBrowse();
-		}
-		else HostNetJoin();
-	}
 	if (s_lobby == HOSTING || s_lobby == JOINING) AskStun();
 	Roam(now);
 	ListTick(now);
@@ -2240,25 +2226,22 @@ void HostNetEntryJoin(void) {
 	JoinCode(s_entry, false);
 }
 
-// The joiner's, asked by its title: where the host's player is, once for each game joined (the joiner's game begins
-// there). Not before the host is in play, and only a mission of play that this disc has: the number is the host's.
-int HostNetFollow(int * chapter, int * mission) {
+// The joiner's, asked by its title, once for each game joined: the mission of the online game (chapter 9) the joiner
+// begins in, the one the host's player is in. Not before the host has said where it is; the Garage (0) when the host
+// is not in play yet or is in no stage of its own (a Garage's menu, a scene, a challenge's mission, which are not
+// multiples of 5), or in one this disc does not have: the number is the host's.
+int HostNetFollow(int * mission) {
 	if (s_lobby != JOINED || s_followed) return 0;
 	for (Remote & r : s_remotes) {
 		if (r.id != 1 || r.states.empty()) continue;   // the host
-		int place = r.states.back().second.place;
-		static int told = -2;
-		if (place != told) Log("the host says it is at %d", told = place);
-		// (94, 95 and 97 are a chapter's Garage, where a loaded game begins; 96, 98 and 99 are scenes)
-		int number = place % 1000;
-		if (place < 0 || place / 1000 > 9 || number == 96 || number >= 98) return 0;
-		wchar_t name[40];
-		swprintf(name, 40, L"Media\\Mission\\mssn%02d%02d.bin", place / 1000, place % 1000);
-		if (GetFileAttributesW((HostDataFolder() + name).c_str()) == INVALID_FILE_ATTRIBUTES) return 0;
+		int place = r.states.back().second.place, number = place % 1000;
 		s_followed = true;
-		*chapter = place / 1000;
-		*mission = place % 1000;
-		Log("the host is in chapter %d mission %d", *chapter, *mission);
+		*mission = 0;
+		wchar_t name[40];
+		swprintf(name, 40, L"Media\\Mission\\mssn09%02d.bin", number);
+		if (place / 1000 == 9 && number < 94 && number % 5 == 0 &&
+		    GetFileAttributesW((HostDataFolder() + name).c_str()) != INVALID_FILE_ATTRIBUTES) *mission = number;
+		Log("the host is at %d: beginning in mission %d", place, *mission);
 		return 1;
 	}
 	return 0;

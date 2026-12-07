@@ -154,6 +154,7 @@ static void ReadOptions() {
 		else if (!strcmp(line, "msaa")) g_options.msaa = value;
 		else if (!strcmp(line, "renderscale")) g_options.renderScale = value;
 		else if (!strcmp(line, "vsync")) g_options.vsync = value != 0;
+		else if (!strcmp(line, "hrtf")) g_options.hrtf = value != 0;
 		else if (!strcmp(line, "language")) g_options.language = value;
 		else if (!strcmp(line, "nofog")) g_options.noFog = value != 0;
 		else if (!strcmp(line, "anisotropy")) g_options.anisotropy = value;
@@ -211,6 +212,7 @@ static void ReadOptions() {
 		g_options.renderScale = 100;
 		g_options.vsync = false;
 		g_options.hdr = false;
+		g_options.hrtf = true;
 		g_options.language = -1;
 	}
 #ifndef _WIN64
@@ -273,8 +275,8 @@ void HostCreateWindow() {
 	wc.hInstance = GetModuleHandleA(nullptr);
 	wc.lpszClassName = "jsrf";
 	wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-	// the icon is the game's title image: the launcher writes it into the exe from the disc; in one that has not been
-	// given it (started without the launcher), from the disc here
+	// the icon is the game's title image, made from the disc here (an exe that an older launcher wrote it into has it
+	// as resource 1)
 	wc.hIcon = LoadIconA(wc.hInstance, MAKEINTRESOURCEA(1));
 	RegisterClassA(&wc);
 	g_window = CreateWindowA("jsrf", "Jet2", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 640, 480,
@@ -404,7 +406,7 @@ static void SetIniValue(const char * key, int value) {
 // with the list off), 4 fog, 5 anisotropic filtering, 6 anti-aliasing,
 // 7 render scale, 8 vsync, 9 HDR, 10 HDR's white; and the Game page's camera: 11 freelook (the right stick's and the
 // mouse's), 12 the camera mode (what the mouse turns: Free the camera alone, Locked the skater with it), 13 the
-// mouse's sensitivity. Each takes effect at once and is written to jsrf.ini. Classic fixes them all.
+// mouse's sensitivity; and 14 the sound's HRTF (host/sound.cpp). Each takes effect at once and is written to jsrf.ini. Classic fixes them all.
 static const int s_anisotropies[] = { 1, 2, 4, 8, 16 };
 static const int s_samples[] = { 1, 2, 4, 8 };
 static const int s_scales[] = { 50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400 };
@@ -504,6 +506,10 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		g_options.mouseSens = std::clamp(g_options.mouseSens + direction, 1, 1000);   // any percent; held, it repeats
 		SetIniValue("mousesens", g_options.mouseSens);
 		break;
+	case 14:
+		g_options.hrtf = !g_options.hrtf;
+		SetIniValue("hrtf", g_options.hrtf);
+		break;
 	}
 }
 
@@ -538,6 +544,7 @@ extern "C" void HostGraphicsText(int item, char * text, int size) {
 	case 11: snprintf(text, size, g_options.freeLook ? "On" : "Off"); break;
 	case 12: snprintf(text, size, g_options.mouseLook == 2 ? "Locked" : g_options.mouseLook == 1 ? "Free" : "Off"); break;
 	case 13: snprintf(text, size, "%d%%", g_options.mouseSens); break;
+	case 14: snprintf(text, size, g_options.hrtf ? "On" : "Off"); break;
 	default: text[0] = 0;
 	}
 }

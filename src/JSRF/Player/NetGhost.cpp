@@ -17,6 +17,7 @@ this file alone (Exec0Default, Exec1Default, Exec1Event and the draw lists, Play
 #include "PlayerTick.hpp"
 #include "../Files/Files.hpp"
 #include "Motion.hpp"
+#include "../Mission/CMission.hpp"
 #include "../Core/KeyframeAnimation.hpp"
 
 Motion * NewAnimation(Motion * anim, UINT frames);
@@ -140,9 +141,15 @@ void NetGhostsTick() {
 	mine.place = -1;
 	CActBase * mission = g_lpActMan->GetAction(eACTID_MISSIONMANAGER);
 	// (a story's game only: the title plays a demo behind its menu, and a joiner is put where the host says it is)
-	CPlayer * me = mission && HostInStory() ? PlayerOfState(eACTID_SOMEPLAYERSTATE_MIN) : NULL;
+	CMission * running = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
+	CPlayer * me = mission && running && HostInStory() ? PlayerOfState(eACTID_SOMEPLAYERSTATE_MIN) : NULL;
 	if (me) {
-		mine.place = (int)(g_lpActMan->GetGlobal(eGLOBAL_CHAPTER) * 1000 + g_lpActMan->GetGlobal((eGLOBAL)3));
+		// The mission that is running, not the game's globals of it: a game that began by choosing a character
+		// (mission 97) keeps that number there whatever stage it went on to. A chapter's Garage is one place:
+		// mission 0, and 94, 95 and 97 for a game that began or came back there.
+		DWORD number = running->idDigits34;
+		if (number == 94 || number == 95 || number == 97) number = 0;
+		mine.place = (int)(running->chapter * 1000 + number);
 		mine.character = (int)g_lpActMan->GetGlobal(eGLOBAL_CHARID_P1);
 		mine.position[0] = me->position.x;
 		mine.position[1] = me->position.y;

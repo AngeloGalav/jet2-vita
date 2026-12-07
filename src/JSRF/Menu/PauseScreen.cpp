@@ -17,6 +17,9 @@ helpers and input handlers, its creator SpawnMenuFromFlags and two globals
 void PauseSettingsReset();
 BOOL PauseSettingsOpen();
 void PauseSettingsOverlay();
+// port: Return to Title, on X (PauseSettings.cpp, Input/PauseScreenInput.cpp)
+BOOL PauseTitleOffered();
+void DrawTitleHint();
 
 // Address: 0x00078520
 // Status: matching
@@ -166,6 +169,7 @@ void CPauseScreen::DrawListCoveredPause(unsigned) {
 	BOOL pause = g_lpActMan->GetAction(eACTID_PAUSESCREEN) == this;
 	if (!pause || !PauseSettingsOpen()) g_lpActMan->DrawChildren();
 	if (pause) PauseSettingsOverlay();
+	if (pause && !PauseSettingsOpen() && this->page == 0 && this->state == 3 && PauseTitleOffered()) DrawTitleHint();
 }
 
 // Address: 0x000777A0
@@ -505,6 +509,16 @@ void CPauseScreen::Exec0CoveredPause() {
 				this->state = 7;
 			} else {
 				this->page = 0;
+				this->state = 3;
+			}
+		}
+		break;
+	case 8:   // port: "Return to Title?" was asked (ReadInput); yes sets the global CMission::RunTransition leaves by
+		if (this->closed) {
+			if (!this->choice) {
+				g_lpActMan->SetGlobal((eGLOBAL)0x19D, 1);
+				this->state = 7;
+			} else {
 				this->state = 3;
 			}
 		}

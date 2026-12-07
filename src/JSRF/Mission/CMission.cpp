@@ -9811,6 +9811,15 @@ void CMission::RunTransition() {
 			nextSwitcherFunction = 0x6F;
 			return;
 		}
+		// port: the pause screen's Return to Title (X, Input/PauseScreenInput.cpp) leaves as the versus menu's entry
+		// of that name does (WaitUncoveredPauseClosed): the mission ends with no next one, and the sequence goes on
+		// to its step 10, PrepareTitle
+		if (g_lpActMan->GetGlobal((eGLOBAL)0x19D) != 0) {
+			g_lpActMan->setCoveredPauseNextFrame(FALSE);
+			g_lpActMan->SetGlobal((eGLOBAL)0x199, 10);
+			nextSwitcherFunction = 0x63;
+			return;
+		}
 		if (g_lpActMan->GetGlobal((eGLOBAL)0x19C) != 0) {
 			g_lpActMan->SetGlobal((eGLOBAL)0x199, 0x38);
 			nextSwitcherFunction = 0x63;

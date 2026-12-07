@@ -10,6 +10,7 @@ Options page keeps it. */
 #include "../Sound/TrtSoundXbox.hpp"
 #include "../Hud/CTextBox.hpp"
 #include "../Event/CEventCamera.hpp"
+#include "../Event/ActSequence.hpp"
 
 extern char ** g_optionsPageNames[5];
 extern "C" int HostDisplayWidth();
@@ -25,15 +26,15 @@ extern "C" unsigned long HostFrameNumber(void);   // host/device.cpp
 // The settings by number: vibration, music volume, effect volume, music shuffle, resolution, fullscreen, then the
 // launcher's graphics settings (GRAPHICS on, host/window.cpp's numbers after it): update rate, draw distance, object
 // draw distance, visibility list, fog, anisotropic filtering, anti-aliasing, render scale, vsync, HDR and how bright its
-// white is, freelook, the camera mode and the mouse's sensitivity. They are shown in
-// s_order: the original's three and the music shuffle, the camera's three, then the display and graphics ones (the
+// white is, freelook, the camera mode, the mouse's sensitivity and the sound's HRTF. They are shown in
+// s_order: the original's three, the music shuffle and the HRTF, the camera's three, then the display and graphics ones (the
 // rows from SEE_THROUGH on show the game behind them; those from DISPLAY on are the third group, the launcher's Display
 // page in its order, and from QUALITY on the fourth, the page's second half).
-static const int ITEMS = 20, GRAPHICS = 6, SEE_THROUGH = 4, DISPLAY = 7, QUALITY = 14, HDR_WHITE = GRAPHICS + 10, MOUSE_SENS = GRAPHICS + 13;
-static const int s_order[ITEMS] = { 0, 1, 2, 3, 17, 18, 19, 5, 4, 13, 6, 14, 15, HDR_WHITE, 12, 11, 7, 8, 9, 10 };
+static const int ITEMS = 21, GRAPHICS = 6, SEE_THROUGH = 5, DISPLAY = 8, QUALITY = 15, HDR_WHITE = GRAPHICS + 10, MOUSE_SENS = GRAPHICS + 13;
+static const int s_order[ITEMS] = { 0, 1, 2, 3, 20, 17, 18, 19, 5, 4, 13, 6, 14, 15, HDR_WHITE, 12, 11, 7, 8, 9, 10 };
 static const char * s_graphicsNames[ITEMS - GRAPHICS] = {
 	"Update Rate", "Draw Distance", "Object Draw Distance", "Draw Whole Stage", "Fog", "Anisotropic Filtering",
-	"Anti-aliasing", "Render Scale", "VSync", "HDR", "HDR Brightness", "Freelook", "Camera Mode", "Mouse Sensitivity"
+	"Anti-aliasing", "Render Scale", "VSync", "HDR", "HDR Brightness", "Freelook", "Camera Mode", "Mouse Sensitivity", "HRTF"
 };
 static BOOL s_open;
 static int s_selected;   // a row of s_order
@@ -170,6 +171,22 @@ void DrawSettingsHint() {
 	Text(40.0f, 444.0f, 0xFFFFFFFF, 0.6f, text);
 }
 
+// Return to Title, on the pause screen's X: offered in a story's mission, where the sequence waits for the mission to
+// end and then goes to the step the mission names (CActSequence::ReturnFromStoryOrVsMission). A tutorial or a test run
+// from the garage ends in the garage's menu whatever is named, so it is not offered there.
+BOOL PauseTitleOffered() {
+	CActSequence * sequence = (CActSequence *)g_lpActMan->GetAction((eACTID)0);
+	return sequence != NULL && sequence->m_NextMethod == eSEQUENCE_WaitEndStoryOrVsMission;
+}
+
+// "X  Title Screen" above the settings' hint, with the key that is X for a player on the keyboard
+void DrawTitleHint() {
+	const char * key = HostKeyHint(2);
+	char text[48];
+	sprintf(text, "%s  Title Screen", key ? key : "X");
+	Text(40.0f, 426.0f, 0xFFFFFFFF, 0.6f, text);
+}
+
 // Drawn by the pause screen, the title and the garage's menu, on the 640x480 picture: the settings in place of its
 // children while open, else the hint over them. Once a frame: the garage's menu is drawn twice in one, and its second
 // copy of the text overflowed the text renderer's buffers into stray letters.
@@ -194,10 +211,10 @@ void PauseSettingsOverlay() {
 		s_shuffleNames[shuffle <= 2 ? shuffle : 0], resolution, HostIsFullscreen() ? "On" : "Off"
 	};
 	char graphics[ITEMS - GRAPHICS][32];
-	Text(90.0f, 68.0f, 0xFFFFFFFF, 0.9f, "Settings");
+	Text(90.0f, 60.0f, 0xFFFFFFFF, 0.9f, "Settings");
 	for (int row = 0; row < ITEMS; row++) {
 		int i = s_order[row];
-		float y = 98.0f + row * 16.0f + (row >= SEE_THROUGH ? 8.0f : 0.0f) + (row >= DISPLAY ? 8.0f : 0.0f) + (row >= QUALITY ? 8.0f : 0.0f);
+		float y = 90.0f + row * 16.0f + (row >= SEE_THROUGH ? 8.0f : 0.0f) + (row >= DISPLAY ? 8.0f : 0.0f) + (row >= QUALITY ? 8.0f : 0.0f);
 		DWORD colour = row == s_selected ? 0xFFFFA000 : 0xFFFFFFFF;
 		if (i >= GRAPHICS && HostGraphicsLocked(i - GRAPHICS)) colour = (colour & 0x00FFFFFF) | 0x60000000;
 		const char * name = i < GRAPHICS ? g_optionsPageNames[g_Language.Get()][i] : s_graphicsNames[i - GRAPHICS];
@@ -215,8 +232,8 @@ void PauseSettingsOverlay() {
 	char keys[160];
 	if (up && down && left && right && y && b) {
 		sprintf(keys, "%s/%s Select    %s/%s Change    %s/%s Close", up, down, left, right, y, b);
-		Text(90.0f, 448.0f, 0xFFFFFFFF, 0.5f, keys);
+		Text(90.0f, 456.0f, 0xFFFFFFFF, 0.5f, keys);
 	} else {
-		Text(90.0f, 448.0f, 0xFFFFFFFF, 0.5f, "UP/DOWN Select    LEFT/RIGHT Change    Y/B Close");
+		Text(90.0f, 456.0f, 0xFFFFFFFF, 0.5f, "UP/DOWN Select    LEFT/RIGHT Change    Y/B Close");
 	}
 }

@@ -106,6 +106,7 @@ struct Options {
 	bool authentic = false;   // Classic, the game as the Xbox ran it: jsrf_x86.exe, 640x480, 4:3, 60 Hz (host/video.h)
 	int msaa = 4, scale = 100, language = 1, mouseSens = 100;
 	bool vsync = false, hdr = false;
+	bool hrtf = true;         // 3D sounds through the Xbox's HRTF filters (host/sound.cpp)
 	int missionChapter = -1, missionNumber = 0;   // start: the mission chosen from the list of them all (start = STARTS)
 	std::string pad, keys;    // the Controls window's (host/input.cpp), empty the usual ones
 	std::vector<std::string> others;   // the lines of jsrf.ini the launcher does not set (freelook, ...), kept as they are
@@ -156,6 +157,7 @@ static Options Read() {
 		else if (!strcmp(line, "msaa")) o.msaa = value;
 		else if (!strcmp(line, "renderscale")) o.scale = value;
 		else if (!strcmp(line, "vsync")) o.vsync = value != 0;
+		else if (!strcmp(line, "hrtf")) o.hrtf = value != 0;
 		else if (!strcmp(line, "hdr")) o.hdr = value != 0;
 		else if (!strcmp(line, "language")) o.language = value;
 		else if (!strcmp(line, "mission")) sscanf(equals + 1, "%d,%d", &o.missionChapter, &o.missionNumber);
@@ -192,9 +194,9 @@ static bool Write(const Options & o) {
 	if (!file) return false;
 	fprintf(file, "width=%d\nheight=%d\nfullscreen=%d\nlogic=%d\nfarplane=%d\nobjectdistance=%d\nvisibilitylist=%d\nstart=%d\n"
 	              "character=%d\nfreelook=%d\nnofog=%d\nanisotropy=%d\nclassic=%d\nrenderer=%s\ninputlog=%d\n"
-	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\nmouselook=%d\nmousesens=%d\n", o.width, o.height, o.fullscreen,
+	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\nmouselook=%d\nmousesens=%d\nhrtf=%d\n", o.width, o.height, o.fullscreen,
 	        o.logic, o.draw, o.objects, o.visibilityList, o.start, o.character, o.freeLook, o.noFog, o.anisotropy, o.authentic,
-	        o.renderer == 2 ? "vulkan" : o.renderer == 1 ? "d3d12" : "d3d11", o.inputLog, o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens);
+	        o.renderer == 2 ? "vulkan" : o.renderer == 1 ? "d3d12" : "d3d11", o.inputLog, o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens, o.hrtf);
 	if (o.missionChapter >= 0) fprintf(file, "mission=%d,%d\n", o.missionChapter, o.missionNumber);
 	if (!o.pad.empty()) fprintf(file, "pad=%s\n", o.pad.c_str());
 	if (!o.keys.empty()) fprintf(file, "keys=%s\n", o.keys.c_str());
@@ -478,64 +480,18 @@ static std::wstring KeyName(int key) {
 	return text;
 }
 
-// The icon is the game's title image (host/titleicon.h): the launcher takes it from the player's unpacked disc and
-// writes it into the executables beside it as their icon (resource 1, which jsrf.exe's window and this one's load),
-// once, and again after an update replaces them.
-static bool HasIcon(const std::wstring & exe) {
-	HMODULE module = LoadLibraryExW(exe.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
-	bool has = module && FindResourceW(module, MAKEINTRESOURCEW(1), RT_GROUP_ICON);
-	if (module) FreeLibrary(module);
-	return has;
-}
-
-static bool WriteIcon(const std::wstring & exe) {
-	static const int sizes[] = { 256, 128, 64, 48, 40, 32, 24, 20, 16 };
-	HANDLE update = BeginUpdateResourceW(exe.c_str(), FALSE);
-	if (!update) return false;
-	// the group: a header, then each image's size, depth, length and resource number
-	std::vector<BYTE> group = { 0, 0, 1, 0, (BYTE)std::size(sizes), 0 };
-	bool ok = true;
-	for (WORD i = 0; i < std::size(sizes); i++) {
-		std::vector<BYTE> image = IconImage(sizes[i]);
-		DWORD length = (DWORD)image.size();
-		BYTE entry[14] = { (BYTE)sizes[i], (BYTE)sizes[i], 0, 0, 1, 0, 32, 0 };
-		memcpy(entry + 8, &length, 4);
-		entry[12] = (BYTE)(i + 1);
-		group.insert(group.end(), entry, entry + 14);
-		ok = ok && UpdateResourceW(update, RT_ICON, MAKEINTRESOURCEW(i + 1), 0, image.data(), length);
-	}
-	ok = ok && UpdateResourceW(update, RT_GROUP_ICON, MAKEINTRESOURCEW(1), 0, group.data(), (DWORD)group.size());
-	return EndUpdateResourceW(update, !ok) && ok;
-}
-
-// Gives the executables their icon, those that have none and can be written (the game holds its own open while it
-// runs: the next start, then), and this window its own if the launcher had none when it started. A running exe can't
-// be written but can be renamed: the launcher's copy gets the icon and takes its place, as in an update.
+// The icon is the game's title image (host/titleicon.h), read from the player's unpacked disc and given to this window
+// as it runs. No executable is written: an antivirus takes an unsigned program that was changed on disk after it was
+// built for a threat and removes it (Windows Defender did, to a launcher that had written the icon into itself), so in
+// Explorer the three executables keep the plain icon. The game's window makes its icon the same way (host/window.cpp).
 static void GiveIcons(HWND window) {
-	std::wstring self = s_folder + L"launcher.exe";
-	bool selfHas = HasIcon(self), had = FindResourceW(nullptr, MAKEINTRESOURCEW(1), RT_GROUP_ICON) != nullptr;
-	if (selfHas && had && HasIcon(s_folder + L"jsrf.exe") && HasIcon(s_folder + L"jsrf_x86.exe")) return;
 	wchar_t data[MAX_PATH];
 	if (s_title.empty() && !ReadTitleImage(GetEnvironmentVariableW(L"JSRF_DATA", data, MAX_PATH) ? std::wstring(data) + L"\\default.xbe" : s_folder + L"game\\default.xbe"))
 		return;
-	if (!had) {
-		for (int big = 1; big >= 0; big--) {
-			int size = GetSystemMetrics(big ? SM_CXICON : SM_CXSMICON);
-			if (HICON icon = TitleIcon(size))
-				SendMessageW(window, WM_SETICON, big ? ICON_BIG : ICON_SMALL, (LPARAM)icon);
-		}
-	}
-	for (const wchar_t * name : { L"jsrf.exe", L"jsrf_x86.exe" }) {
-		std::wstring exe = s_folder + name;
-		if (GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES && !HasIcon(exe) && WriteIcon(exe))
-			SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, exe.c_str(), nullptr);
-	}
-	if (!selfHas && CopyFileW(self.c_str(), (self + L".new").c_str(), FALSE)) {
-		if (WriteIcon(self + L".new") && MoveFileExW(self.c_str(), (self + L".old").c_str(), MOVEFILE_REPLACE_EXISTING)) {
-			if (MoveFileExW((self + L".new").c_str(), self.c_str(), 0)) SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, self.c_str(), nullptr);
-			else MoveFileExW((self + L".old").c_str(), self.c_str(), 0);
-		}
-		DeleteFileW((self + L".new").c_str());
+	for (int big = 1; big >= 0; big--) {
+		int size = GetSystemMetrics(big ? SM_CXICON : SM_CXSMICON);
+		if (HICON icon = TitleIcon(size))
+			SendMessageW(window, WM_SETICON, big ? ICON_BIG : ICON_SMALL, (LPARAM)icon);
 	}
 }
 
@@ -672,7 +628,7 @@ static const float PLAY_GAP = 10, PLAY_H = 44;   // the Play bar under the box
 // What the window shows, each an index into its list (s_modes, s_logics, ...) or 0 and 1
 static struct Settings {
 	int classic, resolution, fullscreen, logic, vsync, hdr, msaa, scale, anisotropy, draw, objects, fog, renderer, visibility,
-	    inputLog, freeLook, mouseLook, mouseSens, start, character, language;
+	    inputLog, freeLook, mouseLook, mouseSens, start, character, language, hrtf;
 } s_set;
 static const int DLAA = (int)std::size(s_samples);   // the anti-aliasing list's last entry, after the MSAA ones
 
@@ -756,7 +712,8 @@ static void BuildPages() {
 		{ L"Freelook", &s_set.freeLook, 2, OnOff, 0, 0, 12 },
 		{ L"Camera Mode", &s_set.mouseLook, 2, CameraModeText, 0, IT_LOOK },
 		{ L"Mouse Sensitivity", &s_set.mouseSens, SENS_MOST, MouseSensText, 99, IT_SENS },
-		{ L"Input Logging", &s_set.inputLog, 2, OnOff, ANY, 0, 12 },
+		{ L"HRTF", &s_set.hrtf, 2, OnOff, 1, 0, 12 },
+		{ L"Input Logging", &s_set.inputLog, 2, OnOff, ANY },
 	};
 	s_pages[PAGE_GRAPHICS] = {
 		{ L"Fullscreen", &s_set.fullscreen, 2, OnOff, ANY },
@@ -1425,6 +1382,7 @@ static void LoadSettings(const Options & o) {
 	s.fullscreen = o.fullscreen;
 	for (int i = 0; i < (int)std::size(s_logics); i++) if (s_logics[i] == o.logic) s.logic = i;
 	s.vsync = o.vsync;
+	s.hrtf = o.hrtf;
 	s.hdr = o.hdr;
 	for (int i = 0; i < (int)std::size(s_samples); i++) if (s_samples[i] <= o.msaa) s.msaa = i;
 	if (o.dlaa && o.renderer == 1) s.msaa = DLAA;
@@ -1487,6 +1445,7 @@ static bool Save(Options & o, int & start) {
 	if (!o.dlaa) o.msaa = s_samples[s.msaa];
 	o.scale = s_scales[s.scale];
 	o.vsync = s.vsync != 0;
+	o.hrtf = s.hrtf != 0;
 	o.hdr = s.hdr != 0;
 	if (s.language >= 0 && s.language < (int)s_languagesHere.size()) o.language = s_languagesHere[s.language];
 	o.renderer = s.renderer;
@@ -1753,7 +1712,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *, int show) {
 	wc.hInstance = instance;
 	wc.lpszClassName = L"jsrf launcher";
 	wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-	wc.hIcon = LoadIcon(wc.hInstance, MAKEINTRESOURCE(1));   // the game's title image, once GiveIcons has written it
+	wc.hIcon = LoadIcon(wc.hInstance, MAKEINTRESOURCE(1));   // one a build gave it; GiveIcons sets the game's title image
 	if (!wc.hIcon) wc.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
 	RegisterClassW(&wc);
 	DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;

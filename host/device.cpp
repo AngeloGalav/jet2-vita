@@ -2312,7 +2312,7 @@ static uint8_t StencilOp(DWORD v) {
 	}
 }
 
-static void FixedState(bool hasDepth, gpu::Draw & r) {
+static void FixedState(bool hasDepth, bool programmed, gpu::Draw & r) {
 	const DWORD * rs = D3D__RenderState;
 	gpu::State & s = r.state;
 	memset(&s, 0, sizeof s);
@@ -2327,10 +2327,14 @@ static void FixedState(bool hasDepth, gpu::Draw & r) {
 	Unpack(rs[RS_BLENDCOLOR], r.blendFactor);
 	s.depthEnable = hasDepth && rs[RS_ZENABLE] != 0;
 	s.depthWrite = rs[RS_ZWRITEENABLE] != 0;
-	// an additive draw (blended onto the screen with ONE) adds light and hides nothing, so it leaves the depth as it
-	// is: Skyscraper District's searchlight beams are drawn so with z write on, before the chain-link floor and the
-	// buildings behind them, which then failed the depth test and were missing wherever a beam was in front
-	if (!g_options.authentic && rs[RS_ALPHABLENDENABLE] && rs[RS_DESTBLEND] == 1 /* D3DBLEND_ONE */) s.depthWrite = 0;
+	// an additive draw of the stage's own geometry (fixed function, blended onto the screen with ONE) adds light and
+	// hides nothing, so it leaves the depth as it is: Skyscraper District's searchlight beams are drawn so with z
+	// write on, before the chain-link floor and the buildings behind them, which then failed the depth test and were
+	// missing wherever a beam was in front. A model's additive part (a vertex program) keeps its depth: the gold case
+	// of a mystery tape and the shell of a graffiti soul are drawn so before their dark outline hull, which without
+	// that depth covered them and left a black box
+	if (!g_options.authentic && !programmed && rs[RS_ALPHABLENDENABLE] && rs[RS_DESTBLEND] == 1 /* D3DBLEND_ONE */)
+		s.depthWrite = 0;
 	s.depthFunc = Compare(rs[RS_ZFUNC]);
 	s.stencilEnable = hasDepth && rs[RS_STENCILENABLE] != 0;
 	s.stencilRead = (uint8_t)rs[RS_STENCILMASK];
@@ -3048,7 +3052,7 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 	d.motion = nullptr;
 	for (int i = 0; i < 4; i++)
 		if (views[i]) d.samplers[i] = SamplerOf(i, smooth[i], hd[i]);
-	FixedState(b.depth != nullptr, d);
+	FixedState(b.depth != nullptr, programmed, d);
 	if (s_sceneOpen) {
 		s_prepared.object = programmed ? object : nullptr;
 		memcpy(s_prepared.fixed, fixed, sizeof fixed);

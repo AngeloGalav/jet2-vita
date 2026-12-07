@@ -35,7 +35,7 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 
 ## Multiplayer
 
-**Host:** **Online** on the title screen, **Host**, start a game. Send your three-word lobby code.
+**Host:** **Online** on the title screen, **Host**, **Start**. Send your three-word lobby code. Everyone plays in one shared world with every stage and character open.
 
 **Join:** **Online**, **Join**, type the code.
 

@@ -52,6 +52,13 @@ EDITS = {
     # everything after it reached the block four bytes early. The sounds of every bank were opened at the address
     # of their flags, and the game had no sound effects. A 32-bit pointer here, as the block has it.
     'MUSASHI/SoundSystemFactory.hpp': [('	LPDIRECTSOUND directSound; // 0x08', '	IDirectSound * directSound; // 0x08')],
+    # The effect volume did nothing on x64. CSoundBuffer::GetVolumeFraction never sets its result on success (an
+    # original defect): VC7 returns the stack slot of the object's pointer, never negative on the Xbox, and x64 returns
+    # whatever is in the register, which SetVolumeRange took for a failure, so no sound of a bank was given its volume.
+    'MUSASHI/CSoundBuffer.cpp': [('\tHRESULT hr;\n\tif (this->directSoundBuffer != NULL) {\n\t\tint fraction;\n\t\tint level = this->volume;',
+                                  '\tHRESULT hr = S_OK;\n\tif (this->directSoundBuffer != NULL) {\n\t\tint fraction;\n\t\tint level = this->volume;')],
+    'MUSASHI/CStreamSound.cpp': [('\tHRESULT hr;\n\tif (this->directSoundBuffer != NULL) {\n\t\tint fraction;\n\t\tint level = this->volume;',
+                                  '\tHRESULT hr = S_OK;\n\tif (this->directSoundBuffer != NULL) {\n\t\tint fraction;\n\t\tint level = this->volume;')],
     'MUSASHI/CSoundBuffer.hpp': [('	LPDIRECTSOUND  directSound;  // 0x008', '	IDirectSound *  directSound;  // 0x008')],
     # the export block's matrix slot is a native float * (g_lpMatrixStackHead): a 32-bit view of it, its upper half
     # being zero below 2 GB
@@ -127,7 +134,8 @@ EDITS = {
     # host/device.cpp's.
     # What decides by distance in play (an enemy off screen, 0x1000000; an effect sequence at rest past 300) is left.
     # The stage's visibility regions (what can be seen from where, not a distance): the stage's lists, made for the
-    # original's reach and wrong in places even at it, are drawn as they are until DrawAll(), then every region; the game's
+    # original's reach and wrong in places even at it, are drawn as they are until DrawAll(), then every region that some list shows (one that none does is never seen in
+    # the original: the Garage has a blank white wall in one, across the way to the barricades); the game's
     # logic keeps to the lists (g_regionsInSight, for a stage car's collision and sound); with the camera in no region (an
     # event shot from far away shows no stage), none, as the original
     'JSRF/Files/StageBin.cpp': [
@@ -137,7 +145,11 @@ EDITS = {
          '\t\t\t\t\tthis->visible[id >> 5] |= 1 << (id & 0x1F);\n\t\t\t\t}\n'
          '\t\t\t\tfor (int b = 0; b < 8; b++) g_regionsInSight[b] = this->visible[b];\n'
          '\t\t\t\tif (DrawAll())\n'
-         '\t\t\t\t\tfor (int b = 0; b < 8; b++) this->visible[b] = 0xFFFFFFFF;\n'
+         '\t\t\t\t\tfor (UINT r = 0; r < this->visuals->count; r++)\n'
+         '\t\t\t\t\t\tfor (UINT n = 0; n < ((StageVisual *)this->visuals->regions.p)[r].visibleCount; n++) {\n'
+         '\t\t\t\t\t\t\tUINT seen = ((UINT *)((StageVisual *)this->visuals->regions.p)[r].visible.p)[n];\n'
+         '\t\t\t\t\t\t\tthis->visible[seen >> 5] |= 1 << (seen & 0x1F);\n'
+         '\t\t\t\t\t\t}\n'
          '\t\t\t\treturn;\n'),
     ],
     # stage objects, cars, doors, shards, sparks: whole to 400, faded to 500
