@@ -48,18 +48,21 @@ static unsigned __stdcall Sampler(void *) {
 		DWORD now = GetTickCount();
 		if (now - start < skip) continue;
 		if (SuspendThread(s_thread) == (DWORD)-1) continue;
+		// Nothing is allocated while the game thread is stopped: it may be stopped inside malloc, holding the heap's
+		// lock, and a sampler that then waits for that lock never resumes it. The maps are added to after.
 		CONTEXT context = {};
 		context.ContextFlags = CONTEXT_CONTROL;
-		if (GetThreadContext(s_thread, &context)) {
+		bool sampled = GetThreadContext(s_thread, &context) != 0;
+		DWORD caller = 0;
+		// outside the executable: the first return address into it on the stack, counted as "caller"
+		if (sampled && (CONTEXT_PC(context) < 0x401000 || CONTEXT_PC(context) >= exeEnd))
+			caller = ReturnInto((const DWORD *)(size_t)CONTEXT_STACK(context), exeEnd);   // the low halves of its 8-byte slots: the exe is below 4 GB
+		ResumeThread(s_thread);
+		if (sampled) {
 			counts[(DWORD)CONTEXT_PC(context)]++;
 			total++;
-			// outside the executable: the first return address into it on the stack, counted as "caller"
-			if (CONTEXT_PC(context) < 0x401000 || CONTEXT_PC(context) >= exeEnd) {
-				const DWORD * stack = (const DWORD *)(size_t)CONTEXT_STACK(context);   // the low halves of its 8-byte slots: the exe is below 4 GB
-				if (DWORD v = ReturnInto(stack, exeEnd)) callers[v]++;
-			}
+			if (caller) callers[caller]++;
 		}
-		ResumeThread(s_thread);
 		if (now - written >= 5000) {
 			written = now;
 			std::vector<std::pair<DWORD, unsigned>> sorted(counts.begin(), counts.end());

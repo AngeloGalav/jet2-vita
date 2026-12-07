@@ -2,14 +2,14 @@
 
 ### Not an emulator. Not a recompilation. A source port.
 
-[Jet2](https://github.com/2Jet2Set/Jet2) is Jet Set Radio Future decompiled: all 7,735 functions, linking back into
-the retail Xbox executable byte for byte. Jet2PC compiles that source into a native 64-bit Windows game.
+[jet2decomp](https://github.com/2Jet2Set/jet2decomp) is Jet Set Radio Future decompiled: all 7,735 functions, linking back into
+the retail Xbox executable byte for byte. Jet2 compiles that source into a native 64-bit Windows game.
 
-**[⬇ Download the latest release](https://github.com/2Jet2Set/Jet2PC/releases)** · bring your own ISO · press Play
+**[⬇ Download the latest release](https://github.com/2Jet2Set/Jet2/releases)** · bring your own ISO · press Play
 
 https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 
-*The original at 60 fps (left), Jet2PC at 240 fps (right), 1/4 speed.*
+*The original at 60 fps (left), Jet2 at 240 fps (right), 1/4 speed.*
 
 
 ## Features
@@ -28,7 +28,7 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 
 ## Play
 
-1. Download the zip from [Releases](https://github.com/2Jet2Set/Jet2PC/releases) and unzip it.
+1. Download the zip from [Releases](https://github.com/2Jet2Set/Jet2/releases) and unzip it.
 2. Drop your Jet Set Radio Future ISO in the folder.
 3. Run `launcher.exe`. Press **Play**.
 

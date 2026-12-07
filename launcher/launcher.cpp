@@ -99,7 +99,7 @@ struct Options {
 	bool fullscreen = true, freeLook = true, noFog = false, visibilityList = false;
 	int renderer = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") ? 2 : 1;   // 0 D3D11, 1 D3D12, 2 Vulkan
 	bool dlaa = false;        // anti-aliasing by DLAA (NVIDIA's DLSS; the D3D12 renderer, an RTX card) in place of MSAA
-	int logic = 240, start = START_INTROS, character = 0, draw = 22000, objects = 22000, anisotropy = 16;
+	int logic = 240, start = START_INTROS, character = 0, draw = 22000, objects = 5000, anisotropy = 16;
 	bool inputLog = false;    // logs\*.jsrfinput: the session's input, to play it again (host/inputlog.cpp)
 	bool authentic = false;   // Classic, the game as the Xbox ran it: jsrf_x86.exe, 640x480, 4:3, 60 Hz (host/video.h)
 	int msaa = 4, scale = 100, language = 1;
@@ -587,8 +587,8 @@ static bool Update() {
 	wchar_t temp[MAX_PATH];
 	GetTempPathW(MAX_PATH, temp);
 	std::wstring json = std::wstring(temp) + L"jet2pc_latest.json", zip = std::wstring(temp) + L"jet2pc_update.zip";
-	DeleteUrlCacheEntryW(L"https://api.github.com/repos/2Jet2Set/Jet2PC/releases/latest");
-	if (URLDownloadToFileW(nullptr, L"https://api.github.com/repos/2Jet2Set/Jet2PC/releases/latest", json.c_str(), 0, nullptr) != S_OK)
+	DeleteUrlCacheEntryW(L"https://api.github.com/repos/2Jet2Set/Jet2/releases/latest");
+	if (URLDownloadToFileW(nullptr, L"https://api.github.com/repos/2Jet2Set/Jet2/releases/latest", json.c_str(), 0, nullptr) != S_OK)
 		return false;
 	std::string text;
 	if (FILE * f = _wfopen(json.c_str(), L"rb")) {
@@ -612,10 +612,10 @@ static bool Update() {
 		if (!Writable(s_folder + exe)) return false;
 
 	std::wstring wtag(tag.begin(), tag.end());
-	if (MessageBoxW(nullptr, (L"Jet2PC " + wtag + L" is out (you have v" JET2PC_WVERSION L").\n\nInstall it now? Your saves and settings are kept.").c_str(),
+	if (MessageBoxW(nullptr, (L"Jet2 " + wtag + L" is out (you have v" JET2PC_WVERSION L").\n\nInstall it now? Your saves and settings are kept.").c_str(),
 	                L"New update!", MB_YESNO | MB_ICONINFORMATION) != IDYES)
 		return false;
-	HWND note = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", (L"Updating Jet2PC to " + std::wstring(tag.begin(), tag.end()) + L"...").c_str(),
+	HWND note = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", (L"Updating Jet2 to " + std::wstring(tag.begin(), tag.end()) + L"...").c_str(),
 	                            WS_POPUP | WS_BORDER | WS_VISIBLE | SS_CENTER | SS_CENTERIMAGE, GetSystemMetrics(SM_CXSCREEN) / 2 - 160,
 	                            GetSystemMetrics(SM_CYSCREEN) / 2 - 30, 320, 60, nullptr, nullptr, nullptr, nullptr);
 	UpdateWindow(note);
@@ -631,7 +631,7 @@ static bool Update() {
 	DeleteFileW(zip.c_str());
 	DestroyWindow(note);
 	if (!ok) {
-		MessageBoxW(nullptr, L"The update could not be installed; starting this version.", L"Jet2PC", MB_ICONWARNING);
+		MessageBoxW(nullptr, L"The update could not be installed; starting this version.", L"Jet2", MB_ICONWARNING);
 		return false;
 	}
 	STARTUPINFOW si = { sizeof si };
@@ -1085,7 +1085,7 @@ static void DrawPlay() {
 	bool hot = Hit(W - 280, 414, 240, 44, A_PLAY) && !s_unpacking;
 	Fill(W - 280, 414, 240, 44, BLACK);
 	Text(play, W - 160, 416, 40, s_unpacking ? GREY : hot ? YELLOW : WHITE, 1, 1);
-	if (*JET2PC_VERSION) Text(L"Jet2PC  v" JET2PC_WVERSION, 40, 428, 15, BLACK, 0.55f);
+	if (*JET2PC_VERSION) Text(L"Jet2  v" JET2PC_WVERSION, 40, 428, 15, BLACK, 0.55f);
 }
 
 // The open list of a row's values, in a box of its own over the other; a click outside closes it

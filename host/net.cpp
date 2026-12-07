@@ -1247,7 +1247,7 @@ void HttpThread(HttpKind kind, std::string method, std::string path, std::string
 		std::wstring full = std::wstring(base);
 		while (!full.empty() && full.back() == L'/') full.pop_back();
 		full += std::wstring(path.begin(), path.end());
-		HINTERNET session = WinHttpOpen(L"Jet2PC", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
+		HINTERNET session = WinHttpOpen(L"Jet2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
 		HINTERNET connect = session ? WinHttpConnect(session, host, parts.nPort, 0) : nullptr;
 		HINTERNET request = connect ? WinHttpOpenRequest(connect, std::wstring(method.begin(), method.end()).c_str(), full.c_str(),
 		                                                 nullptr, nullptr, nullptr,
@@ -1740,7 +1740,7 @@ void JoinPoll(double now) {
 			}
 		} else if (k.type == REFUSE && s_lobby == JOINING) {
 			int why = k.body.u8();
-			Fail(why == REFUSE_VERSION ? "The host has another version of Jet2PC." :
+			Fail(why == REFUSE_VERSION ? "The host has another version of Jet2." :
 			     why == REFUSE_FILES ? "The host's game files are another release's." : "The game is full.");
 			return;
 		} else if (k.type == START && s_lobby == JOINED && SameAddress(k.from, s_hostAddress) && getenv("JSRF_NET_VERSUS")) {

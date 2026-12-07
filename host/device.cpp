@@ -617,7 +617,7 @@ static void ReportFrameEnd(gpu::Texture * texture) {
 	s_reportFrame = (long)s_swapCount + 1;
 	SYSTEMTIME now;
 	GetLocalTime(&now);
-	fprintf(s_report, "Jet2PC report, %04d-%02d-%02d %02d:%02d:%02d, frame %ld\n", now.wYear, now.wMonth, now.wDay, now.wHour,
+	fprintf(s_report, "Jet2 report, %04d-%02d-%02d %02d:%02d:%02d, frame %ld\n", now.wYear, now.wMonth, now.wDay, now.wHour,
 	        now.wMinute, now.wSecond, s_reportFrame);
 	fprintf(s_report, "window %dx%d%s, widescreen %d (2D scale %.4f), logic %d Hz, \n",
 	        g_options.width, g_options.height, g_options.fullscreen ? " fullscreen" : "", g_options.widescreen, s_wideScale,
@@ -2451,35 +2451,88 @@ static struct Prepared {      // of the draw Prepare made last
 struct Past {
 	uint64_t key;
 	uint32_t at, floats;
-	int next;   // another of the same key
+	int next;         // the next draw of the same key, in the order drawn
+	float sums[8];    // of its values, every eighth one together: what tells two draws apart without their values (Apart)
+};
+struct PastKey {
+	int first, last;       // this frame's draws of the key
+	int before, guess;     // the frame before's: the first, and the one this frame's next draw of the key is most likely to be
 };
 static struct History {
 	std::vector<Past> draws;
 	std::vector<float> values;
-	std::unordered_map<uint64_t, int> first;
+	std::unordered_map<uint64_t, PastKey> first;
 } s_history[2];
 static int s_historyNow;
 
+// How far apart two draws' values are: the sum of their differences. (A count of floats is a multiple of four.)
+static float Distance(const float * a, const float * b, UINT floats) {
+	const __m128 sign = _mm_set1_ps(-0.0f);
+	__m128 sum = _mm_setzero_ps();
+	for (UINT k = 0; k + 4 <= floats; k += 4)
+		sum = _mm_add_ps(sum, _mm_andnot_ps(sign, _mm_sub_ps(_mm_loadu_ps(a + k), _mm_loadu_ps(b + k))));
+	alignas(16) float s[4];
+	_mm_store_ps(s, sum);
+	return s[0] + s[1] + s[2] + s[3];
+}
+
+// No less than this apart: the sum of a part's differences is at least the difference of the part's sums.
+static float Apart(const float * a, const float * b) {
+	const __m128 sign = _mm_set1_ps(-0.0f);
+	__m128 sum = _mm_add_ps(_mm_andnot_ps(sign, _mm_sub_ps(_mm_loadu_ps(a), _mm_loadu_ps(b))),
+	                        _mm_andnot_ps(sign, _mm_sub_ps(_mm_loadu_ps(a + 4), _mm_loadu_ps(b + 4))));
+	alignas(16) float s[4];
+	_mm_store_ps(s, sum);
+	return s[0] + s[1] + s[2] + s[3];
+}
+
 // Keeps a draw's values for the next frame, and gives those the same draw had in the frame before: of several of its
 // key (a model drawn many times by one action), the nearest; its own when there is none (it then has not moved).
+// A model's draws mostly come in the order of the frame before, so the first one tried is the one that followed the
+// last match; the others of the key are then passed by their sums, without their values (hundreds of floats a draw,
+// of hundreds of draws: most of a frame's time when each was compared with each).
 static const float * Remember(uint64_t key, const float * now, UINT floats) {
 	History & h = s_history[s_historyNow];
 	const History & before = s_history[s_historyNow ^ 1];
-	auto mine = h.first.try_emplace(key, -1).first;
-	h.draws.push_back({ key, (uint32_t)h.values.size(), floats, mine->second });
-	mine->second = (int)h.draws.size() - 1;
+	auto found = h.first.try_emplace(key, PastKey{ -1, -1, -1, -1 });
+	PastKey & mine = found.first->second;
+	if (found.second) {
+		auto was = before.first.find(key);
+		if (was != before.first.end()) mine.before = mine.guess = was->second.first;
+	}
+	Past past = { key, (uint32_t)h.values.size(), floats, -1 };
+	__m128 low = _mm_setzero_ps(), high = _mm_setzero_ps();
+	for (UINT k = 0; k + 4 <= floats; k += 8) {
+		low = _mm_add_ps(low, _mm_loadu_ps(now + k));
+		if (k + 8 <= floats) high = _mm_add_ps(high, _mm_loadu_ps(now + k + 4));
+	}
+	_mm_storeu_ps(past.sums, low);
+	_mm_storeu_ps(past.sums + 4, high);
+	int index = (int)h.draws.size();
+	if (mine.last >= 0) h.draws[mine.last].next = index;
+	else mine.first = index;
+	mine.last = index;
+	h.draws.push_back(past);
 	h.values.insert(h.values.end(), now, now + floats);
+
 	const float * best = now;
 	float least = FLT_MAX;
-	auto was = before.first.find(key);
-	for (int i = was == before.first.end() ? -1 : was->second; i >= 0; i = before.draws[i].next) {
-		const Past & past = before.draws[i];
-		if (past.floats != floats) continue;
-		const float * v = &before.values[past.at];
-		float distance = 0;
-		for (UINT k = 0; k < floats && distance < least; k++) distance += fabsf(v[k] - now[k]);
-		if (distance < least) best = v, least = distance;
+	int guess = mine.guess, match = -1;
+	if (guess >= 0 && before.draws[guess].floats == floats) {
+		const float * v = &before.values[before.draws[guess].at];
+		float distance = Distance(v, now, floats);
+		if (distance < least) best = v, least = distance, match = guess;   // (not a number, of constants never set: no match)
 	}
+	if (least > 0) {
+		for (int i = mine.before; i >= 0; i = before.draws[i].next) {
+			const Past & other = before.draws[i];
+			if (i == guess || other.floats != floats || Apart(other.sums, past.sums) > least) continue;
+			const float * v = &before.values[other.at];
+			float distance = Distance(v, now, floats);
+			if (distance < least) best = v, least = distance, match = i;
+		}
+	}
+	if (match >= 0 || guess >= 0) mine.guess = before.draws[match >= 0 ? match : guess].next;
 	return best;
 }
 

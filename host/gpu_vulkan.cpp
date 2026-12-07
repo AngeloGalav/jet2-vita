@@ -277,7 +277,7 @@ class Vulkan : public Device {
 		if (!vkEnumerateInstanceVersion || vkEnumerateInstanceVersion(&version) != VK_SUCCESS || version < VK_API_VERSION_1_3)
 			return Fail("Vulkan 1.3 is needed");
 		VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
-		app.pApplicationName = "Jet2PC";
+		app.pApplicationName = "Jet2";
 		app.apiVersion = VK_API_VERSION_1_3;
 		std::vector<const char *> extensions = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME };
 		surfaceCapabilities2 = HasInstanceExtension(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
