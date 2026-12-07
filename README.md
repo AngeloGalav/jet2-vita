@@ -35,11 +35,8 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 
 ## Multiplayer
 
-**Host:** **Online** on the title screen, **Host a private game**. A code lands on your clipboard. Send it.
+**Host:** **Online** on the title screen, **Host**, start a game. Send your three-word lobby code.
 
-**Join:** copy the code, **Online**, **Join with a code**.
+**Join:** **Online**, **Join**, type the code.
 
 **Chat:** **T**.
-
-No answer when joining? The joiner gets a reply code on their clipboard. Send it to the host, who picks **Paste a
-friend's reply code**.

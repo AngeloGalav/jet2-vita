@@ -656,12 +656,18 @@ static bool Update() {
 // settings are written to jsrf.ini by Play and as the window closes.
 using namespace Gdiplus;
 
-// TALL: how much taller the window is than the load screen it is modelled on, for the Controls page's whole list
-static const float TALL = 180, W = 800, H = 496 + TALL;
+// The window is as tall as its page (Fit), with MARGIN of the ground around what it holds
+static const float W = 744, MARGIN = 12;
+static float H, BOX_H;   // the window's height and the box's, as the page shown has them
 // the load screen's colours: its ground, its bars and text, its message box, a slot not chosen
 static const uint32_t YELLOW = 0xFFBE00, ORANGE = 0xEE9D00, BAND = 0xF8AE00, BLACK = 0x000000, WHITE = 0xFFFFFF, GREY = 0x8C8C8C,
                       TEAL = 0x009B9E, DEEP = 0x004E3E;
-static const float BOX_X = 40, BOX_Y = 84, BOX_W = 720, BOX_H = 318 + TALL, EDGE = 7;   // the box of the settings, and its black edge
+static const float BOX_X = MARGIN, BOX_Y = 44, BOX_W = W - 2 * MARGIN, EDGE = 7;   // the box of the settings, and its black edge
+static const float ROW_Y = BOX_Y + 16, ROW_PITCH = 26;   // a page's rows
+// the Controls page: its list's rows, and the row under them (Reset Controls)
+static const int CONTROL_ROWS = 23;
+static const float CONTROL_TOP = BOX_Y + 29, CONTROL_PITCH = 18, CONTROL_RESET = CONTROL_TOP + CONTROL_ROWS * CONTROL_PITCH + 6, CONTROL_RESET_PITCH = 22;
+static const float PLAY_GAP = 10, PLAY_H = 44;   // the Play bar under the box
 
 // What the window shows, each an index into its list (s_modes, s_logics, ...) or 0 and 1
 static struct Settings {
@@ -788,7 +794,33 @@ static int Shown(const Item & item) {
 	return value >= 0 && value < item.count ? value : 0;
 }
 
-static void Redraw() { InvalidateRect(s_window, nullptr, FALSE); }
+// The box's height for a page (setup: the no-disc screen in its place), and the window's with it
+static float BoxHeight(int page, bool setup) {
+	if (setup) return 126;
+	if (page == PAGE_CONTROLS) return CONTROL_RESET + CONTROL_RESET_PITCH + 3 + EDGE - BOX_Y;
+	float rows = 0;
+	for (const Item & item : s_pages[page]) rows += item.gap + ROW_PITCH;
+	return 2 * (ROW_Y - BOX_Y) + rows;
+}
+static float WindowHeight(float box) { return BOX_Y + box + PLAY_GAP + PLAY_H + MARGIN; }
+
+// The window as tall as what it shows now
+static void Fit() {
+	BOX_H = BoxHeight(s_page, !s_haveGame || s_forceSetup);
+	H = WindowHeight(BOX_H);
+	int height = (int)(H * s_scale + 0.5f);
+	if (height == s_height) return;
+	s_height = height;
+	if (!s_window) return;
+	RECT rect = { 0, 0, s_width, s_height };
+	AdjustWindowRect(&rect, (DWORD)GetWindowLongW(s_window, GWL_STYLE), FALSE);
+	SetWindowPos(s_window, nullptr, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static void Redraw() {
+	Fit();
+	InvalidateRect(s_window, nullptr, FALSE);
+}
 
 // The mouse's sensitivity is typed: a click on its row (or Space) begins a number, the digits are its percent, Enter or
 // a click elsewhere takes it and Esc leaves the old one. The arrows still step it by one.
@@ -990,25 +1022,26 @@ static int HoverRow() { return s_drop < 0 && s_hover.action >= A_ROW && s_hover.
 
 // The row that is lit: the one under the mouse, else the one chosen with the keys
 // (not on the Controls page while the mouse is among the keys' boxes: its one row, Reset Controls, is below them)
-static int Chosen() { return s_drop >= 0 ? s_drop : s_page == PAGE_CONTROLS && s_mouseY > BOX_Y && s_mouseY < 548 ? (HoverRow() >= 0 ? HoverRow() : -1) : HoverRow() >= 0 ? HoverRow() : s_hover.action == A_NONE || s_hover.action == A_PLAY ? s_focus : -1; }
+static int Chosen() { return s_drop >= 0 ? s_drop : s_page == PAGE_CONTROLS && s_mouseY > BOX_Y && s_mouseY < CONTROL_RESET ? (HoverRow() >= 0 ? HoverRow() : -1) : HoverRow() >= 0 ? HoverRow() : s_hover.action == A_NONE || s_hover.action == A_PLAY ? s_focus : -1; }
 
-// The ground: the load screen's yellow over orange, the orange bars along its top, the lighter band low down
+// The ground: the load screen's yellow over orange, the orange bars along its top
 static void DrawGround() {
+	float low = BOX_Y + BOX_H + PLAY_GAP / 2, turn = (std::min)(250.f, low * 0.45f);
 	Fill(0, 0, W, H, ORANGE);
-	Fill(0, 0, W - 80, 250, YELLOW);
-	Fill(200, 250, W - 280, BOX_Y + BOX_H + 16 - 250, YELLOW);
-	static const float bars[][2] = { { 124, 30 }, { 264, 5 }, { 479, 55 }, { 548, 25 } };
-	for (auto & bar : bars) Fill(bar[0], 0, bar[1], 38, ORANGE);
-	Fill(60, 462 + TALL, W - 140, 18, BAND);
+	Fill(0, 0, W - 52, turn, YELLOW);
+	Fill(172, turn, W - 224, low - turn, YELLOW);
+	static const float bars[][2] = { { 96, 30 }, { 236, 5 }, { 451, 55 }, { 520, 25 } };
+	for (auto & bar : bars) Fill(bar[0], 0, bar[1], 8, ORANGE);
 }
 
 // The black bar across the top, a block and two slivers before it as on the load screen, with what it says in white
+static const float BAR_Y = MARGIN;
 static float DrawBar() {
-	Fill(40, 48, 42, 24, BLACK);
-	Fill(90, 48, 4, 24, BLACK);
-	Fill(98, 48, 10, 24, BLACK);
-	Fill(116, 48, 494, 24, BLACK);
-	return 124;
+	Fill(12, BAR_Y, 42, 24, BLACK);
+	Fill(62, BAR_Y, 4, 24, BLACK);
+	Fill(70, BAR_Y, 10, 24, BLACK);
+	Fill(88, BAR_Y, 494, 24, BLACK);
+	return 96;
 }
 
 // The pages' names in the bar, the one shown white
@@ -1016,8 +1049,8 @@ static void DrawTabs() {
 	float x = DrawBar();
 	for (int i = 0; i < PAGES; i++) {
 		float width = Width(s_pageNames[i], 22);
-		bool hot = Hit(x - 10, 44, width + 20, 32, A_TAB, i);
-		Text(s_pageNames[i], x, 49, 22, hot ? YELLOW : i == s_page ? WHITE : GREY);
+		bool hot = Hit(x - 10, BAR_Y - 4, width + 20, 32, A_TAB, i);
+		Text(s_pageNames[i], x, BAR_Y + 1, 22, hot ? YELLOW : i == s_page ? WHITE : GREY);
 		x += width + 24;
 	}
 }
@@ -1031,8 +1064,8 @@ static void Box(float x, float y, float w, float h) {
 // A page's rows: the name, the value after it; the chosen one white on a black band, with arrows either side of
 // its value
 struct Column { float x, value, y, pitch, size, right, band, bandWidth; };
-static const Column s_column = { 66, 390, 100, 26, 22, 744, BOX_X + EDGE, BOX_W - 2 * EDGE },
-                    s_controlColumn = { 58, 300, 550, 22, 18, 744, BOX_X + EDGE, BOX_W - 2 * EDGE };
+static const Column s_column = { 38, 362, ROW_Y, ROW_PITCH, 22, 716, BOX_X + EDGE, BOX_W - 2 * EDGE },
+                    s_controlColumn = { 30, 272, CONTROL_RESET, CONTROL_RESET_PITCH, 18, 716, BOX_X + EDGE, BOX_W - 2 * EDGE };
 
 static void DrawRows(const Column & c) {
 	std::vector<Item> & items = Items();
@@ -1079,7 +1112,6 @@ static const wchar_t * const s_actions[pads::CONTROLS] = {
 static const wchar_t * const s_stickNames[pads::CONTROLS - pads::BUTTONS] = {
 	L"Left stick up", L"Left stick down", L"Left stick left", L"Left stick right",
 	L"Right stick up", L"Right stick down", L"Right stick left", L"Right stick right" };
-static const float CONTROL_TOP = 113, CONTROL_PITCH = 18;
 // The rows, in the list's order, what matters most first: moving, the moves, the camera, then the menus' buttons and
 // at the bottom those the game does little or nothing with in play
 static const int s_controlRows[] = {
@@ -1088,48 +1120,52 @@ static const int s_controlRows[] = {
 	pads::LOOK_UP, pads::LOOK_DOWN, pads::LOOK_LEFT, pads::LOOK_RIGHT, pads::START,
 	pads::UP, pads::DOWN, pads::LEFT, pads::RIGHT, pads::BACK, pads::LB, pads::RB };   // not the right stick's click: the game has nothing on it (a pad's can still be given an action)
 
+static_assert(std::size(s_controlRows) == CONTROL_ROWS, "the Controls page's height is CONTROL_ROWS rows");
+
 static void DrawControls() {
 	bool locked = s_set.classic != 0;
 	static const struct { const wchar_t * text; float x; } heads[] = {
-		{ L"Action", 58 }, { L"Controller", 250 }, { L"Key", 430 }, { L"2nd Key", 590 } };
-	for (auto & h : heads) Text(h.text, h.x, 94, 15, BLACK, 0.55f);
+		{ L"Action", 30 }, { L"Controller", 222 }, { L"Key", 402 }, { L"2nd Key", 562 } };
+	for (auto & h : heads) Text(h.text, h.x, BOX_Y + 10, 15, BLACK, 0.55f);
 	for (int n = 0; n < (int)std::size(s_controlRows); n++) {
 		int i = s_controlRows[n];
 		float y = CONTROL_TOP + n * CONTROL_PITCH;
-		Text(s_actions[i], 58, y, 18, BLACK, locked ? 0.4f : 1, 0, 184);
-		if (i < pads::BUTTONS) DrawCell(250, y, 174, i, 2, pads::BUTTON_NAMES[locked ? i : s_controlPad[i]], locked);
-		else Text(s_stickNames[i - pads::BUTTONS], 250, y, 18, BLACK, 0.4f, 0, 168);
+		Text(s_actions[i], 30, y, 18, BLACK, locked ? 0.4f : 1, 0, 184);
+		if (i < pads::BUTTONS) DrawCell(222, y, 174, i, 2, pads::BUTTON_NAMES[locked ? i : s_controlPad[i]], locked);
+		else Text(s_stickNames[i - pads::BUTTONS], 222, y, 18, BLACK, 0.4f, 0, 168);
 		for (int column = 0; column < 2; column++)
-			DrawCell(430.f + column * 160, y, 154, i, column, KeyName(locked ? pads::DEFAULT_KEYS[i][column] : s_controlKeys[i][column]), locked);
+			DrawCell(402.f + column * 160, y, 154, i, column, KeyName(locked ? pads::DEFAULT_KEYS[i][column] : s_controlKeys[i][column]), locked);
 	}
 	DrawRows(s_controlColumn);
 }
 
 // No disc yet: where it goes, in place of the pages
 static void DrawSetup() {
-	Text(s_unpacking ? L"Unpacking, hold on" : s_disc.empty() ? L"Pick a disc image, already" : L"Disc image found", DrawBar(), 49, 22, WHITE);
+	Text(s_unpacking ? L"Unpacking, hold on" : s_disc.empty() ? L"Pick a disc image, already" : L"Disc image found", DrawBar(), BAR_Y + 1, 22, WHITE);
 	if (!s_unpacking) Hit(BOX_X, BOX_Y, BOX_W, BOX_H, A_SETUP);
+	const float x = 38, y = BOX_Y + 20;
 	if (s_unpacking) {
-		Text(Number(L"Unpacking  %d%%", s_progress / 10), 66, 104, 24);
-		Fill(66, 144, 668, 14, DEEP);
-		Fill(66, 144, 668 * s_progress / 1000.f, 14, BLACK);
+		Text(Number(L"Unpacking  %d%%", s_progress / 10), x, y, 24);
+		Fill(x, y + 40, 668, 14, DEEP);
+		Fill(x, y + 40, 668 * s_progress / 1000.f, 14, BLACK);
 	} else if (!s_disc.empty()) {
-		Text(s_disc.substr(s_disc.find_last_of(L'\\') + 1), 66, 104, 24, BLACK, 1, 0, 660);
-		Text(L"Press Unpack.", 66, 134, 24);
+		Text(s_disc.substr(s_disc.find_last_of(L'\\') + 1), x, y, 24, BLACK, 1, 0, 660);
+		Text(L"Press Unpack.", x, y + 30, 24);
 	} else {
-		Text(L"Drop your Jet Set Radio Future disc image here,", 66, 104, 24);
-		Text(L"or click to pick it.", 66, 134, 24);
-		Text(L"An Xbox ISO, any release.", 66, 176, 18, BLACK, 0.55f);
+		Text(L"Drop your Jet Set Radio Future disc image here,", x, y, 24);
+		Text(L"or click to pick it.", x, y + 30, 24);
+		Text(L"An Xbox ISO, any release.", x, y + 68, 18, BLACK, 0.55f);
 	}
 }
 
 // The black bar at the bottom: Play
 static void DrawPlay() {
 	const wchar_t * play = s_unpacking ? L"Wait" : s_haveGame ? L"Play" : s_disc.empty() ? L"Add Disc" : L"Unpack";
-	bool hot = Hit(W - 280, 414 + TALL, 240, 44, A_PLAY) && !s_unpacking;
-	Fill(W - 280, 414 + TALL, 240, 44, BLACK);
-	Text(play, W - 160, 416 + TALL, 40, s_unpacking ? GREY : hot ? YELLOW : WHITE, 1, 1);
-	if (*JET2_VERSION) Text(L"Jet2  v" JET2_WVERSION, 40, 428 + TALL, 15, BLACK, 0.55f);
+	const float x = W - MARGIN - 240, y = BOX_Y + BOX_H + PLAY_GAP;
+	bool hot = Hit(x, y, 240, PLAY_H, A_PLAY) && !s_unpacking;
+	Fill(x, y, 240, PLAY_H, BLACK);
+	Text(play, x + 120, y + 2, 40, s_unpacking ? GREY : hot ? YELLOW : WHITE, 1, 1);
+	if (*JET2_VERSION) Text(L"Jet2  v" JET2_WVERSION, MARGIN, y + PLAY_H - 17, 15, BLACK, 0.55f);
 }
 
 // The open list of a row's values, in a box of its own over the other; a click outside closes it
@@ -1137,12 +1173,12 @@ static void DrawDrop() {
 	Item & item = Items()[s_drop];
 	const Column & c = s_page == PAGE_CONTROLS ? s_controlColumn : s_column;
 	const float pitch = 24, size = 22;
-	s_dropRows = (std::min)(item.count, 14);
+	s_dropRows = (std::min)(item.count, (std::min)(14, (int)((BOX_H - 2 * EDGE - 8) / pitch)));   // no taller than the box under it
 	s_dropScroll = (std::max)(0, (std::min)(s_dropScroll, item.count - s_dropRows));
 	bool bar = item.count > s_dropRows;
 	float w = (std::min)(W - 48, (std::max)(c.right - c.value + 40, s_dropWidth + 56)), h = s_dropRows * pitch + 2 * EDGE + 8;
 	float x = (std::max)(24.f, (std::min)(c.value - 24, W - 24 - w)), y = s_rowY[s_drop] + c.pitch / 2 - h / 2;
-	y = (std::max)(12.f, (std::min)(y, H - 12 - h));
+	y = (std::max)(BOX_Y, (std::min)(y, BOX_Y + BOX_H - h));
 	s_modal = s_hots.size();
 	Hit(0, 0, W, H, A_CLOSE);
 	Box(x, y, w, h);
@@ -1660,12 +1696,14 @@ static bool Shoot(HBITMAP bitmap) {
 	if (setup == 2) s_unpacking = true, s_progress = 420;
 	if (setup == 3) s_disc.clear(), s_haveGame = false;
 	s_mouseX = (float)x, s_mouseY = (float)y;
+	Fit();
 	for (int pass = 0; pass < 3; pass++) {   // the first finds what is under the mouse, the second opens the list
 		Render();
 		FindHover();
 		if (pass == 0 && list >= 0 && list < (int)Items().size()) OpenDrop(list);
 	}
-	Bitmap image(bitmap, nullptr);
+	Bitmap whole(bitmap, nullptr);
+	Bitmap & image = *whole.Clone(0, 0, s_width, s_height, PixelFormat32bppRGB);   // the bitmap is as tall as the tallest page (the launcher ends here)
 	UINT count = 0, size = 0;
 	GetImageEncodersSize(&count, &size);
 	std::vector<BYTE> buffer(size);
@@ -1703,8 +1741,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *, int show) {
 	s_scale = GetDeviceCaps(screen, LOGPIXELSY) / 96.0f * 1.5f;
 	ReleaseDC(nullptr, screen);
 	RECT desk;
+	float most = 0;   // the tallest the window gets
+	for (int page = 0; page < PAGES; page++) most = (std::max)(most, WindowHeight(BoxHeight(page, false)));
 	if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &desk, 0))
-		s_scale = (std::min)(s_scale, (std::min)((desk.right - desk.left) * 0.95f / W, (desk.bottom - desk.top) * 0.9f / H));
+		s_scale = (std::min)(s_scale, (std::min)((desk.right - desk.left) * 0.95f / W, (desk.bottom - desk.top) * 0.9f / most));
 	wchar_t percent[16];
 	if (shooting && GetEnvironmentVariableW(L"JSRF_LAUNCHER_SCALE", percent, 16)) s_scale = _wtoi(percent) / 100.0f;
 	WNDCLASSW wc = {};
@@ -1717,14 +1757,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *, int show) {
 	if (!wc.hIcon) wc.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
 	RegisterClassW(&wc);
 	DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-	RECT rect = { 0, 0, (LONG)(W * s_scale + 0.5f), (LONG)(H * s_scale + 0.5f) };
-	s_width = rect.right, s_height = rect.bottom;
+	// placed where the tallest page is in the middle of the screen: a shorter page's window ends higher
+	int tallest = (int)(most * s_scale + 0.5f) + 1;
+	s_width = (int)(W * s_scale + 0.5f);
+	Fit();
+	RECT rect = { 0, 0, s_width, s_height }, room = { 0, 0, s_width, tallest };
 	AdjustWindowRect(&rect, style, FALSE);
+	AdjustWindowRect(&room, style, FALSE);
 	int w = rect.right - rect.left, h = rect.bottom - rect.top;
 	HWND window = s_window = CreateWindowW(wc.lpszClassName, L"Jet Set Radio Future", style, (GetSystemMetrics(SM_CXSCREEN) - w) / 2,
-	                                       (GetSystemMetrics(SM_CYSCREEN) - h) / 2, w, h, nullptr, nullptr, instance, nullptr);
-	// the window's picture: a bitmap of its own pixels
-	BITMAPINFO info = { { sizeof(BITMAPINFOHEADER), s_width, -s_height, 1, 32, BI_RGB } };
+	                                       (GetSystemMetrics(SM_CYSCREEN) - (room.bottom - room.top)) / 2, w, h, nullptr, nullptr, instance, nullptr);
+	// the window's picture: a bitmap of its own pixels, as tall as the tallest page
+	BITMAPINFO info = { { sizeof(BITMAPINFOHEADER), s_width, -tallest, 1, 32, BI_RGB } };
 	s_memory = CreateCompatibleDC(nullptr);
 	HBITMAP bitmap = CreateDIBSection(s_memory, &info, DIB_RGB_COLORS, (void **)&s_pixels, nullptr, 0);
 	SelectObject(s_memory, bitmap);
