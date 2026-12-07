@@ -15,7 +15,7 @@
 // and the first that differs is logged ("replay: diverged ...").
 //
 // Format, a line each, text:
-//   JET2PC INPUT LOG 2
+//   JET2 INPUT LOG 2 ("JET2PC INPUT LOG" before 0.5.2)
 //   version 0.3.8 / exe jsrf.exe <bytes> / recorded <date> / env JSRF_X=... / ini <a line of jsrf.ini>
 //   file <path under save\> <bytes> <hex>
 //   start
@@ -43,8 +43,8 @@ int HostFlowState();
 void HostWhere(int * chapter, int * mission, int * character);
 extern "C" int HostPlayerState(float * f, int * i);
 
-#ifndef JET2PC_VERSION
-#define JET2PC_VERSION "?"
+#ifndef JET2_VERSION
+#define JET2_VERSION "?"
 #endif
 
 static FILE * s_log;
@@ -239,7 +239,7 @@ static void StartLog() {
 	s_log = _wfopen((folder + name).c_str(), L"w");
 	if (!s_log) return;
 	setvbuf(s_log, nullptr, _IOFBF, 1 << 16);
-	fprintf(s_log, "JET2PC INPUT LOG 2\nversion %s\n", JET2PC_VERSION);
+	fprintf(s_log, "JET2 INPUT LOG 2\nversion %s\n", JET2_VERSION);
 	wchar_t exe[MAX_PATH];
 	GetModuleFileNameW(nullptr, exe, MAX_PATH);
 	WIN32_FILE_ATTRIBUTE_DATA data = {};

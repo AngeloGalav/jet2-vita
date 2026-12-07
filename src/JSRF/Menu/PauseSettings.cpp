@@ -1,4 +1,4 @@
-/* Jet2PC: the settings on the pause screen. Y on the pause menu opens them over it (CPauseScreen draws them,
+/* JSRF PC port: the settings on the pause screen. Y on the pause menu opens them over it (CPauseScreen draws them,
 PauseScreenInput reads them); a change takes effect at once and is kept in the save data, as the garage's
 Options page keeps it. */
 

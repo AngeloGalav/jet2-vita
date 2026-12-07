@@ -493,7 +493,7 @@ def main():
     hosts = []
     headers = max((p.stat().st_mtime for p in HOST.glob('*.h')), default=0)
     host_includes = [f'/I{VULKAN_HEADERS}', f'/I{DXC / "inc"}', f'/I{DLSS / "include"}',
-                     f'/DJET2PC_VERSION="{(PORT / "VERSION").read_text().strip()}"']
+                     f'/DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"']
     for src in sorted(HOST.glob('*.cpp')):
         obj = BUILD / (src.stem + '.obj')
         if not obj.exists() or obj.stat().st_mtime < max(src.stat().st_mtime, headers):
@@ -560,7 +560,7 @@ def main():
         print('\n'.join(r.stdout.splitlines()[-40:]))
         sys.exit(1)
     print(f'linked, {len(missing)} stubbed')
-    r = run(env, ['cl', '/nologo', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20', '/DUNICODE', f'/DJET2PC_VERSION="{(PORT / "VERSION").read_text().strip()}"', f'/Fo{BUILD / "launcher.obj"}',
+    r = run(env, ['cl', '/nologo', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20', '/DUNICODE', f'/DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', f'/Fo{BUILD / "launcher.obj"}',
                   f'/Fe{PORT / "launcher.exe"}', str(PORT / 'launcher/launcher.cpp'), '/link', '/subsystem:windows',
                   '/manifest:embed', 'user32.lib', 'gdi32.lib', 'wininet.lib'])
     if r.returncode:

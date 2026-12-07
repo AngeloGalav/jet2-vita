@@ -867,7 +867,7 @@ class D3D12 : public Device {
 		long held = g_hostHoldingLow;
 		g_hostHoldingLow = 1;
 		NVSDK_NGX_Result r = NVSDK_NGX_D3D12_Init_with_ProjectID("7c1d4e52-3b0a-4f6e-9a57-2e8f0c6b41d3", NVSDK_NGX_ENGINE_TYPE_CUSTOM,
-		                                                         JET2PC_VERSION, logs.c_str(), device);
+		                                                         JET2_VERSION, logs.c_str(), device);
 		if (NVSDK_NGX_SUCCEED(r)) r = NVSDK_NGX_D3D12_GetCapabilityParameters(&ngxParameters);
 		g_hostHoldingLow = held;
 		if (NVSDK_NGX_FAILED(r) || !ngxParameters) {

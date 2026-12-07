@@ -205,7 +205,7 @@ def build(b):
     objs = compile_game(b, shadow, root / 'obj')
     hosts = []
     headers = max((p.stat().st_mtime for p in b.HOST.glob('*.h')), default=0)
-    host_includes = [f'/I{b.VULKAN_HEADERS}', f'/I{b.DXC / "inc"}', f'/DJET2PC_VERSION="{(b.PORT / "VERSION").read_text().strip()}"']
+    host_includes = [f'/I{b.VULKAN_HEADERS}', f'/I{b.DXC / "inc"}', f'/DJET2_VERSION="{(b.PORT / "VERSION").read_text().strip()}"']
     for src in sorted(b.HOST.glob('*.cpp')):
         obj = root / (src.stem + '.obj')
         if not obj.exists() or obj.stat().st_mtime < max(src.stat().st_mtime, headers):

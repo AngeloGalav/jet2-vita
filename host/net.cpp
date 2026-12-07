@@ -42,8 +42,8 @@
 #include "video.h"
 #include "net.h"
 
-#ifndef JET2PC_VERSION
-#define JET2PC_VERSION "?"
+#ifndef JET2_VERSION
+#define JET2_VERSION "?"
 #endif
 
 void HostKeepAlive();              // host/device.cpp: the watchdog is told the game is waiting, not stuck
@@ -125,7 +125,7 @@ void Sha256(const void * a, size_t an, const void * b, size_t bn, uint8_t out[32
 
 void SetSecret(const uint8_t secret[8]) {
 	memcpy(s_secret, secret, 8);
-	static const char purpose[] = "Jet2PC multiplayer packets 2";
+	static const char purpose[] = "Jet2 multiplayer packets 2";
 	Sha256(secret, 8, purpose, sizeof purpose, s_key);
 	if (!s_hmac) BCryptOpenAlgorithmProvider(&s_hmac, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG);
 }
@@ -486,7 +486,7 @@ uint32_t Fnv(uint32_t hash, const void * data, size_t size) {
 uint32_t BuildHash() {
 	static uint32_t hash;
 	if (hash) return hash;
-	hash = Fnv(2166136261u, JET2PC_VERSION, sizeof JET2PC_VERSION);
+	hash = Fnv(2166136261u, JET2_VERSION, sizeof JET2_VERSION);
 	wchar_t path[MAX_PATH];
 	GetModuleFileNameW(nullptr, path, MAX_PATH);
 	if (FILE * file = _wfopen(path, L"rb")) {
@@ -532,7 +532,7 @@ std::wstring Widen(const std::string & s) {
 
 // Everything in a folder of ours under the temporary folder, and the folder: a session's save
 void RemoveFolder(const std::wstring & folder) {
-	if (folder.find(L"Jet2PC-net-") == std::wstring::npos) return;
+	if (folder.find(L"Jet2-net-") == std::wstring::npos) return;
 	WIN32_FIND_DATAW found;
 	HANDLE find = FindFirstFileW((folder + L"\\*").c_str(), &found);
 	if (find != INVALID_HANDLE_VALUE) {
@@ -1370,7 +1370,7 @@ int OwnRate() {
 	if (GetEnvironmentVariableW(L"JSRF_SAVE", old, MAX_PATH)) SetEnvironmentVariableW(L"JSRF_NET_OLDSAVE", old);
 	wchar_t temp[MAX_PATH];
 	GetTempPathW(MAX_PATH, temp);
-	std::wstring save = std::wstring(temp) + L"Jet2PC-net-" + std::to_wstring(GetCurrentProcessId());
+	std::wstring save = std::wstring(temp) + L"Jet2-net-" + std::to_wstring(GetCurrentProcessId());
 	RemoveFolder(save);
 	CreateDirectoryW(save.c_str(), nullptr);
 	SetEnvironmentVariableW(L"JSRF_SAVE", save.c_str());

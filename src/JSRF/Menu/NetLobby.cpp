@@ -1,4 +1,4 @@
-/* Jet2PC: Multiplayer, the title menu's fourth entry (CTitleScreen draws and reads it, as it does the settings).
+/* JSRF PC port: Multiplayer, the title menu's fourth entry (CTitleScreen draws and reads it, as it does the settings).
 
 Host a game or join one with the host's code (host/net.cpp); then close this and play: New Game or Load Game, each
 player their own. The players who are in the same place see each other there (Player/NetGhost.cpp). */

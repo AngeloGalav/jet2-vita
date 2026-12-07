@@ -12,8 +12,8 @@ The brief each conversion pass works from (step 3 of README.md's plan). Read fir
 
 ## The project in two paragraphs
 
-Jet2PC is a PC port of an Xbox game from a decompilation. `jet2/src/` is the decompiled source (a git submodule: never
-edit it). `src/` holds the port's files at the same relative paths; a file there replaces Jet2's file of the same path
+Jet2 is a PC port of an Xbox game from a decompilation. `jet2/src/` is the decompiled source (a git submodule: never
+edit it). `src/` holds the port's files at the same relative paths; a file there replaces the decompilation's file of the same path
 in the build (`build/src/` is the merged, machine-rewritten tree the compiler sees: read it only to place a compiler
 error, never edit it). The game ran at 60 Hz with everything counted in frames. The port runs the logic at 60, 120,
 240 or 480 ticks a second. Today only a few classes run every tick; the rest run on the first tick of each 60th

@@ -534,16 +534,16 @@ static void GiveIcons(HWND window) {
 	}
 }
 
-// Updates: at start the launcher asks GitHub for the latest release; if its tag is newer than JET2PC_VERSION (the VERSION
+// Updates: at start the launcher asks GitHub for the latest release; if its tag is newer than JET2_VERSION (the VERSION
 // file, passed by build.py) it downloads the release zip and unpacks it over this folder with Windows' tar, then starts
 // the new launcher. A running exe can't be overwritten but can be renamed, so launcher.exe goes to launcher.exe.old first
 // (deleted at the next start). Skipped quietly when offline, when the game is running, or for a dev build (no version).
-#ifndef JET2PC_VERSION
-#define JET2PC_VERSION ""
+#ifndef JET2_VERSION
+#define JET2_VERSION ""
 #endif
-#define JET2PC_W2(x) L##x
-#define JET2PC_W(x) JET2PC_W2(x)
-#define JET2PC_WVERSION JET2PC_W(JET2PC_VERSION)
+#define JET2_W2(x) L##x
+#define JET2_W(x) JET2_W2(x)
+#define JET2_WVERSION JET2_W(JET2_VERSION)
 
 static bool ParseVersion(const std::string & s, int v[3]) {
 	size_t i = s.find_first_of("0123456789");
@@ -583,10 +583,10 @@ static bool Update() {
 	std::wstring self = s_folder + L"launcher.exe";
 	DeleteFileW((self + L".old").c_str());
 	int have[3];
-	if (!ParseVersion(JET2PC_VERSION, have)) return false;
+	if (!ParseVersion(JET2_VERSION, have)) return false;
 	wchar_t temp[MAX_PATH];
 	GetTempPathW(MAX_PATH, temp);
-	std::wstring json = std::wstring(temp) + L"jet2pc_latest.json", zip = std::wstring(temp) + L"jet2pc_update.zip";
+	std::wstring json = std::wstring(temp) + L"jet2_latest.json", zip = std::wstring(temp) + L"jet2_update.zip";
 	DeleteUrlCacheEntryW(L"https://api.github.com/repos/2Jet2Set/Jet2/releases/latest");
 	if (URLDownloadToFileW(nullptr, L"https://api.github.com/repos/2Jet2Set/Jet2/releases/latest", json.c_str(), 0, nullptr) != S_OK)
 		return false;
@@ -612,7 +612,7 @@ static bool Update() {
 		if (!Writable(s_folder + exe)) return false;
 
 	std::wstring wtag(tag.begin(), tag.end());
-	if (MessageBoxW(nullptr, (L"Jet2 " + wtag + L" is out (you have v" JET2PC_WVERSION L").\n\nInstall it now? Your saves and settings are kept.").c_str(),
+	if (MessageBoxW(nullptr, (L"Jet2 " + wtag + L" is out (you have v" JET2_WVERSION L").\n\nInstall it now? Your saves and settings are kept.").c_str(),
 	                L"New update!", MB_YESNO | MB_ICONINFORMATION) != IDYES)
 		return false;
 	HWND note = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", (L"Updating Jet2 to " + std::wstring(tag.begin(), tag.end()) + L"...").c_str(),
@@ -1085,7 +1085,7 @@ static void DrawPlay() {
 	bool hot = Hit(W - 280, 414, 240, 44, A_PLAY) && !s_unpacking;
 	Fill(W - 280, 414, 240, 44, BLACK);
 	Text(play, W - 160, 416, 40, s_unpacking ? GREY : hot ? YELLOW : WHITE, 1, 1);
-	if (*JET2PC_VERSION) Text(L"Jet2  v" JET2PC_WVERSION, 40, 428, 15, BLACK, 0.55f);
+	if (*JET2_VERSION) Text(L"Jet2  v" JET2_WVERSION, 40, 428, 15, BLACK, 0.55f);
 }
 
 // The open list of a row's values, in a box of its own over the other; a click outside closes it
