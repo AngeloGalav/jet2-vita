@@ -93,14 +93,16 @@ static const int s_scales[] = { 100, 150, 200 };
 static const int ANISOTROPIES = (int)(sizeof s_anisotropies / sizeof *s_anisotropies);
 
 struct Options {
+	// as a new player has them (and host/video.h): the desktop's size in fullscreen, D3D12 (Vulkan under Wine, on
+	// Linux), 240 Hz, everything drawn to the farthest, 4x MSAA
 	int width = 0, height = 0;
-	bool fullscreen = false, freeLook = true, noFog = false, visibilityList = true;
-	int renderer = 0;         // 0 D3D11, 1 D3D12, 2 Vulkan
+	bool fullscreen = true, freeLook = true, noFog = false, visibilityList = false;
+	int renderer = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") ? 2 : 1;   // 0 D3D11, 1 D3D12, 2 Vulkan
 	bool dlaa = false;        // anti-aliasing by DLAA (NVIDIA's DLSS; the D3D12 renderer, an RTX card) in place of MSAA
-	int logic = 60, start = START_INTROS, character = 0, draw = 5000, objects = 500, anisotropy = 16;
+	int logic = 240, start = START_INTROS, character = 0, draw = 22000, objects = 22000, anisotropy = 16;
 	bool inputLog = false;    // logs\*.jsrfinput: the session's input, to play it again (host/inputlog.cpp)
 	bool authentic = false;   // Classic, the game as the Xbox ran it: jsrf_x86.exe, 640x480, 4:3, 60 Hz (host/video.h)
-	int msaa = 1, scale = 100, language = 1;
+	int msaa = 4, scale = 100, language = 1;
 	bool vsync = false, hdr = false;
 	int missionChapter = -1, missionNumber = 0;   // start: the mission chosen from the list of them all (start = STARTS)
 	std::string pad, keys;    // the Controls window's (host/input.cpp), empty the usual ones

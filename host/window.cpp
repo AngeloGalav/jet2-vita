@@ -109,6 +109,10 @@ static void ReadOptions() {
 	FILE * file = fopen(IniPath(), "r");
 	char line[512];
 	int percent = -1;
+	// the renderer when the file names none: D3D12 (D3D11 if it does not start), and under Wine, on Linux, Vulkan
+	bool wine = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") != nullptr;
+	g_options.vulkan = wine;
+	g_options.d3d12 = !wine;
 	while (file && fgets(line, sizeof line, file)) {
 		char * equals = strchr(line, '=');
 		if (!equals) continue;
@@ -150,6 +154,10 @@ static void ReadOptions() {
 	if (percent >= 0 && !net::Session()) {   // v0.3's one distance: the objects' and the far plane's
 		g_options.objectDistance = percent ? percent * 5 : 22000;
 		g_options.drawDistance = percent ? percent * 50 : 22000;
+	}
+	if (g_options.width <= 0 || g_options.height <= 0) {   // no size given: the desktop's
+		g_options.width = GetSystemMetrics(SM_CXSCREEN);
+		g_options.height = GetSystemMetrics(SM_CYSCREEN);
 	}
 	g_options.drawDistance = std::clamp(g_options.drawDistance, 5000, 22000);
 	g_options.objectDistance = std::clamp(g_options.objectDistance, 500, 22000);

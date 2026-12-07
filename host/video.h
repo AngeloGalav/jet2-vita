@@ -2,20 +2,20 @@
 #include <windows.h>
 
 struct HostOptions {
-	int width = 1920, height = 1080;
+	int width = 0, height = 0;  // 0: the desktop's (ReadOptions)
 	bool widescreen = true;
-	bool fullscreen = false;
-	int logic = 60;             // ticks of the game's logic a second: 60 as on the Xbox, 120, 240 or 480 (JSRF/Core/TickRate)
+	bool fullscreen = true;
+	int logic = 240;            // ticks of the game's logic a second: 60 as on the Xbox, 120, 240 or 480 (JSRF/Core/TickRate)
 	bool freeLook = true;       // the right stick turns the camera about the player (JSRF/Event/PlayerCameraModes)
-	int drawDistance = 5000;    // the far plane, past which nothing is drawn: 5000 as on the Xbox, up to 22000 (HostFarScale)
-	int objectDistance = 500;   // the distance objects are drawn to: 500 as on the Xbox, up to 22000 (HostDrawDistance)
-	bool visibilityList = true; // the stage's lists of what can be seen from where decide which of it is drawn
+	int drawDistance = 22000;   // the far plane, past which nothing is drawn: 5000 as on the Xbox, up to 22000 (HostFarScale)
+	int objectDistance = 22000; // the distance objects are drawn to: 500 as on the Xbox, up to 22000 (HostDrawDistance)
+	bool visibilityList = false; // the stage's lists of what can be seen from where decide which of it is drawn
 	bool noFog = false;         // no fog
 	int anisotropy = 16;        // anisotropic filtering of every smoothed texture: 1 (off, as on the Xbox), 2, 4, 8 or 16
 	bool vulkan = false;        // use Vulkan when available; otherwise use D3D11
-	bool d3d12 = false;         // use D3D12 when available; otherwise use D3D11
+	bool d3d12 = false;         // use D3D12 when available; otherwise use D3D11 (with no renderer= line: D3D12, or Vulkan under Wine)
 	bool dlaa = false;          // anti-aliasing by DLAA (NVIDIA's DLSS at the full resolution) in place of MSAA: D3D12, an RTX card
-	int msaa = 1;               // anti-aliasing: the samples of a pixel, 1 (none, as on the Xbox), 2, 4 or 8 (MSAA)
+	int msaa = 4;               // anti-aliasing: the samples of a pixel, 1 (none, as on the Xbox), 2, 4 or 8 (MSAA)
 	int renderScale = 100;      // percent of the resolution the picture is drawn at, then scaled down to it: 100, 150 or 200
 	bool vsync = false;         // frames are shown at the display's refresh (no tearing)
 	bool hdr = false;           // HDR on a display that shows it (host/device.cpp, HdrPicture): light brighter than white stays so
