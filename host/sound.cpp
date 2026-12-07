@@ -3,7 +3,7 @@
 //   voices -> mix bins -> the global processor running the game's effects image -> the stereo downmix -> the device
 //
 // The voice processor mixes every playing buffer into 32 bins of 32 samples a frame (1500 frames a second), with the
-// volume, pitch, headroom and 3D mathematics of DirectSound 4134 (jet2/src/XDK/DSound). The global processor is a
+// volume, pitch, headroom and 3D mathematics of DirectSound 4134 (Jet2Decomp/src/XDK/DSound). The global processor is a
 // DSP56300 (dsp56300.h) that runs dsstdfx.bin, the program the game downloads: its reverb, its crosstalk and mixing
 // stages, whatever it holds, instruction by instruction. The six speaker bins it leaves are folded to stereo with
 // the encode processor's weights (AC3Dolby6.asm).
@@ -104,10 +104,10 @@ struct HrtfFilter {
 // The Xbox 4134 HRTF impulse responses and lookup table used by DirectSound. A coefficient is a sign and seven bits
 // of magnitude, in 128ths.
 const HrtfFilter s_hrtfFilters[] = {
-#include "../jet2/src/XDK/DSound/hrtffull.flt"
+#include "../Jet2Decomp/src/XDK/DSound/hrtffull.flt"
 };
 const WORD s_hrtfFilterIndex[61][31] = {
-#include "../jet2/src/XDK/DSound/hrtffull.idx"
+#include "../Jet2Decomp/src/XDK/DSound/hrtffull.idx"
 };
 static_assert(sizeof(s_hrtfFilters) / sizeof(*s_hrtfFilters) == 2222);
 // The filter of a 3D buffer whose 3D is disabled (mcpvoice.cpp).

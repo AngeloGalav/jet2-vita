@@ -1,6 +1,6 @@
 # Tick-rate audit, 2026-12-07
 
-Why: barrels are not knocked properly above 60 Hz. The audit covers every action class in the game (jet2/src/JSRF with
+Why: barrels are not knocked properly above 60 Hz. The audit covers every action class in the game (Jet2Decomp/src/JSRF with
 the port's files in src/JSRF laid over it) and the host's pacing, input and sound timing. Nine read-only passes; nothing
 was built or run, so every finding is read from the code. The nine reports are kept word for word beside this file:
 

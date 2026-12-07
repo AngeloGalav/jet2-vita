@@ -2,7 +2,7 @@
 
 ### Not an emulator. Not a recompilation. A source port.
 
-[jet2decomp](https://github.com/2Jet2Set/jet2decomp) is Jet Set Radio Future decompiled: all 7,735 functions, linking back into
+[Jet2Decomp](https://github.com/2Jet2Set/Jet2Decomp) is Jet Set Radio Future decompiled: all 7,735 functions, linking back into
 the retail Xbox executable byte for byte. Jet2 compiles that source into a native 64-bit Windows game.
 
 **[⬇ Download the latest release](https://github.com/2Jet2Set/Jet2/releases)** · bring your own ISO · press Play

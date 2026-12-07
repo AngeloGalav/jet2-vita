@@ -2,7 +2,7 @@
 
 Verbatim report of the read-only audit of 2026-12-07 (nothing was built or run).
 
-TICK-RATE AUDIT: jet2/src/JSRF/Actor, files sorting before "CPaintWalker" (none has a src/JSRF override; none is converted, so everything here runs on g_tick60 ticks only). The fold_*.cpp files are linker-layout stand-ins with no logic.
+TICK-RATE AUDIT: Jet2Decomp/src/JSRF/Actor, files sorting before "CPaintWalker" (none has a src/JSRF override; none is converted, so everything here runs on g_tick60 ticks only). The fold_*.cpp files are linker-layout stand-ins with no logic.
 
 ## 1. Census
 

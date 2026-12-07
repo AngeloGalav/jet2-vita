@@ -2,7 +2,7 @@
 
 Verbatim report of the read-only audit of 2026-12-07 (nothing was built or run).
 
-TICK-RATE AUDIT: jet2/src/JSRF/Stage (+ src/JSRF/Stage/FallingStageObjectsExec.cpp). Read-only; nothing built or run. No class in this area is converted, so there are no D items.
+TICK-RATE AUDIT: Jet2Decomp/src/JSRF/Stage (+ src/JSRF/Stage/FallingStageObjectsExec.cpp). Read-only; nothing built or run. No class in this area is converted, so there are no D items.
 
 ## 1. Census
 
@@ -39,7 +39,7 @@ TICK-RATE AUDIT: jet2/src/JSRF/Stage (+ src/JSRF/Stage/FallingStageObjectsExec.c
 ## 2. Findings
 
 ### F1. Stand-on points and rail hits are wiped before anyone reads them — HIGH
-- `jet2/src/JSRF/Stage/CSysColiManager.cpp:2870-2880`: QueryObjects zeroes `pointCnt` of every registered object and `hitCnt` of every active rail. It runs every tick (`src/JSRF/Event/ActMan.cpp:201`).
+- `Jet2Decomp/src/JSRF/Stage/CSysColiManager.cpp:2870-2880`: QueryObjects zeroes `pointCnt` of every registered object and `hitCnt` of every active rail. It runs every tick (`src/JSRF/Event/ActMan.cpp:201`).
 - The player adds its point only on the 60 Hz tick, in Exec1: `src/JSRF/Player/PlayerMovement.cpp:484-485` (AddPoint) and `:901-902` (AddHit), both under g_playerFrame.
 - The readers run in Exec0 of the next 60 Hz tick. By then ticks T1..T3 have zeroed the count, because the object entry list persists between ticks. At 120/240/480 they always read 0.
 - Readers of `pointCnt`:

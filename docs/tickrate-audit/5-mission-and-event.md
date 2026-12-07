@@ -3,7 +3,7 @@
 Verbatim report of the read-only audit of 2026-12-07 (nothing was built or run).
 
 TICK-RATE AUDIT: JSRF/Mission + JSRF/Event (except PlayerCamera*). Read-only; nothing edited, built or run.
-Paths: S = C:\Users\daniel\Desktop\Jet2PC\src\JSRF, J = C:\Users\daniel\Desktop\Jet2PC\jet2\src\JSRF.
+Paths: S = C:\Users\daniel\Desktop\Jet2PC\src\JSRF, J = C:\Users\daniel\Desktop\Jet2PC\Jet2Decomp\src\JSRF.
 
 Headline: one real correctness bug (DrawSkip lasts one tick instead of one 60 Hz frame), one draw-driven state advance (CGizaProgress flicker), and the rest is visible 60 Hz stepping, worst in cutscenes. Mission logic, timers, race/lap, talk triggers and mode transitions are correct at every rate.
 

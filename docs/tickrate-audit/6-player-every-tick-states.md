@@ -71,15 +71,15 @@ PlayerLandState.cpp
 - Drown, EnterPitRespawn, PitFall: A (called from the g_tick60 block of Exec0Default; position - lastPosition is a whole frame there)
 
 jet2 originals without port override
-- CPlayer::UpdateSkateFrame (jet2/src/JSRF/Player/PlayerSkateFrame.cpp): A (all callees converted or gated)
-- CRailSlider (jet2/src/JSRF/Player/CRailSlider.cpp, RailModel.cpp; an enemy projectile, not called by the player states): B-low (moves/animates at 60 Hz) and draw-driven: DrawListFreezeCam advances `frame` (RailModel.cpp:77), N times faster during freeze-cam. Reads g_missionPlayer->playerSpeed = speedForwards (per-frame units), fine.
+- CPlayer::UpdateSkateFrame (Jet2Decomp/src/JSRF/Player/PlayerSkateFrame.cpp): A (all callees converted or gated)
+- CRailSlider (Jet2Decomp/src/JSRF/Player/CRailSlider.cpp, RailModel.cpp; an enemy projectile, not called by the player states): B-low (moves/animates at 60 Hz) and draw-driven: DrawListFreezeCam advances `frame` (RailModel.cpp:77), N times faster during freeze-cam. Reads g_missionPlayer->playerSpeed = speedForwards (per-frame units), fine.
 - Wallride (src/JSRF/Sound/PlayerSounds.cpp:356-515: wallride, UpdateWallrideState, UpdateWallride, TickWallride, ClampSpeed, UpdateWallrideFrame): A (scaled/gated), shares F1/F2 through FindPriorityContact.
-- CPlayer::useItem (jet2/.../PlayerPartSettings.cpp:150), NextState (jet2/.../PlayerStateTables.cpp:248): A (press/one-shot).
+- CPlayer::useItem (Jet2Decomp/.../PlayerPartSettings.cpp:150), NextState (Jet2Decomp/.../PlayerStateTables.cpp:248): A (press/one-shot).
 
 ## 2. Findings
 
 F1. Player-vs-player hit strength is 1/N. HIGH (VS modes and any AI CPlayer rival). Verified end to end.
-- PMT:3097 `*speed = vNorm(&best->otherOffset)`; the other player's collider offset is its move since its last setupSphereCollider (jet2/src/JSRF/Stage/CSysColiManager.cpp:1567), which is now one tick's.
+- PMT:3097 `*speed = vNorm(&best->otherOffset)`; the other player's collider offset is its move since its last setupSphereCollider (Jet2Decomp/src/JSRF/Stage/CSysColiManager.cpp:1567), which is now one tick's.
 - That speed goes to DispatchDamage/DispatchContact/DispatchContactResult (PLS:1075-1158), compared with 1.3888888 and 0.6944444 (per-frame speeds). At 240 Hz a rammer would need 2.78+ units/frame to count as "mid", so every PvP hit lands in the *Soft tables (e.g. ShoutBump instead of ReverseRamHit91 / PassBallBackJump). Knockdowns and ball steals by ramming effectively stop happening.
 - Same root cause as the known barrel bug. Other consumers of the player's offset I saw (not audited): CSwingDoors_MAYBE.cpp:231/252, CStageHitObject.cpp:661/709, CMotionStageObjects.cpp:734/926, CAnimatedStageObject.cpp:245, CBouncingStageObjects.cpp:340/415, SparksUpdate.cpp:352/455, ShardsUpdate.cpp:261, CStageHitEffect.cpp:215/248, src/JSRF/Stage/FallingStageObjectsExec.cpp:342/375.
 - Fix: in SetupSphereQuery (PMT:1428) and QueueCylinder (PMT:1016), after the setup call divide each part's offset by g_playerStep (offset becomes a per-frame velocity on every tick). That fixes PvP and all the object-side readers at once.
@@ -99,7 +99,7 @@ F4. Fall timing differs slightly. LOW. Verified by arithmetic.
 - Gravity is semi-implicit Euler per tick (AS:335, PH:351): drop after n frames is f(n²/2 + n/8) instead of f(n²/2 + n/2), i.e. the designers' "1+2+...+n" distances are no longer met (0.5 units short on the 20-unit fall, about 3/8 frame). Halfpipe air apex is 3*v0/8 higher (about 1 unit of about 170).
 - Fix if exactness is wanted: add f*(1-step)/2 * step to each fall tick's vertical move.
 
-F5. Integer angle steps truncated per tick. LOW each, systematic; worse at 480. Verified (values from defaultStats_MAYBE, jet2/src/JSRF/data_00215790.cpp; per-character stat files not checked).
+F5. Integer angle steps truncated per tick. LOW each, systematic; worse at 480. Verified (values from defaultStats_MAYBE, Jet2Decomp/src/JSRF/data_00215790.cpp; per-character stat files not checked).
 - AS:448, :466, :469 air cornering 91: (int)(22.75)=22, 88/frame, 3.3% slower air steering at 240 and 480.
 - PS:496 and PH:133 `(int)(turn*1820*step)`: at top speed turnBase 0.1 gives 45.5 to 45 (-1.1%) at 240, 22.75 to 22 (-3.3%) at 480; boost base 0.06 gives 13.65 to 13 (-4.8%) at 480.
 - PS:74 `(int)(triangleTurn*step)`: turns under 4 units/frame (8 at 480) on rotating ground vanish; up to 3 (7) units/frame lost otherwise, so the heading drifts against a rotating platform.

@@ -5,14 +5,14 @@ The brief each conversion pass works from (step 3 of README.md's plan). Read fir
 1. `src/JSRF/Core/TickRate.hpp`: the header comment is the rule book (g_step, g_frame, TICK_EVERY, TickApproach,
    TickWhole, TickRest, the collision rules). `src/JSRF/Core/TickRate.cpp` is short; read it too.
 2. The audit report(s) named in your task, in this directory: they list, per class and line, what in your family is
-   tied to the 60 Hz frame. Line numbers are those of `jet2/src/JSRF/...` unless they say `src`.
+   tied to the 60 Hz frame. Line numbers are those of `Jet2Decomp/src/JSRF/...` unless they say `src`.
 3. An example of converted code: `src/JSRF/Event/PlayerCamera.cpp` (a small class that runs every tick) and
    `src/JSRF/Player/PlayerSkate.cpp` (the player uses its own g_playerStep / g_playerFrame, which mean the same as
    g_step / g_frame).
 
 ## The project in two paragraphs
 
-Jet2 is a PC port of an Xbox game from a decompilation. `jet2/src/` is the decompiled source (a git submodule: never
+Jet2 is a PC port of an Xbox game from a decompilation. `Jet2Decomp/src/` is the decompiled source (a git submodule: never
 edit it). `src/` holds the port's files at the same relative paths; a file there replaces the decompilation's file of the same path
 in the build (`build/src/` is the merged, machine-rewritten tree the compiler sees: read it only to place a compiler
 error, never edit it). The game ran at 60 Hz with everything counted in frames. The port runs the logic at 60, 120,
@@ -70,7 +70,7 @@ Samples of an animation at a fractional frame are fine: the model code interpola
 
 - Edit only the files listed for your family (plus port copies of them). If something outside your list must change
   for your conversion to be right, do not change it: say so in your report with file, line and what is needed.
-- Never edit: `jet2/`, `x64/edits.py`, `build.py`, `src/JSRF/Core/TickRate.*`, any `.hpp`, anything under `host/`
+- Never edit: `Jet2Decomp/`, `x64/edits.py`, `build.py`, `src/JSRF/Core/TickRate.*`, any `.hpp`, anything under `host/`
   (another session is working there), `docs/`.
 - No git commands that change anything (no commit, stash, checkout, reset, add). Do not run the game or
   `tools/test.py`. Do not delete files.

@@ -1,4 +1,4 @@
-r"""Builds Jet Set Radio Future for Windows: the game, MUSASHI and CRI from Jet2's source (the jet2 submodule),
+r"""Builds Jet Set Radio Future for Windows: the game, MUSASHI and CRI from Jet2's source (the Jet2Decomp submodule),
 compiled by the XDK's VC7 and MASM 6.15 with the flags Jet2 gives each unit, and the host layer in host/ in place of the Xbox
 libraries, linked with the current MSVC linker into jsrf.exe in the repository root. A library function the host does not define yet
 gets a stub that reports its first call.
@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 PORT = Path(__file__).resolve().parent
-JET2 = PORT / 'jet2'
+JET2 = PORT / 'Jet2Decomp'
 BUILD = PORT / 'build'
 HOST = PORT / 'host'
 VULKAN_HEADERS = PORT / '.local/vulkan-headers/include'
@@ -241,7 +241,7 @@ def x64_rewrite(rel, text, edits, fixes={}):
 def sync_shadow():
     """build/src: Jet2's src with src/ over it. Returns the overlaid paths, relative."""
     if not (JET2 / 'src').is_dir():
-        sys.exit('jet2/ is empty: run git submodule update --init')
+        sys.exit('Jet2Decomp/ is empty: run git submodule update --init')
     overlaid = {p.relative_to(OVERLAY).as_posix() for p in OVERLAY.rglob('*') if p.is_file()} if OVERLAY.exists() else set()
     # PORT_SKIP=JSRF/Player/,...: leave those of src/ out, while they are being changed
     skip = [x for x in os.environ.get('PORT_SKIP', '').split(',') if x]

@@ -2,7 +2,7 @@
 
 Verbatim report of the read-only audit of 2026-12-07 (nothing was built or run).
 
-TICK-RATE AUDIT: jet2/src/JSRF/Effect (no port overrides; nothing here is TickRateConvert'ed, so every class runs Exec on g_tick60 only and DrawList every tick). Paths below are under C:\Users\daniel\Desktop\Jet2PC\jet2\src\JSRF\Effect\ unless given in full. Player-side effect classes (jet2/src/JSRF/Player/PlayerEffects.cpp) are included because question 1 needs them.
+TICK-RATE AUDIT: Jet2Decomp/src/JSRF/Effect (no port overrides; nothing here is TickRateConvert'ed, so every class runs Exec on g_tick60 only and DrawList every tick). Paths below are under C:\Users\daniel\Desktop\Jet2PC\Jet2Decomp\src\JSRF\Effect\ unless given in full. Player-side effect classes (Jet2Decomp/src/JSRF/Player/PlayerEffects.cpp) are included because question 1 needs them.
 
 ## 1. Census
 
@@ -41,7 +41,7 @@ TICK-RATE AUDIT: jet2/src/JSRF/Effect (no port overrides; nothing here is TickRa
 
 **F1. CSparks and CShards are knocked 4x weaker at 240 Hz (8x at 480) — C, high, verified.**
 - SparksUpdate.cpp:349-391 (states 3/8) and 452-505 (state 1); ShardsUpdate.cpp:258-303.
-- `n = vNorm(&hit->otherOffset)` is the player's collider-part offset, filled at jet2/src/JSRF/Stage/CSysColiManager.cpp:1794/1815 and following from `parts[].offset`. On the 60 Hz tick that is one tick's move.
+- `n = vNorm(&hit->otherOffset)` is the player's collider-part offset, filled at Jet2Decomp/src/JSRF/Stage/CSysColiManager.cpp:1794/1815 and following from `parts[].offset`. On the 60 Hz tick that is one tick's move.
 - Everything is derived from n: `velocity.x/z = n * normal * -2`, `velocity.y = n*0.5 / n*0.7 / n`, `hitSpeed_MAYBE = n*0.7`, and `tiltsLeft_MAYBE = rint(vy/gravity*0.25)`.
 - Gates: sparks need `n > 0.01f`. Shards need `n > 0.1f` (ShardsUpdate.cpp:262), so at 240 Hz the player must move more than 0.4 units/frame, at 480 Hz more than 0.8, or the shard is not launched at all.
 - Fix: the player hands a whole-frame offset on the g_tick60 tick (the same fix as the known CKnockableObject bug); nothing to change in these files.
@@ -51,7 +51,7 @@ TICK-RATE AUDIT: jet2/src/JSRF/Effect (no port overrides; nothing here is TickRa
 - At 240 Hz a player moving under 0.04 units/frame (0.08 at 480) no longer triggers it. The same player fix covers it.
 
 **F3. Player-attached particle emitters lag the skater — B, high, verified end to end.**
-- CPlayerEffects::Exec1Default (jet2/src/JSRF/Player/PlayerEffects.cpp:191-320) is the only place the emitters are moved, via `keepEffect` → CEffectManager::SetDirection/SetNormal/SetBlend (CParticleSystem.cpp:956-1105). It runs on g_tick60 only.
+- CPlayerEffects::Exec1Default (Jet2Decomp/src/JSRF/Player/PlayerEffects.cpp:191-320) is the only place the emitters are moved, via `keepEffect` → CEffectManager::SetDirection/SetNormal/SetBlend (CParticleSystem.cpp:956-1105). It runs on g_tick60 only.
 - `player->attachPointsWorld[]` is recomputed every tick in CPlayer::UpdatePose (src/JSRF/Player/PlayerPartPose.cpp:1196-1211).
 - Result: the emitter is on the skate on the 60 Hz tick and 1, 2, 3 ticks behind on the next three draws — a sawtooth of up to 3/4 of a frame's move.
 - For systems with `params.localSpace == 1` the whole effect is drawn relative to `params.position` (CParticleSystem.cpp:2423), so it visibly shakes against the player. For world-space systems only the spawn point lags.

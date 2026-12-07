@@ -9,8 +9,8 @@ Headline: 3 real defects (rumble 4x short; `drawn` flags break when draws are sk
 ## 1. Census
 
 Top level / Core
-- main (jet2/src/JSRF/Jet2.cpp) — A — only creates CActMan.
-- CMusashi::ReadControllers (jet2/src/JSRF/Musashi.cpp) — C — runs every tick and steps the rumble each call (item C1).
+- main (Jet2Decomp/src/JSRF/Jet2.cpp) — A — only creates CActMan.
+- CMusashi::ReadControllers (Jet2Decomp/src/JSRF/Musashi.cpp) — C — runs every tick and steps the rumble each call (item C1).
 - TickRate.cpp/.hpp (src/JSRF/Core) — A, two low notes (D1, D2).
 - CAnimationSet (Core/CAnimationSet.cpp) — B low — four world models at a fixed point animate +0.5 frame per 60 Hz frame.
 - CChaseWalker_MAYBE animation states (Core/AnimationMachine.cpp; class is in Actor/) — B — a follower's animation and blend from distance to its owner step at 60 Hz (item B3).
@@ -55,25 +55,25 @@ Host
 ## 2. B/C/D items
 
 C1. Rumble runs 4x fast at 240 Hz (8x at 480). Severity med-high. Verified end to end.
-- Path: IdleSub -> readInput (jet2/src/JSRF/Input/PadHost.cpp:43) -> CMusashi::ReadControllers (jet2/src/JSRF/Musashi.cpp:156) -> g_rumble.Update -> CRumble::Advance (jet2/src/JSRF/Input/Rumble.cpp:60) does `time += 1.0f` per call.
+- Path: IdleSub -> readInput (Jet2Decomp/src/JSRF/Input/PadHost.cpp:43) -> CMusashi::ReadControllers (Jet2Decomp/src/JSRF/Musashi.cpp:156) -> g_rumble.Update -> CRumble::Advance (Jet2Decomp/src/JSRF/Input/Rumble.cpp:60) does `time += 1.0f` per call.
 - readInput is called every tick, so the 0x3C and 0x1E frame patterns last 0.25 s and 0.125 s instead of 1 s and 0.5 s.
 - Fix: `time += g_tickStep` in Advance (GetSpeeds already interpolates on a float), or call g_rumble.Update only when g_tick60.
 
 C2. Flags set in DrawList and cleared in Exec fail when HostSkipDraw drops every tick of a 60 Hz frame. Severity med, only below 60 drawn fps, and it affects 60 Hz Modern too. Verified for pickups and CKnockableObject; the others share the pattern.
 - src/JSRF/Event/ActMan.cpp:980 skips drawSub when m_bSkipDraw is set. host/device.cpp:842 allows `logic/30 - 1` skips in a row: 1 at 60, 3 at 120, 7 at 240, 15 at 480. That can cover a whole 60 Hz frame.
-- Readers: jet2/src/JSRF/Player/CPlayer.cpp:155-265 ("registers the collider of every visible pickup that was drawn last frame"), Actor/CKnockableObject.cpp:144/308, Actor/CBouncingStageObjects.cpp:165/411, Actor/CSwingDoors_MAYBE.cpp:151/227, Effect/CClothStageObject.cpp:154/175, Effect/CStageHitEffect.cpp:176/211, CFlagListAllocated `drawn`.
+- Readers: Jet2Decomp/src/JSRF/Player/CPlayer.cpp:155-265 ("registers the collider of every visible pickup that was drawn last frame"), Actor/CKnockableObject.cpp:144/308, Actor/CBouncingStageObjects.cpp:165/411, Actor/CSwingDoors_MAYBE.cpp:151/227, Effect/CClothStageObject.cpp:154/175, Effect/CStageHitEffect.cpp:176/211, CFlagListAllocated `drawn`.
 - Effect: on such frames these objects believe they are off screen and register no collider (pickup not collectable, barrel not knockable). The Xbox draws every frame.
 - Fix: when no tick of a 60 Hz frame was drawn, run the draw traversal once with GPU submission off; or never skip the g_tick60 tick's draw.
 - Same root, low: PlayerCamera::DrawListDefault (src/JSRF/Event/PlayerCameraModes.cpp:~176) advances boostFrame and s_boostTime in DrawList, so the boost fade runs slow in game time when ticks are undrawn.
 
 C3. CVersusModeSelect advances state in DrawList, so it runs N times fast. Severity low-med (VS menu only). Verified.
-- jet2/src/JSRF/Menu/VersusModeSelect.cpp:325 `frame += 0.5f` (DrawMotionSprite) and :756/:762 `fadeAlpha -/+= 8` (DrawStagePicture).
-- Both are called from CVersusModeSelect::DrawListDefault (jet2/src/JSRF/Input/VersusModeSelectInput.cpp:321, :325).
+- Jet2Decomp/src/JSRF/Menu/VersusModeSelect.cpp:325 `frame += 0.5f` (DrawMotionSprite) and :756/:762 `fadeAlpha -/+= 8` (DrawStagePicture).
+- Both are called from CVersusModeSelect::DrawListDefault (Jet2Decomp/src/JSRF/Input/VersusModeSelectInput.cpp:321, :325).
 - At 240 Hz the corner animation and the stage-picture cross-fade run 4x fast, and depend on frame rate when draws are skipped.
 - Fix: move both steps to Exec0Default, or gate them with g_tick60 in the draw.
 
 C4. 60 Hz colliders against the per-tick player (siblings of the general rule in the brief). Severity low. Inferred; I did not read the player's consumer.
-- CFlagListAllocated (jet2/src/JSRF/Files/CFlagListAllocated.cpp:89) and CSoundTrail (Sound/SoundTrailExec.cpp, 16 sphere queries, mask2 0x400) add collider queries on g_tick60 only.
+- CFlagListAllocated (Jet2Decomp/src/JSRF/Files/CFlagListAllocated.cpp:89) and CSoundTrail (Sound/SoundTrailExec.cpp, 16 sphere queries, mask2 0x400) add collider queries on g_tick60 only.
 - The player's query pairs with them on 1 tick in N. Pair tests are static overlap (SpheresTouch), not swept, so the pickup radius is as on Xbox.
 - TakeFlag is idempotent (`nextFlag == flagIndex`). The risk is player code that treats "no contact this tick" as leaving, or results that stay stale over ticks 2..N.
 
@@ -81,16 +81,16 @@ C5. Input log across a live rate change. Severity low (dev tool). Inferred.
 - ApplyTickRate rescales s_ticks (host/device.cpp:757), but inputlog.cpp keeps s_segmentStart and lastWhere in old tick units, so `tick - s_segmentStart` jumps or underflows until the next flow change.
 - A replay hits the same arithmetic at the same tick, so it probably stays self-consistent, but the logged rel values are garbage in that segment.
 
-B1. CDemoCamera (jet2/src/JSRF/Files/DemoInitializer.cpp:238-409). Severity med (attract demo behind the title, and the ending). Verified.
+B1. CDemoCamera (Jet2Decomp/src/JSRF/Files/DemoInitializer.cpp:238-409). Severity med (attract demo behind the title, and the ending). Verified.
 - It places the eye and target from player position and angleY (flags 1, 4, 0xF0) once per 60 Hz frame, with `keyTime += 0.5f` and `entryFrame++`; the players move every tick.
 - At 240 Hz the followed player judders against the camera with a 60 Hz beat.
 - Fix: register with TickRateConvert; `keyTime += 0.5f * g_tickStep`; gate `entryFrame++` and the entry switch by g_tick60.
 
-B2. CopSpawnView (jet2/src/JSRF/Menu/CopSpawnView.cpp, Exec1FreezeCam). Severity low/med. Verified.
+B2. CopSpawnView (Jet2Decomp/src/JSRF/Menu/CopSpawnView.cpp, Exec1FreezeCam). Severity low/med. Verified.
 - Full-screen camera ease (progress += 1/90, PlaceCamera) at 60 Hz. The scene is frozen, so it is a 60 fps pan, not relative judder. CGraffitiSoulSpawnView and the other folded camera views share this code.
 - Fix: convert; scale progressStep by g_tickStep; gate framesLeft by g_tick60.
 
-B3. CChaseWalker_MAYBE animation (jet2/src/JSRF/Core/AnimationMachine.cpp:41-130). Severity low/med, inferred (class lives in Actor/).
+B3. CChaseWalker_MAYBE animation (Jet2Decomp/src/JSRF/Core/AnimationMachine.cpp:41-130). Severity low/med, inferred (class lives in Actor/).
 - Frames advance 0.5 per 60 Hz frame; AnimationState1 blends by DistanceXZ to its owner; PoseModel smooths by 0.25 per frame. If the class is converted later, that 0.25 needs TickApproach.
 
 B low, no fix needed unless menus go to the tick rate: CAnimationSet, CFlagListAllocated flag animation, CMarquee scroll, CScreenBars, title logo/pulse, all menu flashes.
@@ -107,7 +107,7 @@ D2. TickRateLeave restores g_activeControllerInput_MAYBE with the current g_acti
 - Timing: Present (line 878) waits until `s_next` with a high-resolution waitable timer to within 1 ms, then spins (WaitUntil, line 501), presents, and adds `1/(59.94*rate/60)`. One present per tick, evenly spaced when the machine keeps up. Display vsync is a separate option.
 - Falling behind: HostSkipDraw (line 831) runs a tick without drawing when `now > s_next + period`, up to `logic/30 - 1` in a row, so at least 30 fps are drawn. Skipped ticks do not wait, so catch-up is a burst of back-to-back logic ticks. More than 0.1 s behind resets `next = now` (line 882) and the game clock slips.
 - Evenness: tick 1 of each 60 Hz frame runs every action plus the full collision reset; ticks 2..N run only converted ones. If tick 1 overruns its period, its present is late and the next is early or skipped: a 60 Hz beat in frame pacing, or a 1-3-4 pattern of shown ticks. Vsync on a display slower than the tick rate gives the same irregular skip pattern. There is no interpolation.
-- Loading: CProgress sets eDRAWMODE_NO (value 2) for 4 of 5 frames (jet2/src/JSRF/Mission/CProgressObject.cpp:68). Those ticks do not present, so they are unpaced, as on Xbox, and HostGameSeconds runs about 5x real time while the loading mark shows. This is the same at every rate, but absolute JSRF_INPUT times after a load depend on disk time; "pN" times do not.
+- Loading: CProgress sets eDRAWMODE_NO (value 2) for 4 of 5 frames (Jet2Decomp/src/JSRF/Mission/CProgressObject.cpp:68). Those ticks do not present, so they are unpaced, as on Xbox, and HostGameSeconds runs about 5x real time while the loading mark shows. This is the same at every rate, but absolute JSRF_INPUT times after a load depend on disk time; "pN" times do not.
 - Live rate change and phase: aligned. Verified.
   - The host counts s_ticks only in HostSkipDraw, once per IdleSub; the only Present caller is swapDefault in IdleSub, so the `if (!s_ticked)` path never fires in the port. The game counts s_tick once per TickRateBegin.
   - ApplyTickRate fires when `s_ticks % per == 0` after the increment, i.e. inside the last tick of a 60 Hz frame, after TickRateBegin and before ActionExec. That tick still runs at the old g_tickStep.
@@ -128,7 +128,7 @@ D2. TickRateLeave restores g_activeControllerInput_MAYBE with the current g_acti
 3. Sound
 - The listener is set from the camera once per 60 Hz frame (TrtSoundXbox.cpp:195, :403). No velocity is set anywhere, so listener velocity stays zero and there is no doppler from position deltas. The lag of up to N-1 ticks is inaudible.
 - Bank fades (FadeVolumes) and music fades (StepMusicFades, 1/60 or 1/frames) step in Exec0Default on 60 Hz frames: correct.
-- ADX is serviced by CRI's own threads on D3DDevice_BlockUntilVerticalBlank (jet2/src/CRI/adx_mwin.c:114), real time. The host mixer is its own thread.
+- ADX is serviced by CRI's own threads on D3DDevice_BlockUntilVerticalBlank (Jet2Decomp/src/CRI/adx_mwin.c:114), real time. The host mixer is its own thread.
 - Music and voice against cutscenes behave as on Xbox, because the 60 Hz frames keep real time unless the clock slips.
 - menuOpen is set by menus and cleared by the sound manager, both at 60 Hz: consistent.
 - Sounds started per tick are in PlayerSounds.cpp, not audited here.

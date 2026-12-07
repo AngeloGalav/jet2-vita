@@ -3,7 +3,7 @@
 Verbatim report of the read-only audit of 2026-12-07 (nothing was built or run).
 
 TICK-RATE AUDIT: player, camera, input, player sounds (read-only; nothing edited, built or run)
-Paths are under C:\Users\daniel\Desktop\Jet2PC\ ; "src/" is the port's file, "jet2/src/" the unmodified decompiled one.
+Paths are under C:\Users\daniel\Desktop\Jet2PC\ ; "src/" is the port's file, "Jet2Decomp/src/" the unmodified decompiled one.
 
 === 1. CENSUS ===
 
@@ -36,7 +36,7 @@ Input/CPlayerInput.cpp (src)
 - replay (state 1) / record (state 2) — C — 60 Hz-indexed inputs driving a per-tick player (C3, inferred)
 - FillComputerInput, path search, TurnTowards, setAutoskate — A — 60 Hz only, Random() only at 60 Hz
 
-jet2/src/JSRF/Input (rest)
+Jet2Decomp/src/JSRF/Input (rest)
 - CRumble::Advance (Rumble.cpp) — C — runs every tick unscaled (C2)
 - readInput / PadHost — A — per-tick edges, merged for 60 Hz actions by TickRateEnter
 - CPauseScreen (+ src PauseSettings), CRoboyMenuFull, CClearScreen, CVersusModeSelect, CSaveMenu — A — 60 Hz menus with merged presses
@@ -73,7 +73,7 @@ src/JSRF/Player/PlayerMethodsTwo.cpp:3041 (TakeStageContact): `*speed = vNorm(&b
 Fix: the player hands a whole-frame offset (divide its part offsets by g_playerStep after setup, or keep the offset relative to the position one 60 Hz frame ago). The same fix cures the known barrel bug.
 
 C2. Rumble patterns run 4x fast — MED — verified end to end
-jet2/src/JSRF/Input/Rumble.cpp:59 `time += 1.0f` in CRumble::Advance, called from CRumble::Update, from CMusashi::ReadControllers (jet2/src/JSRF/Musashi.cpp:148), from readInput(), which the idle loop calls every tick. Patterns play 4x fast and short at 240 Hz, 8x at 480.
+Jet2Decomp/src/JSRF/Input/Rumble.cpp:59 `time += 1.0f` in CRumble::Advance, called from CRumble::Update, from CMusashi::ReadControllers (Jet2Decomp/src/JSRF/Musashi.cpp:148), from readInput(), which the idle loop calls every tick. Patterns play 4x fast and short at 240 Hz, 8x at 480.
 Fix: advance by g_tickStep (time is a float and GetSpeeds interpolates), or gate Advance by g_tick60.
 
 C3. Replay/record fidelity — severity undetermined — inferred
@@ -136,18 +136,18 @@ Fix: MoveStep, MoveAirborne and ApplyDeceleration already use g_playerStep, so a
 Not a tick issue: g_movementStateFuncs1 has 27 entries, so state 27 indexes one past the end (zero padding in the original binary; the port's layout is unknown).
 
 B2. Cloth and hair lag the body — HIGH visibility — verified by reading
-src/JSRF/Player/PlayerPartPose.cpp:1274-1292: the loop `part < 10 && g_playerFrame` runs AddVector/StepNodes on 60 Hz frames only, and the nodes are world-space (jet2/src/JSRF/Effect/ClothGrid_MAYBE.cpp:89 DrawModel, :154 StepNodes). Hair and cloth trail the body by up to three ticks of movement (about 0.9 unit at top skate speed, more when boosting) in a 60 Hz sawtooth.
+src/JSRF/Player/PlayerPartPose.cpp:1274-1292: the loop `part < 10 && g_playerFrame` runs AddVector/StepNodes on 60 Hz frames only, and the nodes are world-space (Jet2Decomp/src/JSRF/Effect/ClothGrid_MAYBE.cpp:89 DrawModel, :154 StepNodes). Hair and cloth trail the body by up to three ticks of movement (about 0.9 unit at top skate speed, more when boosting) in a 60 Hz sawtooth.
 Fix: on the other ticks translate node position/previous/anchor by (position - tickFrom); or step the cloth per tick with scaled gravity, velocityScale and anchorPull.
 
 B3. Player effects and ribbons lag the player — MED-HIGH visibility — verified by reading
-jet2/src/JSRF/Player/PlayerEffects.cpp: CPlayerEffects::Exec1Default (grind sparks, boost flames, spray, dust), CWindEffect::Exec1Default and CPickupEffect::Exec0Default place emitters at attachPointsWorld at 60 Hz. CSkateRibbon::Exec1Default and CSkateRibbonAlt_MAYBE::Exec1Default (lines 725-800) push one head sample per 60 Hz frame, so the ribbon head trails the feet by up to three ticks.
+Jet2Decomp/src/JSRF/Player/PlayerEffects.cpp: CPlayerEffects::Exec1Default (grind sparks, boost flames, spray, dust), CWindEffect::Exec1Default and CPickupEffect::Exec0Default place emitters at attachPointsWorld at 60 Hz. CSkateRibbon::Exec1Default and CSkateRibbonAlt_MAYBE::Exec1Default (lines 725-800) push one head sample per 60 Hz frame, so the ribbon head trails the feet by up to three ticks.
 Fix: convert the classes, moving emitters and rewriting sample 0 every tick, and shift/age samples and create/stop effects only on g_tick60. A smaller fix is to rewrite the head in DrawList from the current attach points.
 
 B4. Pickups, manikin, tape-collect camera — LOW — verified by reading
-jet2/src/JSRF/Player/CPlayer.cpp (pickup spin 0.5 frame per frame, scale-in; CMysteryTapeCollectView::Exec0FreezeCam) and jet2/src/JSRF/Player/CManikin.cpp (knock motion). World objects stepping at 60 Hz, nothing attached to the player.
+Jet2Decomp/src/JSRF/Player/CPlayer.cpp (pickup spin 0.5 frame per frame, scale-in; CMysteryTapeCollectView::Exec0FreezeCam) and Jet2Decomp/src/JSRF/Player/CManikin.cpp (knock motion). World objects stepping at 60 Hz, nothing attached to the player.
 
 B5. CRailSlider — LOW — verified by reading
-jet2/src/JSRF/Player/RailModel.cpp: DrawListFreezeCam calls `addModOrClamp(animation, &frame, 0.5f)` in the draw, so its animation runs 4x fast in freeze-cam at 240 Hz. Fix: gate by g_tick60. Otherwise a 60 Hz mover; its use of g_missionPlayer->playerSpeed is a per-frame speed and correct.
+Jet2Decomp/src/JSRF/Player/RailModel.cpp: DrawListFreezeCam calls `addModOrClamp(animation, &frame, 0.5f)` in the draw, so its animation runs 4x fast in freeze-cam at 240 Hz. Fix: gate by g_tick60. Otherwise a 60 Hz mover; its use of g_missionPlayer->playerSpeed is a per-frame speed and correct.
 
 === 3. THE EIGHT CHECKS ===
 1. States above 6: table in B1.

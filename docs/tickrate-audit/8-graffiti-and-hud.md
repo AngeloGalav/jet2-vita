@@ -3,7 +3,7 @@
 Verbatim report of the read-only audit of 2026-12-07 (nothing was built or run).
 
 TICK-RATE AUDIT: JSRF/Graffiti + JSRF/Hud (read-only; nothing edited, built or run)
-Roots: G = C:\Users\daniel\Desktop\Jet2PC\jet2\src\JSRF\Graffiti\ , H = C:\Users\daniel\Desktop\Jet2PC\jet2\src\JSRF\Hud\ , P = C:\Users\daniel\Desktop\Jet2PC\src\JSRF\Player\
+Roots: G = C:\Users\daniel\Desktop\Jet2PC\Jet2Decomp\src\JSRF\Graffiti\ , H = C:\Users\daniel\Desktop\Jet2PC\Jet2Decomp\src\JSRF\Hud\ , P = C:\Users\daniel\Desktop\Jet2PC\src\JSRF\Player\
 None of the classes in these two directories is registered with TickRateConvert; all run on g_tick60 ticks only, and their DrawList* runs every drawn tick.
 
 ## 1. Census
@@ -88,7 +88,7 @@ F7. Colliders of these classes reach the player on 1 tick in N — C low here, v
 
 F8. Sibling outside my files, next to spray_MAYBE — inferred from reading, potentially high, please verify in game.
 - TakePickups() and Bump() are gated by g_playerFrame at the top of the state update (P\PlayerSkate.cpp:16-21, PlayerGrindView.cpp:31-35, PlayerAirState.cpp:47, AirborneState.cpp:16, PlayerHalfpipe.cpp:196, src\JSRF\Sound\PlayerSounds.cpp:379).
-- They read sphereQuery.results, which addColliderSphereQuery (jet2\src\JSRF\Stage\CSysColiManager.cpp:174-183) clears every tick the player sets up.
+- They read sphereQuery.results, which addColliderSphereQuery (Jet2Decomp\src\JSRF\Stage\CSysColiManager.cpp:174-183) clears every tick the player sets up.
 - On the g_tick60 tick those results come from the previous tick's pair test, which above 60 Hz held only converted actions' colliders. So the block that takes cans, souls, tapes and the ball appears never to see a pickup collider at 120/240/480 Hz; the contacts exist only on the tick after g_tick60, when g_playerFrame is FALSE.
 - I found nothing in src\ or x64\edits.py that compensates. If pickups do work at 240 Hz, something I did not read covers it.
 - Fix if confirmed: run TakePickups/Bump on the tick after g_tick60, or keep the g_tick60 pair results for the player until the next g_tick60 Exec0.

@@ -2,15 +2,15 @@
 
 Verbatim report of the read-only audit of 2026-12-07 (nothing was built or run).
 
-TICK-RATE AUDIT: jet2/src/JSRF/Actor, CPaintWalker onward (read-only, nothing edited)
+TICK-RATE AUDIT: Jet2Decomp/src/JSRF/Actor, CPaintWalker onward (read-only, nothing edited)
 
 All paths below are under C:\Users\daniel\Desktop\Jet2PC\. None of these classes is converted, so every one runs on g_tick60 ticks only.
 
 ## 1. Census
 
 Actions (CActBase):
-- CPathEnemy (jet2/src/JSRF/Actor/CPathEnemy.cpp, PathEnemyMotion.cpp) — B + C — small enemies that walk, hop and cling to the player; held position, bounce direction and freeze-cam animation are affected.
-- CPathThrower_MAYBE (CPathThrower_MAYBE.cpp; its Exec1 is in jet2/src/JSRF/Effect/ShadowVolumes.cpp) — B — turret turns, tilts and sweeps its beam in 60 Hz steps; logic is fine.
+- CPathEnemy (Jet2Decomp/src/JSRF/Actor/CPathEnemy.cpp, PathEnemyMotion.cpp) — B + C — small enemies that walk, hop and cling to the player; held position, bounce direction and freeze-cam animation are affected.
+- CPathThrower_MAYBE (CPathThrower_MAYBE.cpp; its Exec1 is in Jet2Decomp/src/JSRF/Effect/ShadowVolumes.cpp) — B — turret turns, tilts and sweeps its beam in 60 Hz steps; logic is fine.
 - CProjectile / CHomingProjectile / CFallingProjectile (CProjectile.cpp) — B — player-thrown items fly and spin in 60 Hz steps; hits are resolved in Exec1 of the same tick, fine.
 - CMine (CProjectile.cpp) — A — static; blast is a 36-frame counter.
 - CStageCarObject (CStageCarObject.cpp) — A, plus one draw-driven fade (low).
@@ -41,11 +41,11 @@ Managers:
 ## 2. Findings
 
 ### C1 (HIGH) — "player is standing on me" is lost above 60 Hz
-- **Mechanism:** the player's AddPoint is gated by g_playerFrame (src/JSRF/Player/PlayerMovement.cpp:484-486), so it runs in Exec1 of the tick60 only. `CSysColiManager::QueryObjects` (jet2/src/JSRF/Stage/CSysColiManager.cpp:2871-2880) zeroes every registered object's `pointCnt` and every rail's `hitCnt` on every tick, including sub-ticks (src/JSRF/Event/ActMan.cpp:201), because the object list persists.
+- **Mechanism:** the player's AddPoint is gated by g_playerFrame (src/JSRF/Player/PlayerMovement.cpp:484-486), so it runs in Exec1 of the tick60 only. `CSysColiManager::QueryObjects` (Jet2Decomp/src/JSRF/Stage/CSysColiManager.cpp:2871-2880) zeroes every registered object's `pointCnt` and every rail's `hitCnt` on every tick, including sub-ticks (src/JSRF/Event/ActMan.cpp:201), because the object list persists.
 - **Result:** the count set on the tick60 is wiped on the next sub-tick; any reader in Exec0 of the following tick60 always sees 0. At 60 Hz it sees 1.
 - **Reader in my files:** `CThrowingWalker::UpdateCollision` (CThrowingWalker.cpp:346-363, called from Update in Exec0). Flag 0x1000000 and the switch to state 4 / mode 3 never happen, so the walker keeps turning toward and firing at a player riding it.
 - **Dead reader:** CStageCarObject.cpp:170 (no effect either way).
-- **Siblings outside my files:** jet2/src/JSRF/Stage/CMotionStageObjects.cpp:517, 593, 656, 807 read `pointCnt` the same way (objects that react to being stood on). AddHit (PlayerMovement.cpp:901-903) has the same wipe; I found no reader of `hitCnt` in the tree.
+- **Siblings outside my files:** Jet2Decomp/src/JSRF/Stage/CMotionStageObjects.cpp:517, 593, 656, 807 read `pointCnt` the same way (objects that react to being stood on). AddHit (PlayerMovement.cpp:901-903) has the same wipe; I found no reader of `hitCnt` in the tree.
 - **Minimal fix:** in QueryObjects, reset `pointCnt` and `hitCnt` only when g_tick60.
 - **Confidence:** verified end to end by reading; not run.
 
@@ -57,7 +57,7 @@ Managers:
 - **Confidence:** verified in the door code; that the player's part offset is per-tick is taken from the brief.
 
 ### C3 (LOW-MED) — CPathEnemy bounce direction mixes per-frame and per-tick offsets
-- CPathEnemy.cpp:929 calls `ReflectContact(&direction, hit, 0.1f, 1.0f)` (jet2/src/JSRF/Mission/CMissionGeometry.cpp:94-107), which blends the enemy's own offset (per frame) with the player's (per tick).
+- CPathEnemy.cpp:929 calls `ReflectContact(&direction, hit, 0.1f, 1.0f)` (Jet2Decomp/src/JSRF/Mission/CMissionGeometry.cpp:94-107), which blends the enemy's own offset (per frame) with the player's (per tick).
 - The result is normalised, so only the knock-away direction shifts toward the enemy's own motion; speed comes from playerSpeed and is correct.
 - The other ReflectContact callers use weights (0, 1) and only the sign or direction of the result: CStopWalker_MAYBE.cpp:859, CTrailWalker.cpp:1362, HoverMember_MAYBE.cpp:648. Those are unaffected.
 - **Fix:** same as C2.
@@ -94,7 +94,7 @@ All step at 60 Hz against a 240 Hz player and camera:
 
 ### Latent, multiplayer only (LOW)
 - These read collider results in Exec0 of the next frame: CPathEnemy.cpp:859 and 923, PathEnemyMotion.cpp:339, CStopWalker_MAYBE.cpp:847, CTrailWalker.cpp:1349, HoverMember_MAYBE.cpp:646.
-- The result pool is restarted on every sub-tick (jet2/src/JSRF/Stage/CSysColiManager.cpp:2915). With one player no pair is written on sub-ticks, so the stale lists survive. With two or more players touching, their contacts overwrite the pool entries these lists point at.
+- The result pool is restarted on every sub-tick (Jet2Decomp/src/JSRF/Stage/CSysColiManager.cpp:2915). With one player no pair is written on sub-ticks, so the stale lists survive. With two or more players touching, their contacts overwrite the pool entries these lists point at.
 - The stage and object query pools (CSysColiManager.cpp:249, 2882) are overwritten on every sub-tick by the player's queries. No class in my files traces in Exec0, but any 60 Hz action elsewhere that traces last frame's `query.results` in Exec0 would read the player's triangles. Worth checking in the other audits.
 - **Confidence:** verified mechanism; multiplayer impact inferred.
 

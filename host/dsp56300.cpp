@@ -1,5 +1,5 @@
 // The DSP56300 interpreter of the global processor (dsp56300.h). The instruction encodings are those of
-// jet2/tools/dsp56k.py, whose tables reproduce the assembled firmware; only the forms the GP's programs use are
+// Jet2Decomp/tools/dsp56k.py, whose tables reproduce the assembled firmware; only the forms the GP's programs use are
 // decoded, and any other word is logged once and ends the call.
 #include "dsp56300.h"
 #include <string.h>
