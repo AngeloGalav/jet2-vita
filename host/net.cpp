@@ -481,8 +481,8 @@ void WaitSocket(double seconds) {
 }
 
 // ---- this build and this disc -----------------------------------------------------------------------------------------
-// The machines of a session must be the same build with the same game files, or their games differ: a hash of the
-// executable, and of the names and sizes of the disc's missions.
+// The machines of a session must be the same build, and those of a session in step must have the same game files, or
+// their games differ: a hash of the executable, and of the names and sizes of the disc's missions.
 uint32_t Fnv(uint32_t hash, const void * data, size_t size) {
 	const uint8_t * p = (const uint8_t *)data;
 	for (size_t i = 0; i < size; i++) hash = (hash ^ p[i]) * 16777619u;
@@ -1693,7 +1693,10 @@ void HostPoll(double now) {
 			for (Member & m : s_members) twice |= !member && !memcmp(m.pub, pub, 64);
 			if (twice) continue;
 			if (!member) {
-				Refusal refusal = build != BuildHash() ? REFUSE_VERSION : files != FilesHash() ? REFUSE_FILES :
+				// (the files only where the games run in step, a test's versus session: players who roam send where
+				// they are, and a disc of another region, or one copied out with other names, plays with this one)
+				Refusal refusal = build != BuildHash() ? REFUSE_VERSION :
+				                  getenv("JSRF_NET_VERSUS") && files != FilesHash() ? REFUSE_FILES :
 				                  s_members.size() >= ROAMERS - 1 ? REFUSE_FULL : (Refusal)0;
 				if (refusal) {
 					w.u8(refusal);

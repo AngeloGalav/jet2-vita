@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.6.1 (2026-12-07)
+
+- **Fixed:** joining a game refused with "The host's game files are another release's." Players now join whatever disc each of them has.
+- **Fixed:** B on the Online menu went back to Host instead of the title menu.
+- **Update to play online:** multiplayer in this version only connects to other players on v0.6.1.
+
 ## v0.6.0 (2026-12-07)
 
 - **Online, from inside the game:** pick **Online** on the title screen, host, and start a New Game or Load Game. Your lobby code is three words (it is on the Online menu and on your pause screen); friends type or paste it and land in the mission you are in.

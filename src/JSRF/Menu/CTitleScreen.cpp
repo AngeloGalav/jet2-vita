@@ -262,7 +262,8 @@ void CTitleScreen::RunTitleMenu() {
 	if (NetLobbyInput() || NetLobbyWaiting()) {
 		this->stateFrames = 0;
 		this->lastDirection = 0;
-		if (!NetLobbyOpen()) NetLobbyShow(this->saveExists != 0);   // waiting for the host: nothing else to choose here
+		// waiting for the host: nothing else to choose here (and only then: B has just closed it otherwise)
+		if (!NetLobbyOpen() && NetLobbyWaiting()) NetLobbyShow(this->saveExists != 0);
 		return;
 	}
 	for (UINT i = 0; i < 4; i++) {
