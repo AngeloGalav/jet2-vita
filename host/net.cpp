@@ -41,6 +41,7 @@
 #include "host.h"
 #include "video.h"
 #include "net.h"
+#include "words.h"
 
 #ifndef JET2_VERSION
 #define JET2_VERSION "?"
@@ -447,6 +448,8 @@ bool OpenSocket(int port) {
 	BOOL off = FALSE;
 	DWORD bytes = 0;
 	WSAIoctl(s_socket, _WSAIOW(IOC_VENDOR, 12), &off, sizeof off, nullptr, 0, &bytes, nullptr, nullptr);
+	BOOL broadcast = TRUE;   // a joiner asks its own network for the host (JoinCode)
+	setsockopt(s_socket, SOL_SOCKET, SO_BROADCAST, (const char *)&broadcast, sizeof broadcast);
 	int size = 1 << 18;
 	setsockopt(s_socket, SOL_SOCKET, SO_RCVBUF, (const char *)&size, sizeof size);
 	return true;
@@ -989,7 +992,14 @@ std::vector<Member> s_members;              // the host's: who joined, in the or
 std::vector<sockaddr_in> s_candidates;      // the joiner's: where the host may be; the host's: where joiners may be
 double s_candidatesUntil;
 sockaddr_in s_hostAddress;                  // the joiner's: where the host answered from
+
+void AddCandidate(const sockaddr_in & a) {
+	for (auto & c : s_candidates)
+		if (SameAddress(c, a)) return;
+	if (s_candidates.size() < 16) s_candidates.push_back(a);
+}
 int s_joinedSlot, s_joinedPlayers;
+bool s_followed;                            // the joiner's: its game has begun where the host is
 double s_lobbySent, s_lobbyHeard, s_lobbyBegan, s_startAt;
 bool s_replyShown;
 
@@ -1177,6 +1187,7 @@ std::string ReplyCode() {
 	return Encode(b);
 }
 
+std::string GetClipboard();
 void SetClipboard(const std::string & text) {
 	if (getenv("JSRF_NET_CODEFILE")) {   // a test's clipboard
 		if (FILE * f = fopen(getenv("JSRF_NET_CODEFILE"), "w")) {
@@ -1217,8 +1228,86 @@ std::string GetClipboard() {
 	return text;
 }
 
-std::string s_code;          // the invitation or reply shown
+std::string s_code;          // the invitation or reply in full: what the list of public games is told
+std::string s_words;         // the same as the players say it
 bool s_codeFinal;
+
+// -- a code in words: what a player reads out, types or pastes --
+// An address, eleven bits a word (host/words.h). Three words: an internet address whose port is the usual one (most
+// hosts'). Five: any address and port, and whether it is a host's or a reply's. Nothing else is in it: the packets'
+// key is made from the address, so the words are all a friend needs, and all that anyone who knows the host's
+// address needs too. What a player who is let in can do is the same as in a public game.
+enum { WORDS_HOST, WORDS_REPLY };
+
+std::string WordsOf(int kind, const sockaddr_in & a) {
+	uint64_t ip = ntohl(a.sin_addr.s_addr), port = ntohs(a.sin_port), bits;
+	int count;
+	if (kind == WORDS_HOST && port == DEFAULT_PORT) {
+		bits = ip;                 // 33 bits, the first clear
+		count = 3;
+	} else {
+		bits = 1ull << 54 | ip << 22 | port << 6 | (uint64_t)kind;
+		count = 5;
+	}
+	std::string out;
+	for (int i = count - 1; i >= 0; i--) {
+		if (!out.empty()) out += '-';   // dashes: a code is one thing to type, with no question of where its spaces go
+		out += WORDS[bits >> (11 * i) & 2047];
+	}
+	return out;
+}
+
+// A code as it is typed: small letters, and one dash where there are spaces or dashes between them. Nothing else is
+// kept (the join box's keys and what is pasted into it).
+std::string WordsTyped(const std::string & text) {
+	std::string out;
+	for (char c : text) {
+		if ((unsigned char)c < 128 && isalpha((unsigned char)c)) out += (char)tolower((unsigned char)c);
+		else if ((c == ' ' || c == '-') && !out.empty() && out.back() != '-') out += '-';
+	}
+	return out.substr(0, 60);
+}
+
+// Words with a dash between each, and nothing else
+bool WordsRead(const std::string & text, int & kind, sockaddr_in & a) {
+	uint64_t bits = 0;
+	int count = 0;
+	for (size_t at = 0; at <= text.size();) {
+		size_t end = text.find('-', at);
+		if (end == std::string::npos) end = text.size();
+		std::string word = text.substr(at, end - at);
+		int found = -1;
+		for (int i = 0; i < 2048 && found < 0; i++)
+			if (word == WORDS[i]) found = i;
+		if (found < 0 || ++count > 5) return false;
+		bits = bits << 11 | (uint64_t)found;
+		at = end + 1;
+	}
+	uint32_t ip;
+	int port;
+	if (count == 3 && !(bits >> 32)) {
+		ip = (uint32_t)bits;
+		port = DEFAULT_PORT;
+		kind = WORDS_HOST;
+	} else if (count == 5 && bits >> 54 == 1) {
+		ip = (uint32_t)(bits >> 22);
+		port = (int)(bits >> 6 & 0xFFFF);
+		kind = (int)(bits & 63);
+	} else return false;
+	if (!ip || !port || kind > WORDS_REPLY) return false;
+	a = Address(htonl(ip), htons((u_short)port));
+	return true;
+}
+
+// The secret of a game whose code is words: of the address the words are
+void WordsSecret(const sockaddr_in & a, uint8_t secret[8]) {
+	static const char purpose[] = "Jet2 code in words";
+	uint8_t hash[32], address[6];
+	memcpy(address, &a.sin_addr, 4);
+	memcpy(address + 4, &a.sin_port, 2);
+	Sha256(address, 6, purpose, sizeof purpose, hash);
+	memcpy(secret, hash, 8);
+}
 
 // -- the list of public games (tools/lobbylist.py), asked over HTTP (WinHTTP) by a thread of its own --
 // What comes back is plain text, taken apart line by line here with every field checked: the list is no more
@@ -1459,6 +1548,8 @@ struct ChatLine { double at; std::string text; };
 std::deque<ChatLine> s_chat;
 std::string s_typing;
 bool s_typingOpen, s_typingSkip;
+std::string s_entry;         // the host's code as a joiner types it
+bool s_entryOpen;
 uint16_t s_chatNumber;
 uint32_t s_chatSeen[64];
 int s_chatSeenAt;
@@ -1506,14 +1597,18 @@ void JoinPoll(double now);
 void Roam(double now) {
 	if (s_lobby == HOSTING) {
 		HostPoll(now);
-		if (!s_codeFinal && (s_publicKnown || now - s_lobbyBegan > 2.5 || getenv("JSRF_NET_NOSTUN"))) {
-			// the code, once the public address is known (or is not to be had: a code for the local network)
-			s_codeFinal = s_publicKnown || now - s_lobbyBegan > 5 || getenv("JSRF_NET_NOSTUN");
-			std::string code = InvitationCode();
-			if (code != s_code) {
-				s_code = code;
-				SetClipboard(s_code);
-			}
+		if (!s_codeFinal && (s_publicKnown || now - s_lobbyBegan > 4 || getenv("JSRF_NET_NOSTUN"))) {
+			// the code, once the public address is known (or is not to be had: a code for the local network). The
+			// packets' key is of it, so nobody is heard before
+			s_codeFinal = true;
+			sockaddr_in address = s_publicKnown ? s_public : s_lan;
+			uint8_t secret[8];
+			WordsSecret(address, secret);
+			SetSecret(secret);
+			s_code = InvitationCode();
+			s_words = WordsOf(WORDS_HOST, address);
+			SetClipboard(s_words);
+			Log("the code: %s", s_words.c_str());
 		}
 	} else if (s_lobby == JOINING || s_lobby == JOINED) {
 		JoinPoll(now);
@@ -1575,6 +1670,9 @@ void HostPoll(double now) {
 				s_members.erase(s_members.begin() + (member - s_members.data()));
 				member = nullptr;
 			}
+			bool twice = false;   // the same joiner by another way (its network's address and the internet's)
+			for (Member & m : s_members) twice |= !member && !memcmp(m.pub, pub, 64);
+			if (twice) continue;
 			if (!member) {
 				Refusal refusal = build != BuildHash() ? REFUSE_VERSION : files != FilesHash() ? REFUSE_FILES :
 				                  s_members.size() >= ROAMERS - 1 ? REFUSE_FULL : (Refusal)0;
@@ -1715,6 +1813,11 @@ void JoinPoll(double now) {
 			s_candidates.push_back(k.from);
 			continue;
 		}
+		if (!known && k.type == WELCOME && s_lobby == JOINING && s_candidates.size() < 16) {
+			// the host, found on this network by asking all of it: it holds the key
+			s_candidates.push_back(k.from);
+			known = true;
+		}
 		if (!known) continue;
 		if (k.type == WELCOME || k.type == LOBBY) {
 			int slot = k.body.u8(), players = k.body.u8();
@@ -1789,8 +1892,8 @@ void JoinPoll(double now) {
 		// no answer: the host's router is in the way. The reply code tells the host where we are, and it sends this way.
 		if (!s_replyShown && now - s_lobbyBegan > 3 && (s_publicKnown || now - s_lobbyBegan > 6)) {
 			s_replyShown = true;
-			s_code = ReplyCode();
-			SetClipboard(s_code);
+			s_words = WordsOf(WORDS_REPLY, s_publicKnown ? s_public : s_lan);
+			SetClipboard(s_words);
 		}
 		if (now - s_lobbyBegan > 180) Fail("No answer from the host.");
 	} else if (s_lobby == JOINED && now - s_lobbyHeard > 15) {
@@ -1832,6 +1935,7 @@ void HostNetHost(void) {
 	s_lobby = HOSTING;
 	s_lobbyBegan = Now();
 	s_code.clear();
+	s_words.clear();
 	s_codeFinal = false;
 	Log("hosting on port %d", LocalPort());
 }
@@ -1839,25 +1943,43 @@ void HostNetHost(void) {
 static void JoinCode(const std::string & code, bool listed) {
 	if (s_lobby != CLOSED && s_lobby != FAILED) return;
 	std::vector<uint8_t> b;
-	if (!Decode(code, INVITATION, b) || b[0] != 'I' || Sum(b, INVITATION - 1) != b[INVITATION - 1]) {
+	int kind = -1;
+	sockaddr_in said = {};
+	bool words = !listed && WordsRead(WordsTyped(code), kind, said) && kind == WORDS_HOST;
+	if (!words && (!Decode(code, INVITATION, b) || b[0] != 'I' || Sum(b, INVITATION - 1) != b[INVITATION - 1])) {
 		s_lobby = FAILED;
-		s_failure = listed ? "That game's code is not one." : "Copy the host's code first (it is not on the clipboard).";
+		s_failure = listed ? "That game's code is not one." : "That is not a host's code.";
 		return;
 	}
 	s_joinListed = listed ? code : "";
 	s_knocked = 0;
 	if (!OpenSocket(0)) { Fail("Could not open a network port."); return; }
-	SetSecret(&b[13]);
 	if (!MakeOwnPair()) { Fail("No keys."); return; }
 	DropLinks();
 	s_candidates.clear();
-	GetAddresses(b, s_candidates);
+	if (words) {
+		// where the words say, and for a host on this network or this machine (whose router may not send its own
+		// internet address back in): everyone here, at the port said and the usual one. Only the host can answer.
+		uint8_t secret[8];
+		WordsSecret(said, secret);
+		SetSecret(secret);
+		AddCandidate(said);
+		for (u_short port : { said.sin_port, htons((u_short)DEFAULT_PORT) }) {
+			AddCandidate(Address(htonl(INADDR_BROADCAST), port));
+			AddCandidate(Address(htonl(INADDR_LOOPBACK), port));
+		}
+	} else {
+		SetSecret(&b[13]);
+		GetAddresses(b, s_candidates);
+	}
 	FindAddresses();
 	s_lobby = JOINING;
 	s_lobbyBegan = Now();
 	s_lobbySent = 0;
 	s_replyShown = false;
+	s_followed = false;
 	s_code.clear();
+	s_words.clear();
 	Log("joining");
 }
 
@@ -1896,14 +2018,18 @@ void HostNetJoinGame(int n) {
 int HostNetPaste(void) {
 	if (s_lobby != HOSTING) return 0;
 	std::vector<uint8_t> b;
-	if (!Decode(GetClipboard(), REPLY, b) || b[0] != 'R' || Sum(b, REPLY - 1) != b[REPLY - 1]) return 0;
-	GetAddresses(b, s_candidates);
+	std::string text = GetClipboard();
+	int kind;
+	sockaddr_in said;
+	if (WordsRead(WordsTyped(text), kind, said) && kind == WORDS_REPLY) AddCandidate(said);
+	else if (Decode(text, REPLY, b) && b[0] == 'R' && Sum(b, REPLY - 1) == b[REPLY - 1]) GetAddresses(b, s_candidates);
+	else return 0;
 	s_candidatesUntil = Now() + 60;
 	return 1;
 }
 
 void HostNetCopy(void) {
-	if (!s_code.empty()) SetClipboard(s_code);
+	if (!s_words.empty()) SetClipboard(s_words);
 }
 
 int HostNetStart(void) {
@@ -1935,22 +2061,20 @@ int HostNetLobby(char * text, int size) {
 	std::string t;
 	switch (s_lobby) {
 	case HOSTING:
-		if (s_code.empty()) t = "Finding this computer's address...";
-		else {
-			t = "Your code is on the clipboard. Send it to your friends:\n" + s_code + "\n";
-			if (!s_publicKnown) t += "(No internet address found: this code works on your own network.)\n";
-		}
-		t += "\nPlayers: " + std::to_string(s_members.size() + 1) + " of " + std::to_string(ROAMERS) + "\n";
+		if (s_words.empty()) t = "Finding this computer's address...\n";
+		else if (!s_publicKnown) t = "(No internet address found: this code works on your own network.)\n";
+		t += "Players: " + std::to_string(s_members.size() + 1) + " of " + std::to_string(ROAMERS) + "\n";
 		if (now < s_candidatesUntil) t += "Reply code taken: connecting to them...\n";
 		break;
 	case JOINING:
 		t = "Connecting to the host...\n";
 		if (s_replyShown)
 			t += "\nNo answer yet: the host's router may be in the way.\nA reply code is on your clipboard. Send it to the host,\n"
-			     "who pastes it in their Multiplayer menu:\n" + s_code + "\n";
+			     "who pastes it in their Online menu:\n" + s_words + "\n";
 		break;
 	case JOINED:
 		t = "Connected. Players: " + std::to_string(s_joinedPlayers) + " of " + std::to_string(ROAMERS) + "\n";
+		if (!s_followed) t += "Waiting for the host to start playing...\n";
 		break;
 	case STARTING: t = "Starting...\n"; break;
 	case FAILED: t = s_failure + "\n"; break;
@@ -2077,6 +2201,60 @@ int HostNetGhostGet(int index, NetGhostState * theirs) {
 }
 
 
+int HostNetState(void) { return (int)s_lobby; }
+
+// The code of the game hosted, in words, for the Multiplayer menu and the pause screen; 0: none (yet)
+int HostNetCode(char * text, int size) {
+	if (s_lobby != HOSTING || s_words.empty()) return 0;
+	snprintf(text, size, "%s", s_words.c_str());
+	return 1;
+}
+
+// -- the host's code, typed (the Multiplayer menu's Join) --
+// Opened with what is on the clipboard if that is a code. The window's keys are its while it is open (HostNetKey).
+void HostNetEntry(int open) {
+	s_entryOpen = open != 0;
+	s_entry.clear();
+	if (!open) return;
+	int kind;
+	sockaddr_in said;
+	std::string text = GetClipboard();
+	if (WordsRead(WordsTyped(text), kind, said) && kind == WORDS_HOST) s_entry = WordsOf(kind, said);
+}
+
+// What is typed so far; 0: the entry is not open
+int HostNetEntryText(char * text, int size) {
+	if (!s_entryOpen) return 0;
+	snprintf(text, size, "%s%s", s_entry.c_str(), fmod(Now(), 1.0) < 0.5 ? "_" : "");
+	return 1;
+}
+
+void HostNetEntryJoin(void) {
+	if (!s_entryOpen) return;
+	s_entryOpen = false;
+	JoinCode(s_entry, false);
+}
+
+// The joiner's, asked by its title: where the host's player is, once for each game joined (the joiner's game begins
+// there). Not before the host is in play, and only a mission of play that this disc has: the number is the host's.
+int HostNetFollow(int * chapter, int * mission) {
+	if (s_lobby != JOINED || s_followed) return 0;
+	for (Remote & r : s_remotes) {
+		if (r.id != 1 || r.states.empty()) continue;   // the host
+		int place = r.states.back().second.place;
+		if (place < 0 || place / 1000 > 9 || place % 1000 >= 94) return 0;
+		wchar_t name[40];
+		swprintf(name, 40, L"Media\\Mission\\mssn%02d%02d.bin", place / 1000, place % 1000);
+		if (GetFileAttributesW((HostDataFolder() + name).c_str()) == INVALID_FILE_ATTRIBUTES) return 0;
+		s_followed = true;
+		*chapter = place / 1000;
+		*mission = place % 1000;
+		Log("the host is in chapter %d mission %d", *chapter, *mission);
+		return 1;
+	}
+	return 0;
+}
+
 // The host removes a player: told so, cut off, and their address not let in again while this game is hosted
 int HostNetKick(int id) {
 	if (s_lobby != HOSTING) return 0;
@@ -2118,6 +2296,22 @@ bool ChatCommand(const std::string & line) {
 // The window's keys (host/window.cpp), in a game hosted or joined: T or Enter opens a line of chat, Enter sends it,
 // Esc drops it. Nonzero: the key was the chat's.
 int HostNetKey(unsigned message, unsigned long long key) {
+	if (s_entryOpen) {
+		if (message == WM_KEYDOWN) {
+			if (key == VK_ESCAPE) HostNetEntry(0);
+			else if (key == 'V' && GetKeyState(VK_CONTROL) < 0) s_entry = WordsTyped(GetClipboard());
+			return 1;
+		}
+		if (message != WM_CHAR) return 0;
+		if (key == '\b') {
+			if (!s_entry.empty()) s_entry.pop_back();
+		} else if (key == '\r') {
+			HostNetEntryJoin();
+		} else if (key < 128) {   // letters, and a dash between words (a space typed is one)
+			s_entry = WordsTyped(s_entry + (char)key);
+		}
+		return 1;
+	}
 	if (s_lobby != HOSTING && s_lobby != JOINED) { s_typingOpen = false; return 0; }
 	if (message == WM_KEYDOWN) {
 		if (!s_typingOpen) {
@@ -2152,7 +2346,7 @@ int HostNetKey(unsigned message, unsigned long long key) {
 }
 
 // Whether a line is being typed: the keyboard is not the pad meanwhile (host/input.cpp)
-int HostNetTyping(void) { return s_typingOpen; }
+int HostNetTyping(void) { return s_typingOpen || s_entryOpen; }
 
 // The chat as the game draws it (src/JSRF/Event/ActMan.cpp): line 0 is the one being typed, 1 and up the lines
 // said, newest first. 0: no such line; else its opacity is in *alpha (a line fades out after twelve seconds).

@@ -35,9 +35,9 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 
 ## Multiplayer
 
-**Host:** **Multiplayer** on the title screen, **Host a private game**. A code lands on your clipboard. Send it.
+**Host:** **Online** on the title screen, **Host a private game**. A code lands on your clipboard. Send it.
 
-**Join:** copy the code, **Multiplayer**, **Join with a code**.
+**Join:** copy the code, **Online**, **Join with a code**.
 
 **Chat:** **T**.
 

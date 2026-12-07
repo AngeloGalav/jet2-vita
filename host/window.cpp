@@ -142,8 +142,8 @@ static void ReadOptions() {
 		else if (!strcmp(line, "fullscreen")) g_options.fullscreen = value != 0;
 		else if (!strcmp(line, "logic")) g_options.logic = value == 120 || value == 240 || value == 480 ? value : 60;
 		else if (!strcmp(line, "freelook")) g_options.freeLook = value != 0;
-		else if (!strcmp(line, "mouselook")) g_options.mouseLook = value != 0;
-		else if (!strcmp(line, "mousesens")) g_options.mouseSens = std::clamp(value, 10, 1000);
+		else if (!strcmp(line, "mouselook")) g_options.mouseLook = std::clamp(value, 0, 2);
+		else if (!strcmp(line, "mousesens")) g_options.mouseSens = std::clamp(value, 1, 1000);
 		else if (!strcmp(line, "farplane")) g_options.drawDistance = value;
 		else if (!strcmp(line, "objectdistance")) g_options.objectDistance = value;
 		else if (!strcmp(line, "visibilitylist")) g_options.visibilityList = value != 0;
@@ -184,7 +184,7 @@ static void ReadOptions() {
 	g_options.objectDistance = std::clamp(g_options.objectDistance, 500, 22000);
 	g_options.anisotropy = std::clamp(g_options.anisotropy, 1, 16);
 	g_options.msaa = g_options.msaa >= 8 ? 8 : g_options.msaa >= 4 ? 4 : g_options.msaa >= 2 ? 2 : 1;
-	g_options.renderScale = g_options.renderScale >= 200 ? 200 : g_options.renderScale >= 150 ? 150 : 100;
+	g_options.renderScale = std::clamp(g_options.renderScale, 50, 400);
 	if (g_options.language > 4) g_options.language = -1;
 	g_options.paperWhite = std::clamp(g_options.paperWhite, 80, 500);
 #ifndef _WIN64
@@ -198,7 +198,7 @@ static void ReadOptions() {
 		g_options.widescreen = false;
 		g_options.logic = 60;
 		g_options.freeLook = false;
-		g_options.mouseLook = false;
+		g_options.mouseLook = 0;
 		g_options.drawDistance = 5000;
 		g_options.objectDistance = 500;
 		g_options.visibilityList = true;
@@ -281,7 +281,7 @@ void HostCreateWindow() {
 		SendMessageA(g_window, WM_SETICON, ICON_BIG, (LPARAM)TitleIcon(GetSystemMetrics(SM_CXICON)));
 		SendMessageA(g_window, WM_SETICON, ICON_SMALL, (LPARAM)TitleIcon(GetSystemMetrics(SM_CXSMICON)));
 	}
-	if (HostMouseLook()) {
+	if (!g_options.authentic) {   // whether or not mouse look is on now: the pause screen's settings turn it on
 		RAWINPUTDEVICE mouse = { 1, 2, 0, g_window };   // the generic desktop page's mouse
 		RegisterRawInputDevices(&mouse, 1, sizeof mouse);
 	}
@@ -398,12 +398,14 @@ static void SetIniValue(const char * key, int value) {
 }
 
 // The graphics settings on the pause screen's settings (src/JSRF/Menu/PauseSettings.cpp), as the launcher offers them:
-// 0 update rate, 1 draw distance, 2 object draw distance, 3 visibility list, 4 fog, 5 anisotropic filtering, 6 anti-aliasing,
-// 7 render scale, 8 vsync, 9 HDR, 10 HDR's white. Each takes effect at once and is written to jsrf.ini. Classic fixes
-// them all.
+// 0 update rate, 1 draw distance, 2 object draw distance, 3 the visibility list (shown as Draw Whole Stage, on
+// with the list off), 4 fog, 5 anisotropic filtering, 6 anti-aliasing,
+// 7 render scale, 8 vsync, 9 HDR, 10 HDR's white; and the Game page's camera: 11 freelook (the right stick's and the
+// mouse's), 12 the camera mode (what the mouse turns: Free the camera alone, Locked the skater with it), 13 the
+// mouse's sensitivity. Each takes effect at once and is written to jsrf.ini. Classic fixes them all.
 static const int s_anisotropies[] = { 1, 2, 4, 8, 16 };
 static const int s_samples[] = { 1, 2, 4, 8 };
-static const int s_scales[] = { 100, 150, 200 };
+static const int s_scales[] = { 50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400 };
 static const int s_whites[] = { 80, 100, 120, 140, 160, 180, 200, 220, 240, 260, 280, 300, 350, 400, 450, 500 };
 bool HostHdrShown();   // host/device.cpp
 void HostRemakeTargets();   // host/device.cpp
@@ -486,7 +488,28 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		g_options.paperWhite = Step(s_whites, g_options.paperWhite, direction);
 		SetIniValue("paperwhite", g_options.paperWhite);
 		break;
+	case 11:
+		g_options.freeLook = !g_options.freeLook;
+		SetIniValue("freelook", g_options.freeLook);
+		break;
+	case 12:
+		if (!g_options.freeLook) break;
+		g_options.mouseLook = g_options.mouseLook == 2 ? 1 : 2;
+		SetIniValue("mouselook", g_options.mouseLook);
+		break;
+	case 13:
+		if (!g_options.freeLook) break;
+		g_options.mouseSens = std::clamp(g_options.mouseSens + direction, 1, 1000);   // any percent; held, it repeats
+		SetIniValue("mousesens", g_options.mouseSens);
+		break;
 	}
+}
+
+// Whether a setting can't be changed now, and is drawn faint: the camera mode and the mouse's sensitivity with
+// freelook off
+extern "C" int HostGraphicsLocked(int item) {
+	ReadOptions();
+	return (item == 12 || item == 13) && !g_options.freeLook;
 }
 
 extern "C" void HostGraphicsText(int item, char * text, int size) {
@@ -499,17 +522,20 @@ extern "C" void HostGraphicsText(int item, char * text, int size) {
 	case 0: snprintf(text, size, "%d Hz", HostPendingTickRate()); break;
 	case 1: snprintf(text, size, g_options.drawDistance == 5000 ? "%d (original)" : "%d", g_options.drawDistance); break;
 	case 2: snprintf(text, size, g_options.objectDistance == 500 ? "%d (original)" : "%d", g_options.objectDistance); break;
-	case 3: snprintf(text, size, g_options.visibilityList ? "On" : "Off"); break;
+	case 3: snprintf(text, size, g_options.visibilityList ? "Off" : "On"); break;   // Draw Whole Stage: the list off
 	case 4: snprintf(text, size, g_options.noFog ? "Off" : "On"); break;
 	case 5: snprintf(text, size, g_options.anisotropy > 1 ? "%dx" : "Off", g_options.anisotropy); break;
 	case 6:
 		if (g_options.dlaa && HostCanDlaa()) snprintf(text, size, "DLAA");
 		else snprintf(text, size, g_options.msaa > 1 ? "%dx MSAA" : "Off", g_options.msaa);
 		break;
-	case 7: snprintf(text, size, g_options.renderScale > 100 ? "%d%%" : "%d%% (native)", g_options.renderScale); break;
+	case 7: snprintf(text, size, g_options.renderScale != 100 ? "%d%%" : "%d%% (native)", g_options.renderScale); break;
 	case 8: snprintf(text, size, g_options.vsync ? "On" : "Off"); break;
 	case 9: snprintf(text, size, !g_options.hdr ? "Off" : HostHdrShown() ? "On" : "On (the display's HDR is off)"); break;
 	case 10: snprintf(text, size, "%d nits", g_options.paperWhite); break;
+	case 11: snprintf(text, size, g_options.freeLook ? "On" : "Off"); break;
+	case 12: snprintf(text, size, g_options.mouseLook == 2 ? "Locked" : g_options.mouseLook == 1 ? "Free" : "Off"); break;
+	case 13: snprintf(text, size, "%d%%", g_options.mouseSens); break;
 	default: text[0] = 0;
 	}
 }

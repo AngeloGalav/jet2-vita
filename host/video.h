@@ -7,7 +7,8 @@ struct HostOptions {
 	bool fullscreen = true;
 	int logic = 240;            // ticks of the game's logic a second: 60 as on the Xbox, 120, 240 or 480 (JSRF/Core/TickRate)
 	bool freeLook = true;       // the right stick turns the camera about the player (JSRF/Event/PlayerCameraModes)
-	bool mouseLook = true;      // the mouse turns the camera as the right stick does (host/input.cpp); needs freeLook
+	int mouseLook = 1;          // the mouse turns the camera as the right stick does (host/input.cpp; needs freeLook): 1 the
+	                            // camera alone (Free, the default), 2 the skater with it (Locked)
 	int mouseSens = 100;        // its sensitivity, percent
 	int drawDistance = 22000;   // the far plane, past which nothing is drawn: 5000 as on the Xbox, up to 22000 (HostFarScale)
 	int objectDistance = 5000;  //the distance objects are drawn to: 500 as on the Xbox, up to 22000 (HostDrawDistance)
@@ -18,7 +19,7 @@ struct HostOptions {
 	bool d3d12 = false;         // use D3D12 when available; otherwise use D3D11 (with no renderer= line: D3D12, or Vulkan under Wine)
 	bool dlaa = false;          // anti-aliasing by DLAA (NVIDIA's DLSS at the full resolution) in place of MSAA: D3D12, an RTX card
 	int msaa = 4;               // anti-aliasing: the samples of a pixel, 1 (none, as on the Xbox), 2, 4 or 8 (MSAA)
-	int renderScale = 100;      // percent of the resolution the picture is drawn at, then scaled down to it: 100, 150 or 200
+	int renderScale = 100;      // percent of the resolution the picture is drawn at, then scaled to it: 50 to 400 (below 100 it is drawn smaller and scaled up)
 	bool vsync = false;         // frames are shown at the display's refresh (no tearing)
 	bool hdr = false;           // HDR on a display that shows it (host/device.cpp, HdrPicture): light brighter than white stays so
 	int paperWhite = 200;       // with it, how bright the game's white is, in nits: 80 to 500

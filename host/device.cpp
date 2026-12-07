@@ -110,10 +110,13 @@ static void ContiguousFree(void * memory) {
 	if (!HostWatchFree(memory)) AlignedFree(memory);
 }
 
+struct Target;
+static void ShownForget(Target * t);   // the render scale's second back buffer, below
 static void ForgetTargets(DWORD data) {
 	auto it = s_colourTargets.find(data);
 	if (it != s_colourTargets.end()) {
 		Target * t = it->second;
+		ShownForget(t);
 		g_gpu->Release(t->texture);
 		g_gpu->Release(t->copy);
 		delete t;
@@ -1152,6 +1155,96 @@ static gpu::Texture * HdrView(gpu::Texture * back, UINT width, UINT height) {
 	return s_hdrView;
 }
 
+// ---- the render scale is the scene's ---------------------------------------------------------------------------------
+// With a render scale other than 100 the back buffer is that much larger or smaller than the picture shown. That is for
+// the scene: when the game has drawn it (HostEndScene) the picture so far is scaled to the picture's own size, into a
+// second texture that is the back buffer's from then until the frame is shown, and the HUD, the text and the menus
+// are drawn on it at the window's resolution, sharp whatever the scale. The depth buffer of that size starts empty (the
+// game clears it for what it lays over the scene). The next frame's scene is drawn at the scale again.
+static struct {
+	gpu::Texture * texture, * copy;      // the picture-sized back buffer, and its copy for a draw that samples it
+	UINT width, height, samples;
+	bool hdr;
+	Target * target;                     // the back buffer while it is this one, else null
+	gpu::Texture * sceneTexture, * sceneCopy;   // what it had: the scaled one
+} s_shown;
+// In play the game does not say where the scene ends before its HUD: it ends, as DLAA's and HDR's does, at the first 2D
+// draw of one of the game's objects over a scene that was drawn (s_scaleScene: a draw with depth to the back buffer).
+static bool s_scaleScene, s_scaleOverlay;
+
+// From one target's picture to another of another size: 16 taps over each pixel's place when it is made smaller (a
+// 400% scene comes down through all its pixels, not every fourth), the sampler's own when larger
+static void ScaledCopy(gpu::Texture * to, UINT toWidth, UINT toHeight, gpu::Texture * from, UINT fromWidth, UINT fromHeight) {
+	static gpu::Shader * ps;
+	if (!ps) {
+		static const char pixel[] =
+			"Texture2D t : register(t0); SamplerState s : register(s0);\n"
+			"cbuffer K : register(b1) { float4 k; };\n"
+			"struct V2P { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
+			"float4 main(V2P i) : SV_Target {\n"
+			"  float4 c = 0;\n"
+			"  for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++)\n"
+			"    c += t.Sample(s, i.uv + (float2(x, y) * 0.25 - 0.375) * k.xy);\n"
+			"  return float4(c.rgb / 16, 1);\n}\n";
+		ps = g_gpu->CreateShader(gpu::STAGE_PIXEL, pixel, 0);
+	}
+	static float k[4];
+	k[0] = fromWidth > toWidth ? 1.0f / toWidth : 0;
+	k[1] = fromHeight > toHeight ? 1.0f / toHeight : 0;
+	DrawOver(to, toWidth, toHeight, from, ps, k);
+}
+
+static void ShowAtPictureSize() {
+	if (g_options.authentic || s_shown.target || (s_backWidth == s_pictureWidth && s_backHeight == s_pictureHeight)) return;
+	Target * back = BackTarget();
+	if (back->hostWidth != s_backWidth || back->hostHeight != s_backHeight) return;
+	if (!s_shown.texture || s_shown.width != s_pictureWidth || s_shown.height != s_pictureHeight || s_shown.samples != back->samples ||
+	    s_shown.hdr != s_hdr) {
+		if (s_shown.texture) g_gpu->Release(s_shown.texture);
+		if (s_shown.copy) g_gpu->Release(s_shown.copy);
+		s_shown.copy = nullptr;
+		gpu::TextureDesc desc;
+		desc.width = s_shown.width = s_pictureWidth;
+		desc.height = s_shown.height = s_pictureHeight;
+		desc.target = true;
+		desc.samples = s_shown.samples = back->samples;
+		s_shown.hdr = s_hdr;
+		if (s_hdr) desc.format = gpu::FORMAT_FLOAT16;
+		s_shown.texture = g_gpu->CreateTexture(desc, nullptr);
+		if (!s_shown.texture) return;
+	}
+	ScaledCopy(s_shown.texture, s_pictureWidth, s_pictureHeight, back->texture, back->hostWidth, back->hostHeight);
+	s_shown.target = back;
+	s_shown.sceneTexture = back->texture;
+	s_shown.sceneCopy = back->copy;
+	back->texture = s_shown.texture;
+	back->copy = s_shown.copy;
+	back->hostWidth = s_pictureWidth;
+	back->hostHeight = s_pictureHeight;
+	s_targetEpoch++;
+	Bound b = CurrentTargets();
+	if (b.colour == back && b.depth) g_gpu->ClearDepth(b.depth, true, true, 1.0f, 0);
+}
+
+// The target has its own textures again (it is let go, or the frame is shown)
+static void ShownForget(Target * t) {
+	if (!t || t != s_shown.target) return;
+	s_shown.target = nullptr;
+	s_shown.copy = t->copy;
+	t->texture = s_shown.sceneTexture;
+	t->copy = s_shown.sceneCopy;
+}
+
+// The frame is shown: the back buffer is the scaled one again
+static void ShowAtRenderScale() {
+	Target * back = s_shown.target;
+	if (!back) return;
+	ShownForget(back);
+	back->hostWidth = s_backWidth;
+	back->hostHeight = s_backHeight;
+	s_targetEpoch++;
+}
+
 static void Present() {
 	s_lastPresent = GetTickCount();
 	double & next = s_next;
@@ -1162,8 +1255,11 @@ static void Present() {
 	Target * back = BackTarget();
 	static const bool view = getenv("JSRF_HDRVIEW") && atoi(getenv("JSRF_HDRVIEW"));
 	Screenshot(s_hdr && view ? HdrView(back->texture, back->hostWidth, back->hostHeight) : back->texture);
-	g_gpu->Copy(ColourTarget(s_frontSurface)->texture, back->texture);
+	Target * front = ColourTarget(s_frontSurface);
+	if (front->hostWidth == back->hostWidth && front->hostHeight == back->hostHeight) g_gpu->Copy(front->texture, back->texture);
+	else ScaledCopy(front->texture, front->hostWidth, front->hostHeight, back->texture, back->hostWidth, back->hostHeight);
 	g_gpu->EndFrame(s_hdr ? HdrPicture(back->texture) : back->texture, s_pictureWidth, s_pictureHeight);
+	ShowAtRenderScale();
 	if (!s_fast) WaitUntil(next);
 	g_gpu->Present();
 	// a frame a tick of the game's logic, at the same pace the Xbox's 59.94 Hz has to 60
@@ -1284,7 +1380,8 @@ static void UpdateBackBufferSize() {
 		s_backHeight = std::min(g_options.height, g_options.width * 3 / 4);
 		s_wideScale = 1.0f;
 	}
-	// the render scale: the picture drawn larger than it is shown and scaled down to it (supersampling), as far as
+	// the render scale, 50 to 400 percent: the picture drawn larger than it is shown and scaled down to it
+	// (supersampling), or below 100 smaller and scaled up, as far as
 	// the card's largest texture
 	s_pictureWidth = s_backWidth;
 	s_pictureHeight = s_backHeight;
@@ -1570,6 +1667,9 @@ void __stdcall D3DDevice_CopyRects(XPixelContainer * source, const RECT * rects,
 		s = from->second = s_colourTargets[source->Data];
 		if (s != d && s->hostWidth == d->hostWidth && s->hostHeight == d->hostHeight) {
 			g_gpu->Copy(d->texture, s->texture);
+		} else if (s != d && s->wide && d->wide) {
+			// the two are the screen's, one of them the back buffer at the picture's size (the render scale)
+			ScaledCopy(d->texture, d->hostWidth, d->hostHeight, s->texture, s->hostWidth, s->hostHeight);
 		}
 		return;
 	}
@@ -2288,6 +2388,7 @@ enum Place { PLACE_MIDDLE, PLACE_STRETCH, PLACE_LEFT, PLACE_RIGHT, PLACE_EXTEND,
              PLACE_UNKNOWN /* PlaceQuick: only the vertices tell */ };
 // In play, only the HUD keeps to a side (see PlaceOf).
 static const float BAR_COLUMN = 8.0f;   // the column of a picture extended over the bars, in pixels from its edge
+static float s_placeMove;   // how far the draw being placed moves (a part of the title, see TitleDraw), in the target's pixels before it is narrowed
 static float s_placeLow, s_placeHigh, s_placeTop, s_placeBottom;   // the extent of the last draw placed, for a dump
 static float s_placeW;   // the w of the last draw placed, for a dump   // the last draw placed is 2D: in the middle, it is cut at the 4:3 picture's edges
 
@@ -2626,6 +2727,7 @@ static void EndScene() {
 extern "C" void HostEndScene(void) {
 	EndScene();
 	HdrEndScene();
+	ShowAtPictureSize();
 }
 
 // A frame is done: the next one's jitter, and what this one's draws remembered is the frame before's.
@@ -2653,6 +2755,7 @@ static void NextScene() {
 	}
 	s_sceneDrawn = false;
 	s_hdrSceneDrawn = s_hdrSceneEnded = false;
+	s_scaleScene = false;
 	s_sceneOpen = s_dlaa;
 	if (!s_dlaa) s_sceneReset = true;
 }
@@ -2748,6 +2851,7 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 		wide = 1.0f;
 	// x of clip space moved after the scale: the left or right edge of the 4:3 picture onto that of the window
 	float shift = wide < 1.0f && place == PLACE_LEFT ? wide - 1 : wide < 1.0f && place == PLACE_RIGHT ? 1 - wide : 0;
+	if (wide < 1.0f && place == PLACE_MIDDLE) shift = s_placeMove * 2.0f / b.colour->width * wide;   // a part of the title
 	// a bar: one column of pixels of the picture, a few in from its edge on that side (the outermost are often a darker
 	// border), stretched across the bar
 	bool bar = wide < 1.0f && (place == PLACE_BAR_LEFT || place == PLACE_BAR_RIGHT);
@@ -2953,6 +3057,7 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 		s_prepared.overlay = transformed && b.colour == BackTarget() && s_sceneDrawn && HostDrawActionObject();
 	}
 	s_hdrOverlay = s_hdr && s_hdrSceneDrawn && !s_hdrSceneEnded && transformed && b.colour == BackTarget() && HostDrawActionObject();
+	s_scaleOverlay = s_scaleScene && !s_shown.target && transformed && b.colour == BackTarget() && HostDrawActionObject();
 	DumpDraw(programmed ? object : nullptr, fixed, attributes, pixelKey, place);
 	return true;
 }
@@ -3097,8 +3202,20 @@ extern "C" float HostHudTextShift(float x) {
 // the vertices are. Nearly every draw of the scene is decided here: it is in the middle whatever it covers, unless it
 // has no texture or draws a picture of the scene, and its vertices need not be at hand (the geometry cache) or
 // transformed here.
+// The title screen's animation (src/JSRF/Menu/CTitleScreen.cpp) sweeps strips across the picture and leaves them just
+// outside the 4:3 picture's sides, where a wide window showed them standing for as long as the title was up. A flat
+// part of the title that is wholly outside the 4:3 picture goes on outward, as it is, by its distance from the
+// picture's side: TITLE_OUT of the 640 beyond that side, and it is past the window's (the nearest stands 55 out).
+static const float TITLE_OUT = 40.0f;
+static bool TitleDraw() {
+	void * vtable;
+	return HostCurrentDrawAction(&vtable) == 0x1DD9;   // eACTID_TITLESCREEN
+}
+
 static Place PlaceQuick(UINT count) {
+	s_placeMove = 0;
 	if (s_wideScale >= 1.0f || !count || !CurrentTargets().colour->wide) return PLACE_MIDDLE;
+	if (count <= 24 && !s_forcedSide && TitleDraw()) return PLACE_UNKNOWN;
 	int hud = s_forcedSide ? s_forcedSide : s_menu ? 0 : HostHudSide();
 	if (hud == -1 || hud == 1) return hud < 0 ? PLACE_LEFT : PLACE_RIGHT;
 	if (hud) return PLACE_UNKNOWN;
@@ -3120,6 +3237,7 @@ static Place PlaceQuick(UINT count) {
 
 static Place PlaceOf(uint16_t attributes, UINT count) {
 	s_placeLow = s_placeHigh = s_placeTop = s_placeBottom = -1;
+	s_placeMove = 0;
 	if (s_wideScale >= 1.0f || !count || !CurrentTargets().colour->wide) return PLACE_MIDDLE;
 	// the HUD keeps to its side, the rest is looked at only for a few quads: those across the screen may be stretched
 	int hud = s_forcedSide ? s_forcedSide : s_menu ? 0 : HostHudSide();
@@ -3188,6 +3306,11 @@ static Place PlaceOf(uint16_t attributes, UINT count) {
 	s_placeW = first;
 	// a part of the HUD that goes to the side it is drawn on
 	if (hud) return (low + high) * 0.5f < target.width * 0.5f ? PLACE_LEFT : PLACE_RIGHT;
+	if (count <= 24 && TitleDraw() && (high <= 0 || low >= target.width)) {
+		float bar = target.width * 0.5f * (1 / s_wideScale - 1);   // a side bar's width, in the target's pixels
+		s_placeMove = (high <= 0 ? high : low - target.width) * bar / (TITLE_OUT * target.width / 640.0f);
+		return PLACE_MIDDLE;
+	}
 	float edge = transformed ? 1.0f : 2.0f;
 	bool across = low <= edge && high >= target.width - edge;
 	bool whole = across && top <= edge && bottom >= target.height - edge;
@@ -3290,6 +3413,15 @@ static void DrawPlaced(Place place, uint16_t attributes, gpu::Topology topology,
 		if (s_hdr && !s_hdrSceneDrawn && !s_menu && d.depth && d.colour == BackTarget()->texture) s_hdrSceneDrawn = true;
 		if (s_sceneOpen && s_prepared.overlay) EndScene();
 		if (s_hdrOverlay) HdrEndScene();
+		if (!s_scaleScene && !s_menu && d.depth && d.colour == BackTarget()->texture) s_scaleScene = true;
+		if (s_scaleOverlay) {
+			// the first of the HUD: the scene goes to the picture's size, and this draw is prepared again for it
+			ShowAtPictureSize();
+			if (g_options.noFog) D3D__RenderState[RS_FOGENABLE] = 0;
+			prepared = Prepare(attributes, passes[i], r);
+			D3D__RenderState[RS_FOGENABLE] = fog;
+			if (!prepared) return;
+		}
 		if (s_sceneOpen && s_prepared.scene) Velocity(d, geometry, vertexCount, indexCount);
 		d.geometry = geometry;
 		d.vertices = geometry ? nullptr : s_fetched.data();

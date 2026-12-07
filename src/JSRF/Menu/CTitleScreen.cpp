@@ -24,6 +24,8 @@ DrawMenuItems.
 #include "../Sound/TrtSoundXbox.hpp"
 #include "../Hud/CTextRenderer.hpp"
 #include "../../MUSASHI/CMGameGL.hpp"
+#include "../../MUSASHI/CQuadBatch.hpp"
+#include "../Hud/ScreenVertex.hpp"
 
 extern BOOL g_fogEnable;
 extern UINT g_activeController_MAYBE;
@@ -36,12 +38,17 @@ BOOL PauseSettingsOpen();
 void PauseSettingsShow();
 BOOL PauseSettingsInput();
 void PauseSettingsOverlay();
-// port: Multiplayer, the fourth entry (Menu/NetLobby.cpp)
+// port: Online, the fourth entry (Menu/NetLobby.cpp)
+extern CQuadBatch * g_quadBatch;
+extern int g_texIndexPerStage[4];
+extern "C" int HostTitleOnlineDrawn(void);   // host/textures.cpp
 float TextStringWidth(float scaleFactor, char * text);
 BOOL NetLobbyAvailable();
 BOOL NetLobbyOpen();
-void NetLobbyShow();
+void NetLobbyShow(BOOL canLoad);
 BOOL NetLobbyInput();
+BOOL NetLobbyWaiting();
+int NetLobbyStart();
 void NetLobbyOverlay();
 
 // Exec and draw methods of CTitleScreen by state (the tables are in .data in
@@ -115,6 +122,13 @@ CTitleScreen::~CTitleScreen() {
 // Address: 0x0007D6E0
 // Status: matching
 void CTitleScreen::Exec0Default() {
+	// port: a player who joined a game is at the menu, which waits for the host (RunTitleMenu), not at PRESS START
+	if (NetLobbyWaiting() && (this->state == 2 || this->state == 3 || this->state == 5 || this->state == 6)) {
+		this->state = 4;
+		this->stateFrames = 0;
+		this->pressSeen_MAYBE = 1;
+		this->animFrame = (float)(*this->animation)->frames - 1.0f;
+	}
 	(this->*g_titleStateExecs[this->state])();
 	this->frameCount++;
 }
@@ -225,9 +239,30 @@ void CTitleScreen::RunTitleMenu() {
 	UINT confirmMask = 5;   // A or start, as for the other entries
 	// port: Y (or back) opens the settings, the pause screen's; while they are open they take the pad, and the title
 	// waits (it would go back to its demo after ten seconds)
-	if (PauseSettingsInput() || NetLobbyInput()) {
+	if (PauseSettingsInput()) {
 		this->stateFrames = 0;
 		this->lastDirection = 0;
+		return;
+	}
+	// port: Multiplayer begins the game, as New Game or Load Game chosen here does: its host's choice, or a new game
+	// where the host is for a player who joined
+	int begin = NetLobbyStart();
+	if (begin >= 0) {
+		this->menuCursor = begin;
+		this->state = 7;
+		g_lpActMan->SetGlobal(eGLOBAL_NEXTSEQUENCEMETHOD, 14);
+		g_lpActMan->SetGlobal(eGLOBAL_TITLEMENUSELECTION, begin);
+		this->lastDirection = 0;
+		SetFadeEndColour(0xFF000000, 1.0f / 60.0f);
+		playSound(eSFXFILE_SYS, 0, NULL);
+		this->chosen = 1;
+		setMusic(0x1E, 0);
+		return;
+	}
+	if (NetLobbyInput() || NetLobbyWaiting()) {
+		this->stateFrames = 0;
+		this->lastDirection = 0;
+		if (!NetLobbyOpen()) NetLobbyShow(this->saveExists != 0);   // waiting for the host: nothing else to choose here
 		return;
 	}
 	for (UINT i = 0; i < 4; i++) {
@@ -291,7 +326,7 @@ void CTitleScreen::RunTitleMenu() {
 				}
 			}
 			if (this->menuCursor == 3) {
-				NetLobbyShow();
+				NetLobbyShow(this->saveExists != 0);
 				this->lastDirection = 0;
 				return;
 			}
@@ -467,11 +502,42 @@ void CTitleScreen::DrawMenuItems() {
 	this->titleSprites->sprites[4]->Draw(NULL, 0);
 	this->titleSprites->sprites[5]->Draw(NULL, 0);
 	this->titleSprites->sprites[6]->Draw(NULL, 0);
-	// port: the fourth entry, Multiplayer, in the game's text (Menu/NetLobby.cpp)
+	// port: the fourth entry, Online (Menu/NetLobby.cpp), an entry as the three above it are: the fourth place of their
+	// sheet (rows 160 to 200 of its 256, a panel Sega left empty; the hd folder's sheet has ONLINE lettered in it,
+	// tools/hdtitle.py), a place below the third's (each is 25.6 by 4 of the title's units, 10.667 pixels a unit about
+	// the middle of the picture), in the colour of the chosen entry or of the others. Where the sheet has no letters
+	// (no hd folder, or one of before the entry), the game's text names it on the panel.
 	if (NetLobbyAvailable()) {
-		static char entry[] = "MULTIPLAYER";
-		drawText(320.0f - TextStringWidth(1.15f, entry) * 0.5f, 362.0f, 1.05f, this->menuCursor == 3 ? 0xFFFFA000 : 0xFF646464,
-		         1.15f, 1.15f, entry);
+		D3DCOLOR colour = this->menuCursor == 3 ? 0xFFFFA000 : 0xFF646464;
+		Progress * third = this->titleSprites->sprites[6];
+		int sheet = -1;
+		for (UINT i = 0; i < third->matrixCount && sheet < 0; i++)
+			if (third->meshes[i].partCount) sheet = third->GetPartTexture(third->meshes[i].parts[0].partTextureIndex);
+		if (sheet >= 0) {
+			const float left = 320.0f - 12.8f * 32.0f / 3.0f, right = 320.0f + 12.8f * 32.0f / 3.0f;
+			const float top = 240.0f + 10.0f * 32.0f / 3.0f, bottom = 240.0f + 14.0f * 32.0f / 3.0f;
+			ScreenVertex panel[4] = {
+				{ left, top, colour, 0, 0.0f, 0.625f },
+				{ right, top, colour, 0, 1.0f, 0.625f },
+				{ left, bottom, colour, 0, 0.0f, 0.78125f },
+				{ right, bottom, colour, 0, 1.0f, 0.78125f },
+			};
+			if (g_texIndexPerStage[0] != sheet) {
+				g_texIndexPerStage[0] = sheet;
+				g_pMGameGLInterface->setTextureByIndex(0, sheet);
+			}
+			if (g_texIndexPerStage[1] != -1) {
+				g_texIndexPerStage[1] = -1;
+				g_pMGameGLInterface->setTextureByIndex(1, -1);
+			}
+			g_quadBatch->SetScale(1.51f, 0);
+			g_quadBatch->DrawQuad(panel, 0);
+			g_quadBatch->SetScale(5.0f, 0);
+		}
+		if (sheet < 0 || !HostTitleOnlineDrawn()) {
+			static char entry[] = "ONLINE";
+			drawText(320.0f - TextStringWidth(1.15f, entry) * 0.5f, 353.0f, 1.05f, colour, 1.15f, 1.15f, entry);
+		}
 	}
 	// port: Y opens the settings (RoboyMenuInput.cpp), as the hint in the bottom left corner says, as on the pause screen
 	PauseSettingsOverlay();   // the hint, while the settings are closed

@@ -379,6 +379,32 @@ inline void CPlayer::DrawListUncoveredPause(unsigned phase) {
 	this->DrawListDefault(phase);
 }
 
+extern "C" int HostMouseSteer(int pad);   // host/input.cpp
+extern UINT someControllerMapping[8];
+extern UINT g_activeController_MAYBE;
+
+// Port: mouse look set to Locked. The mouse's turn of this tick is the skater's heading's too, on the ground and in
+// the air, while the player has the pad (not in an event, on a rail or a wall, hit, or skating by itself): the camera
+// turns as much about the player (FreeLookTurn, src/JSRF/Event/PlayerCameraModes.cpp) and so stays behind, and the
+// stick, which is read from the view, keeps pointing where it did of the skater. The whole turn, however fast (a
+// flick is thousands of degrees a second: a fastest turn left the skater behind the view), and the body that is drawn
+// turns with the heading at once (someAngleXZ follows it no faster than 600 degrees a second, which showed the view
+// going round a skater that came after).
+static void MouseSteer(CPlayer * player) {
+	if (player->movementState > 2) return;   // standing and skating (0, 1), in the air (2)
+	if (player->ramTimer > 0 || player->tiredTimer > 0) return;
+	CPlayerInput * input = (CPlayerInput *)player->getParentAction();
+	if (input == NULL || (input->state != 0 && input->state != 2) || input->cutsceneActive_MAYBE != 0) return;
+	if (input->controller < 0 || input->controller >= 8) return;
+	UINT pad = someControllerMapping[input->controller];
+	if (pad == 4) pad = g_activeController_MAYBE;
+	if (pad >= 4) return;
+	int yaw = HostMouseSteer((int)pad);
+	if (yaw == 0) return;
+	player->angleY = (player->angleY + yaw) & 0xFFFF;
+	player->someAngleXZ = (player->someAngleXZ + yaw) & 0xFFFF;
+}
+
 // Address: 0x00080340
 // Status: matching
 // Counts down the boost, follows portals (moving every stored position by the
@@ -572,6 +598,7 @@ void CPlayer::Exec0Default() {
 	this->drawOffset.y = 0.0f;
 	this->drawOffset.z = 0.0f;
 	this->standingIdle_MAYBE = 0;
+	MouseSteer(this);
 	if (g_movementStateFuncs1[this->movementState] != NULL) {
 		(this->*g_movementStateFuncs1[this->movementState])();
 	}

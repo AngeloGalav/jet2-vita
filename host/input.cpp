@@ -34,7 +34,7 @@ static struct PadLoader {
 const char * HostIniPath();   // host/window.cpp
 
 // The controls as the player set them in the launcher's Controls window (Modern; Classic keeps the pad as it is and
-// the keys as they always were): which of the pad's buttons is each of the game's ("pad=" of jsrf.ini, sixteen
+// the keys as they always were; Modern's own are pads::MODERN_KEYS until the player sets others): which of the pad's buttons is each of the game's ("pad=" of jsrf.ini, sixteen
 // numbers in the order of pads::Button), and the two keys of each control ("keys=", pairs "key:key" in the order of
 // pads::CONTROL_NAMES).
 static int s_padMap[pads::BUTTONS];
@@ -45,7 +45,7 @@ static void ReadControls() {
 	if (read) return;
 	read = true;
 	for (int i = 0; i < pads::BUTTONS; i++) s_padMap[i] = i;
-	memcpy(s_keys, pads::DEFAULT_KEYS, sizeof s_keys);
+	memcpy(s_keys, g_options.authentic ? pads::DEFAULT_KEYS : pads::MODERN_KEYS, sizeof s_keys);
 	if (g_options.authentic) return;
 	FILE * file = fopen(HostIniPath(), "r");
 	char line[512];
@@ -89,16 +89,34 @@ static DWORD Mask() {
 // the devices the game has been told of: XGetDevices and XGetDeviceChanges both tell it
 static DWORD s_known;
 
-static bool Key(int key) { return key && (GetAsyncKeyState(key) & 0x8000) != 0; }
+// A key, or one of the mouse's buttons (the virtual keys below 7), which counts while the pointer is in the picture: a
+// click on the window's title or its edge is not the game's
+static bool Key(int key) {
+	if (!key || !(GetAsyncKeyState(key) & 0x8000)) return false;
+	if (key >= 7 || key == VK_CANCEL) return true;
+	RECT client;
+	POINT pointer;
+	if (!GetClientRect(g_window, &client) || !GetCursorPos(&pointer) || !ScreenToClient(g_window, &pointer)) return true;
+	return PtInRect(&client, pointer) != 0;
+}
 
 // One of the game's controls, held on the keyboard
 static bool Held(int control) { return Key(s_keys[control][0]) || Key(s_keys[control][1]); }
 
+// Whether the player's last press was the keyboard's or the mouse's, not a pad's: what the hints on the screen name
+static bool s_keysLast = true;
+
 extern "C" int HostNetTyping(void);   // host/net.cpp: a line of chat is being typed
 static void Keyboard(XPad & pad) {
+	// the key that ends a line of chat (Enter sends it, Esc leaves it) is not Start's press too
+	static bool typed;
+	if (HostNetTyping()) typed = true;
 	if (GetForegroundWindow() != g_window || HostNetTyping()) return;
+	if (typed && (Key(VK_ESCAPE) || Key(VK_RETURN))) return;
+	typed = false;
 	ReadControls();
 	using namespace pads;
+	const XPad before = pad;
 	if (Held(MOVE_LEFT)) pad.lx = -32767;
 	if (Held(MOVE_RIGHT)) pad.lx = 32767;
 	if (Held(MOVE_DOWN)) pad.ly = -32767;
@@ -123,6 +141,34 @@ static void Keyboard(XPad & pad) {
 	if (Held(LB)) pad.analog[5] = 255;   // white
 	if (Held(LT)) pad.analog[6] = 255;
 	if (Held(RT)) pad.analog[7] = 255;
+	if (memcmp(&before, &pad, sizeof pad)) s_keysLast = true;
+}
+
+// The key of one of the controls (pads::CONTROL_NAMES' order) for a hint on the screen, "E" or "Shift": the first of its
+// two that is on the keyboard, else the mouse's button. Null while the player is on a pad (whichever was pressed
+// last), or the control has no key.
+extern "C" const char * HostKeyHint(int control) {
+	ReadControls();
+	if (!s_keysLast || control < 0 || control >= pads::CONTROLS) return nullptr;
+	int key = s_keys[control][0] >= 7 || !s_keys[control][1] ? s_keys[control][0] : s_keys[control][1];
+	if (!key) return nullptr;
+	static char text[pads::CONTROLS][24];
+	char * out = text[control];
+	static const struct { int key; const char * name; } names[] = {
+		{ VK_SPACE, "Space" }, { VK_RETURN, "Enter" }, { VK_BACK, "Backspace" }, { VK_SHIFT, "Shift" }, { VK_CONTROL, "Ctrl" },
+		{ VK_MENU, "Alt" }, { VK_TAB, "Tab" }, { VK_ESCAPE, "Esc" }, { VK_UP, "Up" }, { VK_DOWN, "Down" }, { VK_LEFT, "Left" },
+		{ VK_RIGHT, "Right" }, { VK_LBUTTON, "Mouse L" }, { VK_RBUTTON, "Mouse R" }, { VK_MBUTTON, "Mouse M" },
+		{ VK_XBUTTON1, "Mouse 4" }, { VK_XBUTTON2, "Mouse 5" } };
+	for (auto & n : names)
+		if (n.key == key) return n.name;
+	if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9')) {
+		out[0] = (char)key, out[1] = 0;
+		return out;
+	}
+	UINT scan = MapVirtualKeyA(key, MAPVK_VK_TO_VSC);
+	bool extended = key == VK_INSERT || key == VK_DELETE || key == VK_HOME || key == VK_END || key == VK_PRIOR || key == VK_NEXT;
+	if (!scan || !GetKeyNameTextA((LONG)(scan << 16 | (extended ? 1 << 24 : 0)), out, 24)) snprintf(out, 24, "Key %d", key);
+	return out;
 }
 
 // Mouse look (Modern, jsrf.ini "mouselook", "mousesens"): the mouse turns the camera by as much as it moves. Its turn
@@ -130,9 +176,11 @@ static void Keyboard(XPad & pad) {
 // stick's two numbers are the turn in the game's angles (65536 a circle; right and down positive) and the bit
 // MOUSE_TURN of the buttons, which the Xbox's pad does not have, says so. PadState takes it out again before the game
 // sees the pad, and the cameras ask for it (HostMouseTurn; src/JSRF/Event/PlayerCameraModes.cpp). A tick the mouse
-// did not move in has the stick as it is. While the window is in front the pointer is hidden and held in it (Alt+Tab
+// did not move in has the stick as it is. Set to Locked ("mouselook=2"; 1 is Free, the camera alone, the default) the turn is
+// the player's too, which the bit MOUSE_STEER says: the skater turns by it (HostMouseSteer;
+// src/JSRF/Player/PlayerHelpers.cpp) and the camera, turned as much, stays behind. While the window is in front the pointer is hidden and held in it (Alt+Tab
 // lets it go). JSRF_MOUSE="x,y" moves a mouse that many counts a second, for tests.
-static const WORD MOUSE_TURN = 0x8000;
+static const WORD MOUSE_TURN = 0x8000, MOUSE_STEER = 0x4000;
 bool HostMouseLook();                        // host/window.cpp
 void HostMouseTake(long * x, long * y);
 static void Mouse(XPad & pad) {
@@ -183,6 +231,7 @@ static void Mouse(XPad & pad) {
 	pad.rx = (SHORT)x;
 	pad.ry = (SHORT)y;
 	pad.buttons |= MOUSE_TURN;
+	if (g_options.mouseLook == 2) pad.buttons |= MOUSE_STEER;
 }
 
 // The mouse's turn in the pad each port's tick read, until a camera takes it
@@ -195,6 +244,10 @@ extern "C" int HostMouseTurn(int pad, int * yaw, int * pitch) {
 	s_mouseTurn[pad][0] = s_mouseTurn[pad][1] = 0;
 	return *yaw || *pitch;
 }
+
+// The turn of the tick's pad that is the player's too (Locked), in the game's angles; it is the camera's still
+static int s_mouseSteer[4];
+extern "C" int HostMouseSteer(int pad) { return pad < 0 || pad > 3 ? 0 : s_mouseSteer[pad]; }
 
 extern "C" {
 
@@ -412,6 +465,8 @@ static XPad LocalPad(DWORD port) {
 		pad.ly = p.ly;
 		pad.rx = p.rx;
 		pad.ry = p.ry;
+		if (port == 0 && (pad.buttons || memcmp(pad.analog, XPad().analog, sizeof pad.analog) || abs(pad.lx) > 16000 || abs(pad.ly) > 16000))
+			s_keysLast = false;
 	}
 	if (port == 0 && !InputReplaying()) {
 		Keyboard(pad);
@@ -447,13 +502,14 @@ static DWORD PadState(HANDLE device, XPadState * out) {
 		InputLogPad((int)port, *(LogPad *)&pad);   // input logging, or the replay's pad (host/inputlog.cpp)
 	}
 	// a mouse's turn is not the stick's: the cameras take it (Mouse)
-	s_mouseTurn[port][0] = s_mouseTurn[port][1] = 0;
+	s_mouseTurn[port][0] = s_mouseTurn[port][1] = s_mouseSteer[port] = 0;
 	if (pad.buttons & MOUSE_TURN) {
 		s_mouseTurn[port][0] = pad.rx;
 		s_mouseTurn[port][1] = pad.ry;
+		if (pad.buttons & MOUSE_STEER) s_mouseSteer[port] = pad.rx;
 		pad.rx = pad.ry = 0;
-		pad.buttons &= ~MOUSE_TURN;
 	}
+	pad.buttons &= ~(MOUSE_TURN | MOUSE_STEER);
 	static XPad last[4];
 	static DWORD packet[4];
 	if (memcmp(&pad, &last[port], sizeof pad)) {

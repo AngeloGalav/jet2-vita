@@ -89,15 +89,16 @@ static const int s_anisotropies[] = { 1, 2, 4, 8, 16 };
 // the anti-aliasing (MSAA samples; the game takes the most the card has, if fewer) and the render scale (percent of
 // the resolution drawn, then scaled down: supersampling)
 static const int s_samples[] = { 1, 2, 4, 8 };
-static const int s_scales[] = { 100, 150, 200 };
-static const int s_mouseSenses[] = { 25, 50, 75, 100, 125, 150, 200, 300, 400 };   // mouse look's sensitivity, percent
+static const int s_scales[] = { 50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400 };
+static const int SENS_MOST = 1000;   // mouse look's sensitivity, percent: 1 to this, any of them
 static const int ANISOTROPIES = (int)(sizeof s_anisotropies / sizeof *s_anisotropies);
 
 struct Options {
 	// as a new player has them (and host/video.h): the desktop's size in fullscreen, D3D12 (Vulkan under Wine, on
 	// Linux), 240 Hz, everything drawn to the farthest, 4x MSAA
 	int width = 0, height = 0;
-	bool fullscreen = true, freeLook = true, mouseLook = true, noFog = false, visibilityList = false;
+	bool fullscreen = true, freeLook = true, noFog = false, visibilityList = false;
+	int mouseLook = 1;        // the mouse with Freelook: 1 Free (the camera alone), 2 Locked (the skater turns with it)
 	int renderer = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") ? 2 : 1;   // 0 D3D11, 1 D3D12, 2 Vulkan
 	bool dlaa = false;        // anti-aliasing by DLAA (NVIDIA's DLSS; the D3D12 renderer, an RTX card) in place of MSAA
 	int logic = 240, start = START_INTROS, character = 0, draw = 22000, objects = 5000, anisotropy = 16;
@@ -147,7 +148,7 @@ static Options Read() {
 		else if (!strcmp(line, "character")) o.character = value;
 		else if (!strcmp(line, "nointro")) noIntro = value != 0;
 		else if (!strcmp(line, "freelook")) o.freeLook = value != 0;
-		else if (!strcmp(line, "mouselook")) o.mouseLook = value != 0;
+		else if (!strcmp(line, "mouselook")) o.mouseLook = value < 0 ? 0 : value > 2 ? 2 : value;
 		else if (!strcmp(line, "mousesens")) o.mouseSens = value;
 		else if (!strcmp(line, "nofog")) o.noFog = value != 0;
 		else if (!strcmp(line, "anisotropy")) o.anisotropy = value;
@@ -466,7 +467,8 @@ static std::wstring KeyName(int key) {
 	static const struct { int key; const wchar_t * name; } names[] = {
 		{ VK_SPACE, L"Space" }, { VK_RETURN, L"Enter" }, { VK_BACK, L"Backspace" }, { VK_SHIFT, L"Shift" },
 		{ VK_CONTROL, L"Ctrl" }, { VK_MENU, L"Alt" }, { VK_TAB, L"Tab" }, { VK_UP, L"Up" }, { VK_DOWN, L"Down" },
-		{ VK_LEFT, L"Left" }, { VK_RIGHT, L"Right" }, { VK_LBUTTON, L"Mouse left" }, { VK_RBUTTON, L"Mouse right" } };
+		{ VK_LEFT, L"Left" }, { VK_RIGHT, L"Right" }, { VK_LBUTTON, L"Mouse left" }, { VK_RBUTTON, L"Mouse right" },
+		{ VK_MBUTTON, L"Mouse middle" }, { VK_XBUTTON1, L"Mouse 4" }, { VK_XBUTTON2, L"Mouse 5" }, { VK_ESCAPE, L"Esc" } };
 	for (auto & n : names) if (n.key == key) return n.name;
 	wchar_t text[64] = {};
 	UINT scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC);
@@ -654,11 +656,12 @@ static bool Update() {
 // settings are written to jsrf.ini by Play and as the window closes.
 using namespace Gdiplus;
 
-static const float W = 800, H = 496;
+// TALL: how much taller the window is than the load screen it is modelled on, for the Controls page's whole list
+static const float TALL = 180, W = 800, H = 496 + TALL;
 // the load screen's colours: its ground, its bars and text, its message box, a slot not chosen
 static const uint32_t YELLOW = 0xFFBE00, ORANGE = 0xEE9D00, BAND = 0xF8AE00, BLACK = 0x000000, WHITE = 0xFFFFFF, GREY = 0x8C8C8C,
                       TEAL = 0x009B9E, DEEP = 0x004E3E;
-static const float BOX_X = 40, BOX_Y = 84, BOX_W = 720, BOX_H = 318, EDGE = 7;   // the box of the settings, and its black edge
+static const float BOX_X = 40, BOX_Y = 84, BOX_W = 720, BOX_H = 318 + TALL, EDGE = 7;   // the box of the settings, and its black edge
 
 // What the window shows, each an index into its list (s_modes, s_logics, ...) or 0 and 1
 static struct Settings {
@@ -667,9 +670,9 @@ static struct Settings {
 } s_set;
 static const int DLAA = (int)std::size(s_samples);   // the anti-aliasing list's last entry, after the MSAA ones
 
-enum { PAGE_GAME, PAGE_DISPLAY, PAGE_GRAPHICS, PAGE_CONTROLS, PAGES };
-static const wchar_t * s_pageNames[PAGES] = { L"Game", L"Display", L"Graphics", L"Controls" };
-enum { IT_MODE = 1, IT_START, IT_CHARACTER, IT_MSAA, IT_RENDERER, IT_RESET };
+enum { PAGE_GAME, PAGE_GRAPHICS, PAGE_CONTROLS, PAGES };
+static const wchar_t * s_pageNames[PAGES] = { L"Game", L"Display", L"Controls" };
+enum { IT_MODE = 1, IT_START, IT_CHARACTER, IT_MSAA, IT_RENDERER, IT_RESET, IT_LOOK, IT_SENS };
 // A row: a value of a list of them, or (no value) something to press. original: what Classic fixes it at (shown
 // faint while Classic is chosen), -1 fixed at its own value, ANY not fixed. gap: space above it, between groups.
 enum { ANY = -2 };
@@ -679,7 +682,7 @@ struct Item {
 static std::vector<Item> s_pages[PAGES];
 
 // The Controls page (Modern): the keys of each of the game's controls, two at most, and which of the pad's buttons is
-// each of the game's (host/input.cpp). A box is clicked, then the key or the pad's button pressed.
+// each of the game's (host/input.cpp). A box is clicked, then the key, the mouse's button or the pad's button pressed.
 static int s_controlKeys[pads::CONTROLS][2], s_controlPad[pads::BUTTONS];
 static int s_waitRow = -1, s_waitColumn;   // the box waiting: columns 0 and 1 a key, 2 a button of the pad
 static uint16_t s_padBefore = 0xFFFF;
@@ -718,14 +721,14 @@ static std::wstring ResolutionText(int i) {
 }
 static std::wstring LogicText(int i) { return Number(s_logics[i] == 60 ? L"%d Hz  (original)" : L"%d Hz", s_logics[i]); }
 static std::wstring MsaaText(int i) { return i == DLAA ? L"DLAA" : i == 0 ? L"Off" : Number(L"%dx MSAA", s_samples[i]); }
-static std::wstring MouseSensText(int i) { return Number(L"%d%%", s_mouseSenses[i]); }
-static std::wstring ScaleText(int i) { return Number(i == 0 ? L"%d%%  (native)" : L"%d%%", s_scales[i]); }
+// What the mouse turns with Freelook on: the camera alone, or the skater with it (jsrf.ini's mouselook, 1 and 2)
+static std::wstring CameraModeText(int i) { return i == 1 ? L"Locked" : L"Free"; }   // Free first: the default
+static std::wstring MouseSensText(int i) { return Number(L"%d%%", i + 1); }
+static std::wstring ScaleText(int i) { return Number(s_scales[i] == 100 ? L"%d%%  (native)" : L"%d%%", s_scales[i]); }
 static std::wstring AnisotropyText(int i) { return i == 0 ? L"Off" : Number(L"%dx", s_anisotropies[i]); }
-// A distance as so many times the original's: 1x (original), 2x, ... 4.4x
+// A distance in the game's units, the first of the list the original's: 5000  (original), 10000, ...
 static std::wstring Times(const int * table, int i) {
-	if (i == 0) return L"1x  (original)";
-	int tenths = table[i] * 10 / table[0];
-	return tenths % 10 ? Number(L"%d.%dx", tenths / 10, tenths % 10) : Number(L"%dx", tenths / 10);
+	return Number(i == 0 ? L"%d  (original)" : L"%d", table[i]);
 }
 static std::wstring DrawTimes(int i) { return Times(s_draws, i); }
 static std::wstring ObjectTimes(int i) { return Times(s_objects, i); }
@@ -744,29 +747,27 @@ static void BuildPages() {
 		{ L"Start In", &s_set.start, STARTS + (s_set.classic ? 0 : (int)s_missions.size()), StartText, ANY, IT_START, 12 },
 		{ L"Character", &s_set.character, (int)std::size(s_characters), CharacterText, ANY, IT_CHARACTER },
 		{ L"Language", &s_set.language, (int)s_languagesHere.size(), LanguageText, english },
+		{ L"Freelook", &s_set.freeLook, 2, OnOff, 0, 0, 12 },
+		{ L"Camera Mode", &s_set.mouseLook, 2, CameraModeText, 0, IT_LOOK },
+		{ L"Mouse Sensitivity", &s_set.mouseSens, SENS_MOST, MouseSensText, 99, IT_SENS },
 		{ L"Input Logging", &s_set.inputLog, 2, OnOff, ANY, 0, 12 },
 	};
-	s_pages[PAGE_DISPLAY] = {
+	s_pages[PAGE_GRAPHICS] = {
 		{ L"Fullscreen", &s_set.fullscreen, 2, OnOff, ANY },
 		{ L"Screen Resolution", &s_set.resolution, (int)s_modes.size(), ResolutionText, vga },
-		{ L"Renderer", &s_set.renderer, 3, RendererText, -1, IT_RENDERER },
+		{ L"Render Scale", &s_set.scale, (int)std::size(s_scales), ScaleText, 2 },
+		{ L"Update Rate", &s_set.logic, (int)std::size(s_logics), LogicText, 0 },
 		{ L"VSync", &s_set.vsync, 2, OnOff, 0 },
 		{ L"HDR", &s_set.hdr, 2, OnOff, 0 },
-		{ L"Update Rate", &s_set.logic, (int)std::size(s_logics), LogicText, 0 },
-	};
-	s_pages[PAGE_GRAPHICS] = {
-		{ L"Anti-aliasing", &s_set.msaa, DLAA + 1, MsaaText, 0, IT_MSAA },
-		{ L"Render Scale", &s_set.scale, (int)std::size(s_scales), ScaleText, 0 },
+		{ L"Renderer", &s_set.renderer, 3, RendererText, -1, IT_RENDERER },
+		{ L"Anti-aliasing", &s_set.msaa, DLAA + 1, MsaaText, 0, IT_MSAA, 12 },
 		{ L"Anisotropic Filtering", &s_set.anisotropy, ANISOTROPIES, AnisotropyText, 0 },
 		{ L"Draw Distance", &s_set.draw, DRAWS, DrawTimes, 0 },
 		{ L"Object Draw Distance", &s_set.objects, OBJECTS, ObjectTimes, 0 },
-		{ L"Visibility List", &s_set.visibility, 2, OnOff, 1 },
+		{ L"Draw Whole Stage", &s_set.visibility, 2, OnOff, 0 },   // on: every region of the stage is drawn, the visibility list not used
 		{ L"Fog", &s_set.fog, 2, OnOff, 1 },
 	};
 	s_pages[PAGE_CONTROLS] = {
-		{ L"Freelook", &s_set.freeLook, 2, OnOff, 0 },
-		{ L"Mouse Look", &s_set.mouseLook, 2, OnOff, 0 },
-		{ L"Mouse Sensitivity", &s_set.mouseSens, (int)std::size(s_mouseSenses), MouseSensText, 3 },
 		{ L"Reset Controls", nullptr, 0, nullptr, -1, IT_RESET },
 	};
 }
@@ -776,6 +777,7 @@ static std::vector<Item> & Items() { return s_pages[s_page]; }
 // Whether a row can't be changed now: Classic fixes it, or it is the character with no stage to start in
 static bool Locked(const Item & item) {
 	if (s_set.classic && item.original != ANY) return true;
+	if ((item.id == IT_LOOK || item.id == IT_SENS) && !s_set.freeLook) return true;   // the camera mode and the mouse's sensitivity are freelook's
 	return item.id == IT_CHARACTER && (s_set.start < START_STAGES || (s_set.classic && s_set.start >= STARTS));
 }
 
@@ -788,8 +790,15 @@ static int Shown(const Item & item) {
 
 static void Redraw() { InvalidateRect(s_window, nullptr, FALSE); }
 
+// The mouse's sensitivity is typed: a click on its row (or Space) begins a number, the digits are its percent, Enter or
+// a click elsewhere takes it and Esc leaves the old one. The arrows still step it by one.
+static int s_typeRow = -1;
+static std::wstring s_typed;
+static void Set(struct Item & item, int value);
+static void CommitTyped();
+
 static void DefaultControls() {
-	memcpy(s_controlKeys, pads::DEFAULT_KEYS, sizeof s_controlKeys);
+	memcpy(s_controlKeys, pads::MODERN_KEYS, sizeof s_controlKeys);
 	for (int i = 0; i < pads::BUTTONS; i++) s_controlPad[i] = i;
 }
 
@@ -810,6 +819,16 @@ static void Set(Item & item, int value) {
 		s_waitRow = -1;
 		BuildPages();
 	}
+}
+
+static void CommitTyped() {
+	if (s_typeRow < 0) return;
+	int row = s_typeRow;
+	s_typeRow = -1;
+	std::vector<Item> & items = s_pages[PAGE_GAME];
+	if (s_typed.empty() || row >= (int)items.size()) return;
+	int percent = _wtoi(s_typed.c_str());
+	Set(items[row], (percent < 1 ? 1 : percent > SENS_MOST ? SENS_MOST : percent) - 1);
 }
 
 // ---- the game's text font
@@ -970,7 +989,8 @@ static bool Hit(float x, float y, float w, float h, int action, int a = 0, int b
 static int HoverRow() { return s_drop < 0 && s_hover.action >= A_ROW && s_hover.action < A_ROW_END ? s_hover.a : -1; }
 
 // The row that is lit: the one under the mouse, else the one chosen with the keys
-static int Chosen() { return s_drop >= 0 ? s_drop : HoverRow() >= 0 ? HoverRow() : s_hover.action == A_NONE || s_hover.action == A_PLAY ? s_focus : -1; }
+// (not on the Controls page while the mouse is among the keys' boxes: its one row, Reset Controls, is below them)
+static int Chosen() { return s_drop >= 0 ? s_drop : s_page == PAGE_CONTROLS && s_mouseY > BOX_Y && s_mouseY < 548 ? (HoverRow() >= 0 ? HoverRow() : -1) : HoverRow() >= 0 ? HoverRow() : s_hover.action == A_NONE || s_hover.action == A_PLAY ? s_focus : -1; }
 
 // The ground: the load screen's yellow over orange, the orange bars along its top, the lighter band low down
 static void DrawGround() {
@@ -979,7 +999,7 @@ static void DrawGround() {
 	Fill(200, 250, W - 280, BOX_Y + BOX_H + 16 - 250, YELLOW);
 	static const float bars[][2] = { { 124, 30 }, { 264, 5 }, { 479, 55 }, { 548, 25 } };
 	for (auto & bar : bars) Fill(bar[0], 0, bar[1], 38, ORANGE);
-	Fill(60, 462, W - 140, 18, BAND);
+	Fill(60, 462 + TALL, W - 140, 18, BAND);
 }
 
 // The black bar across the top, a block and two slivers before it as on the load screen, with what it says in white
@@ -1012,7 +1032,7 @@ static void Box(float x, float y, float w, float h) {
 // its value
 struct Column { float x, value, y, pitch, size, right, band, bandWidth; };
 static const Column s_column = { 66, 390, 100, 26, 22, 744, BOX_X + EDGE, BOX_W - 2 * EDGE },
-                    s_controlColumn = { 526, 664, 270, 22, 18, 748, 518, BOX_X + BOX_W - EDGE - 518 };
+                    s_controlColumn = { 58, 300, 550, 22, 18, 744, BOX_X + EDGE, BOX_W - 2 * EDGE };
 
 static void DrawRows(const Column & c) {
 	std::vector<Item> & items = Items();
@@ -1030,8 +1050,9 @@ static void DrawRows(const Column & c) {
 		Text(item.name, c.x, top, c.size, colour, alpha);
 		if (item.value) {
 			int value = Shown(item);
-			float width = Text(item.text(value), c.value, top, c.size, colour, alpha, 0, c.right - c.value - c.size);
-			if (on && !locked && s_drop < 0) {
+			bool typing = s_typeRow == i && s_page == PAGE_GAME;
+			float width = Text(typing ? s_typed + L"_" : item.text(value), c.value, top, c.size, typing ? YELLOW : colour, alpha, 0, c.right - c.value - c.size);
+			if (on && !locked && s_drop < 0 && !typing) {
 				float left = c.value - c.size * 0.9f, right = c.value + width + c.size * 0.3f;
 				bool down = Hit(left - 4, y, c.size * 0.9f, c.pitch, A_PREV, i), up = Hit(right - 4, y, c.size * 0.9f, c.pitch, A_NEXT, i);
 				Text(L"<", left, top, c.size, down ? YELLOW : WHITE, value > 0 ? 1 : 0.35f);
@@ -1048,21 +1069,38 @@ static void DrawCell(float x, float y, float width, int row, int column, const s
 	Text(waiting ? L"Press..." : text, x, y, 18, waiting ? YELLOW : hot ? WHITE : BLACK, locked || (text == L"-" && !waiting && !hot) ? 0.4f : 1, 0, width - 6);
 }
 
-// The Controls page: the pad's buttons on the left (two keys and the controller's button of each), the sticks' eight
-// directions on the right (two keys of each). Classic has the usual ones, fixed.
+// The Controls page (Modern): one list, a row an action: what it does, the controller's button that does it (set by
+// pressing one; the sticks are the sticks), and its two keys (a key, or a button of the mouse). Classic has the usual
+// ones, fixed.
+static const wchar_t * const s_actions[pads::CONTROLS] = {
+	L"Jump", L"Boost", L"Trick 1", L"Trick 2", L"White Button", L"Black Button", L"Center Camera", L"Spray", L"Back", L"Pause",
+	L"Slide", L"Right Stick Click", L"D-Pad Up", L"D-Pad Down", L"D-Pad Left", L"D-Pad Right",
+	L"Move Forward", L"Move Back", L"Move Left", L"Move Right", L"Camera Up", L"Camera Down", L"Camera Left", L"Camera Right" };
+static const wchar_t * const s_stickNames[pads::CONTROLS - pads::BUTTONS] = {
+	L"Left stick up", L"Left stick down", L"Left stick left", L"Left stick right",
+	L"Right stick up", L"Right stick down", L"Right stick left", L"Right stick right" };
+static const float CONTROL_TOP = 113, CONTROL_PITCH = 18;
+// The rows, in the list's order, what matters most first: moving, the moves, the camera, then the menus' buttons and
+// at the bottom those the game does little or nothing with in play
+static const int s_controlRows[] = {
+	pads::MOVE_UP, pads::MOVE_DOWN, pads::MOVE_LEFT, pads::MOVE_RIGHT,
+	pads::A, pads::B, pads::X, pads::Y, pads::RT, pads::L3, pads::LT,
+	pads::LOOK_UP, pads::LOOK_DOWN, pads::LOOK_LEFT, pads::LOOK_RIGHT, pads::START,
+	pads::UP, pads::DOWN, pads::LEFT, pads::RIGHT, pads::BACK, pads::LB, pads::RB };   // not the right stick's click: the game has nothing on it (a pad's can still be given an action)
+
 static void DrawControls() {
 	bool locked = s_set.classic != 0;
 	static const struct { const wchar_t * text; float x; } heads[] = {
-		{ L"Xbox", 58 }, { L"Key", 208 }, { L"2nd Key", 296 }, { L"Controller", 368 }, { L"Stick", 526 }, { L"Key", 632 }, { L"2nd Key", 688 } };
+		{ L"Action", 58 }, { L"Controller", 250 }, { L"Key", 430 }, { L"2nd Key", 590 } };
 	for (auto & h : heads) Text(h.text, h.x, 94, 15, BLACK, 0.55f);
-	for (int i = 0; i < pads::CONTROLS; i++) {
-		bool stick = i >= pads::BUTTONS;
-		float x = stick ? 526.f : 58.f, y = 111 + (stick ? i - pads::BUTTONS : i) * 17.5f;
-		Text(pads::CONTROL_NAMES[i], x, y, 18, BLACK, locked ? 0.4f : 1);
+	for (int n = 0; n < (int)std::size(s_controlRows); n++) {
+		int i = s_controlRows[n];
+		float y = CONTROL_TOP + n * CONTROL_PITCH;
+		Text(s_actions[i], 58, y, 18, BLACK, locked ? 0.4f : 1, 0, 184);
+		if (i < pads::BUTTONS) DrawCell(250, y, 174, i, 2, pads::BUTTON_NAMES[locked ? i : s_controlPad[i]], locked);
+		else Text(s_stickNames[i - pads::BUTTONS], 250, y, 18, BLACK, 0.4f, 0, 168);
 		for (int column = 0; column < 2; column++)
-			DrawCell((stick ? 632.f : 208.f) + column * (stick ? 56.f : 88.f), y, column ? (stick ? 62.f : 70.f) : (stick ? 56.f : 88.f), i, column,
-			         KeyName(locked ? pads::DEFAULT_KEYS[i][column] : s_controlKeys[i][column]), locked);
-		if (!stick) DrawCell(368, y, 150, i, 2, pads::BUTTON_NAMES[locked ? i : s_controlPad[i]], locked);
+			DrawCell(430.f + column * 160, y, 154, i, column, KeyName(locked ? pads::DEFAULT_KEYS[i][column] : s_controlKeys[i][column]), locked);
 	}
 	DrawRows(s_controlColumn);
 }
@@ -1088,10 +1126,10 @@ static void DrawSetup() {
 // The black bar at the bottom: Play
 static void DrawPlay() {
 	const wchar_t * play = s_unpacking ? L"Wait" : s_haveGame ? L"Play" : s_disc.empty() ? L"Add Disc" : L"Unpack";
-	bool hot = Hit(W - 280, 414, 240, 44, A_PLAY) && !s_unpacking;
-	Fill(W - 280, 414, 240, 44, BLACK);
-	Text(play, W - 160, 416, 40, s_unpacking ? GREY : hot ? YELLOW : WHITE, 1, 1);
-	if (*JET2_VERSION) Text(L"Jet2  v" JET2_WVERSION, 40, 428, 15, BLACK, 0.55f);
+	bool hot = Hit(W - 280, 414 + TALL, 240, 44, A_PLAY) && !s_unpacking;
+	Fill(W - 280, 414 + TALL, 240, 44, BLACK);
+	Text(play, W - 160, 416 + TALL, 40, s_unpacking ? GREY : hot ? YELLOW : WHITE, 1, 1);
+	if (*JET2_VERSION) Text(L"Jet2  v" JET2_WVERSION, 40, 428 + TALL, 15, BLACK, 0.55f);
 }
 
 // The open list of a row's values, in a box of its own over the other; a click outside closes it
@@ -1150,6 +1188,8 @@ static void FindHover() {
 	if (now.action == s_hover.action && now.a == s_hover.a && now.b == s_hover.b) return;
 	s_hover = now;
 	if (now.action == A_PICK) s_dropPick = now.a;
+	// the row the mouse was last on stays lit when it is between rows or off them, not the one the keys chose before
+	if (s_drop < 0 && now.action >= A_ROW && now.action < A_ROW_END) s_focus = now.a;
 	Redraw();
 }
 
@@ -1179,6 +1219,7 @@ static void DragScroll() {
 }
 
 static void ShowPage(int page) {
+	CommitTyped();
 	s_page = (page + PAGES) % PAGES;
 	s_focus = -1;
 	CloseDrop();
@@ -1202,7 +1243,9 @@ static void Activate(int index) {
 	Item & item = items[index];
 	s_focus = index;
 	if (item.id == IT_RESET && !Locked(item)) DefaultControls();
-	else if (item.count == 2) Set(item, !Shown(item));
+	else if (item.id == IT_SENS) {
+		if (!Locked(item)) s_typeRow = index, s_typed.clear();
+	} else if (item.count == 2) Set(item, !Shown(item));
 	else OpenDrop(index);
 }
 
@@ -1214,6 +1257,7 @@ static void MoveFocus(int by) {
 
 static void Click(HWND window, const Hot & hot) {
 	if (hot.action != A_CELL) s_waitRow = -1;
+	CommitTyped();
 	switch (hot.action) {
 	case A_TAB: ShowPage(hot.a); break;
 	case A_PLAY: Play(window); break;
@@ -1235,11 +1279,28 @@ static void Click(HWND window, const Hot & hot) {
 	}
 }
 
+// A button of the mouse pressed while a key's box waits is its key
+static bool WaitMouse(UINT message, WPARAM wparam) {
+	if (s_waitRow < 0 || s_waitColumn >= 2) return false;
+	s_controlKeys[s_waitRow][s_waitColumn] = message == WM_MBUTTONDOWN ? VK_MBUTTON : message == WM_RBUTTONDOWN ? VK_RBUTTON :
+		message == WM_XBUTTONDOWN ? (GET_XBUTTON_WPARAM(wparam) == XBUTTON2 ? VK_XBUTTON2 : VK_XBUTTON1) : VK_LBUTTON;
+	s_waitRow = -1;
+	return true;
+}
+
 static void Key(HWND window, int key) {
 	if (s_waitRow >= 0) {   // the key for the box that waits; Esc leaves it
 		if (s_waitColumn < 2 && key != VK_ESCAPE && key > 0 && key < 256) s_controlKeys[s_waitRow][s_waitColumn] = key;
 		else if (key != VK_ESCAPE) return;
 		s_waitRow = -1;
+		return;
+	}
+	if (s_typeRow >= 0) {   // the digits of the mouse's sensitivity
+		if (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) key = '0' + key - VK_NUMPAD0;
+		if (key >= '0' && key <= '9' && s_typed.size() < 4) s_typed += (wchar_t)key;
+		else if (key == VK_BACK && !s_typed.empty()) s_typed.pop_back();
+		else if (key == VK_RETURN) CommitTyped();
+		else if (key == VK_ESCAPE) s_typeRow = -1;
 		return;
 	}
 	if (s_drop >= 0) {
@@ -1337,12 +1398,11 @@ static void LoadSettings(const Options & o) {
 	for (int i = 0; i < OBJECTS; i++) if (s_objects[i] == o.objects) s.objects = i;
 	s.fog = !o.noFog;
 	s.renderer = o.renderer;
-	s.visibility = o.visibilityList;
+	s.visibility = !o.visibilityList;
 	s.inputLog = o.inputLog;
 	s.freeLook = o.freeLook;
-	s.mouseLook = o.mouseLook;
-	s.mouseSens = 3;
-	for (int i = 0; i < (int)std::size(s_mouseSenses); i++) if (s_mouseSenses[i] <= o.mouseSens) s.mouseSens = i;
+	s.mouseLook = o.mouseLook == 2 ? 1 : 0;   // the camera mode; Freelook is the mouse's too
+	s.mouseSens = (o.mouseSens < 1 ? 1 : o.mouseSens > SENS_MOST ? SENS_MOST : o.mouseSens) - 1;
 	s.start = o.start >= 0 && o.start < STARTS ? o.start : 0;
 	for (size_t i = 0; i < s_missions.size(); i++)
 		if (o.start >= STARTS && s_missions[i].chapter == o.missionChapter && s_missions[i].mission == o.missionNumber) s.start = STARTS + (int)i;
@@ -1382,10 +1442,10 @@ static bool Save(Options & o, int & start) {
 	o.draw = s_draws[s.draw];
 	o.objects = s_objects[s.objects];
 	o.freeLook = s.freeLook != 0;
-	o.mouseLook = s.mouseLook != 0;
-	o.mouseSens = s_mouseSenses[s.mouseSens];
+	o.mouseLook = s.mouseLook ? 2 : 1;
+	o.mouseSens = s.mouseSens + 1;
 	o.noFog = !s.fog;
-	o.visibilityList = s.visibility != 0;
+	o.visibilityList = s.visibility == 0;
 	o.anisotropy = s_anisotropies[s.anisotropy];
 	o.dlaa = s.msaa == DLAA;
 	if (!o.dlaa) o.msaa = s_samples[s.msaa];
@@ -1408,7 +1468,7 @@ static bool Save(Options & o, int & start) {
 		o.start = start;
 		o.missionChapter = -1;
 	}
-	bool usualKeys = !memcmp(s_controlKeys, pads::DEFAULT_KEYS, sizeof s_controlKeys), usualPad = true;
+	bool usualKeys = !memcmp(s_controlKeys, pads::MODERN_KEYS, sizeof s_controlKeys), usualPad = true;
 	o.keys.clear();
 	o.pad.clear();
 	for (int i = 0; i < pads::CONTROLS && !usualKeys; i++)
@@ -1507,8 +1567,14 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 		s_mouseX = s_mouseY = -1;
 		FindHover();
 		return 0;
+	case WM_MBUTTONDOWN:
+	case WM_XBUTTONDOWN:
+		if (!WaitMouse(message, wparam)) break;
+		Redraw();
+		return message == WM_XBUTTONDOWN ? TRUE : 0;
 	case WM_LBUTTONDOWN:
 	case WM_LBUTTONDBLCLK:
+		if (WaitMouse(message, wparam)) { Redraw(); return 0; }
 		s_mouseX = (short)LOWORD(lparam) / s_scale, s_mouseY = (short)HIWORD(lparam) / s_scale;
 		FindHover();
 		Click(window, s_hover);
@@ -1519,6 +1585,7 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 		s_dragging = false;
 		return 0;
 	case WM_RBUTTONDOWN:   // a key's box: no key
+		if (WaitMouse(message, wparam)) { Redraw(); return 0; }
 		if (s_hover.action == A_CELL && s_hover.b < 2) s_controlKeys[s_hover.a][s_hover.b] = 0;
 		s_waitRow = -1;
 		Redraw();
@@ -1632,8 +1699,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *, int show) {
 	LookForGame();
 
 	HDC screen = GetDC(nullptr);
-	s_scale = GetDeviceCaps(screen, LOGPIXELSY) / 96.0f;
+	// half as large again as the display's own scale would have it, as far as the desktop has room
+	s_scale = GetDeviceCaps(screen, LOGPIXELSY) / 96.0f * 1.5f;
 	ReleaseDC(nullptr, screen);
+	RECT desk;
+	if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &desk, 0))
+		s_scale = (std::min)(s_scale, (std::min)((desk.right - desk.left) * 0.95f / W, (desk.bottom - desk.top) * 0.9f / H));
 	wchar_t percent[16];
 	if (shooting && GetEnvironmentVariableW(L"JSRF_LAUNCHER_SCALE", percent, 16)) s_scale = _wtoi(percent) / 100.0f;
 	WNDCLASSW wc = {};

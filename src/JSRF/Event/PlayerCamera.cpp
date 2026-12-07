@@ -257,8 +257,10 @@ void PlayerCamera::EnterMode2() {
 // Status: matching
 // Entering mode 3, the chase camera: places the eye behind the player
 // (PlaceBehindPlayer) unless the previous mode leaves it where it is.
+void FreeLookLost(PlayerCamera * camera);   // port: PlayerCameraModes.cpp
 void PlayerCamera::EnterChase() {
 	CPlayer * player = (CPlayer *)this->getParentAction();
+	FreeLookLost(this);   // port: another camera had the eye
 	switch (this->mode) {
 	case 0:
 	case 4:

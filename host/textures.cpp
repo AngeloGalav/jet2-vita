@@ -343,6 +343,28 @@ static void Dump(const XTextureInfo & info, const uint8_t * data, uint64_t hash)
 	SavePng(folder + name, pixels.data(), width, height);
 }
 
+// Whether the title menu's sheet in hd\ has the port's fourth entry lettered in its fourth place (tools/hdtitle.py):
+// white letters in rows 175 to 190 of its 256. A sheet of before the entry, or none, has not, and the title names
+// the entry in the game's text (src/JSRF/Menu/CTitleScreen.cpp).
+extern "C" int HostTitleOnlineDrawn(void) {
+	static int drawn = [] {
+		if (g_options.authentic) return 0;
+		auto it = Replacements().find(0x4a91a3a993ca8fd4ull);
+		if (it == Replacements().end()) return 0;
+		std::vector<uint32_t> pixels;
+		UINT width = 0, height = 0;
+		if (!LoadPng(it->second, pixels, width, height) || !width || !height) return 0;
+		UINT white = 0, all = 0;
+		for (UINT y = height * 175 / 256; y < height * 190 / 256; y += 2)
+			for (UINT x = width * 70 / 256; x < width * 190 / 256; x += 2, all++) {
+				uint32_t p = pixels[(size_t)y * width + x];
+				if ((p & 0xFF) > 200 && (p >> 8 & 0xFF) > 200 && (p >> 16 & 0xFF) > 200 && p >> 24 > 200) white++;
+			}
+		return white * 10 > all ? 1 : 0;
+	}();
+	return drawn;
+}
+
 // The HD replacement of the texture of that hash, if hd\ has one: a 2D BGRA texture with all its mipmaps.
 static bool CreateReplacement(const XTextureInfo & info, uint64_t hash, gpu::Texture *& texture) {
 	if (info.cube || info.volume || g_options.authentic) return false;

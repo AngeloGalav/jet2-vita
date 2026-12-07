@@ -504,12 +504,13 @@ void CPlayerInput::Exec0Default() {
 							}
 							input.stickAngle = (WORD)this->previousStickAngle;
 						} else {
-							int angle = g_inputs[pad].lStickAngle + camera->viewYaw;
-							int turn = AngleDiff(camera->viewYaw, angle);
+							int viewYaw = camera->viewYaw;
+							int angle = g_inputs[pad].lStickAngle + viewYaw;
+							int turn = AngleDiff(viewYaw, angle);
 							if (ABS(turn) < 0x2AAA) {
 								float t = turn * (1.0f / 10922.0f);
 								t = t < 0.0f ? -(t * t) : t * t;
-								input.stickAngle = (WORD)camera->viewYaw - (WORD)(int)(t * -10922.0f);
+								input.stickAngle = (WORD)viewYaw - (WORD)(int)(t * -10922.0f);
 							} else {
 								input.stickAngle = (WORD)angle;
 							}

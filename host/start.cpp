@@ -47,10 +47,29 @@ static void NetFlow() {
 
 // Each frame: the logos become New Game from the title, and the mission it is about to create becomes the one asked for;
 // or, without a mission, the logos are taken as shown (waiting for them to end hides the loading mark, then the title).
+static int s_startAt, s_startChapter, s_startMission;
+
+// The New Game the title is about to begin is of this mission (a player who joined a game begins where its host is:
+// src/JSRF/Menu/NetLobby.cpp)
+extern "C" void HostStartAt(int chapter, int mission) {
+	s_startAt = 1;
+	s_startChapter = chapter;
+	s_startMission = mission;
+}
+
 void HostSkipToMission() {
 	static const char * value = getenv("JSRF_START");
 	static int step = 0, chapter = 1, mission = 0, character = 6;
 	if (net::Session()) { NetFlow(); return; }
+	if (s_startAt && g_lpActMan) {
+		CActBase * sequence = g_lpActMan->GetAction((eACTID)0);
+		if (sequence && *HostSequenceMethod(sequence) == SEQUENCE_STORYMISSION) {
+			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHAPTER, s_startChapter);
+			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_MISSION, s_startMission);
+			HostLog("starting chapter %d mission %d, where the host is", s_startChapter, s_startMission);
+			s_startAt = 0;
+		}
+	}
 	if (!value || step == 2 || !g_lpActMan) return;
 	CActBase * sequence = g_lpActMan->GetAction((eACTID)0);
 	if (!sequence) return;

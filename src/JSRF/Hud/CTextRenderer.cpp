@@ -29,14 +29,14 @@ extern BOOL g_alphaBlendEnabled;
 void WriteDigits(UINT value, UINT digits, int * out, int fill);
 
 // The glyphs that begin a string, by string index, sheet, page and glyph: the draw pass ends a draw before each.
-static bool s_stringStart[2][2][5][320];
+static bool s_stringStart[2][2][5][TEXT_PAGE_GLYPHS];
 
 // Marks the first glyph each page received from the string just laid out; counts: the pages' glyphs before it.
 static void MarkStringStart(CTextRenderer * renderer, int counts[2][5]) {
 	for (int sheet = 0; sheet < 2; sheet++)
 		for (int page = 0; page < 5; page++) {
 			int before = counts[sheet][page];
-			if (renderer->buffers[renderer->strIndex][sheet].count[page] > before && before < 320)
+			if (renderer->buffers[renderer->strIndex][sheet].count[page] > before && before < TEXT_PAGE_GLYPHS)
 				s_stringStart[renderer->strIndex][sheet][page][before] = true;
 		}
 }
@@ -110,7 +110,7 @@ void CTextRenderer::AddJapaneseGlyph(WORD code) {
 		page = 0;
 	}
 	int count = this->buffers[this->strIndex][0].count[page];
-	if (count < 0x13F) {
+	if (count < TEXT_PAGE_GLYPHS - 1) {   // port: 0x13F of the original's 320
 		TextGlyph * entry = &this->buffers[this->strIndex][0].glyphs[page][count];
 		entry->colour = this->colours[this->strIndex];
 		entry->x = this->positions[this->strIndex][0];
@@ -165,7 +165,7 @@ float CTextRenderer::AddLatinGlyph(WORD c) {
 		page = 0;
 	}
 	int count = this->buffers[this->strIndex][1].count[page];
-	if (count < 0x13F) {
+	if (count < TEXT_PAGE_GLYPHS - 1) {   // port: 0x13F of the original's 320
 		TextGlyph * glyph = &this->buffers[this->strIndex][1].glyphs[page][count];
 		glyph->colour = this->colours[this->strIndex];
 		glyph->x = this->positions[this->strIndex][0];
