@@ -8,39 +8,86 @@
 // texture in it looked at (after the game's logic, before its draws): a write between that and a later draw of the
 // same frame is seen the frame after.
 #include <windows.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <map>
 #include <vector>
 #include "host.h"
+
+extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD protect);   // host/lowmem.cpp
 
 static const UINT PAGE = 4096, PAGES = 1u << 20;   // the 4 GB a 32-bit process with /largeaddressaware has
 static uint32_t s_generation[PAGES];
 static uint8_t s_watched[PAGES];
 static uint32_t s_next = 1;
 static SRWLOCK s_lock = SRWLOCK_INIT;
-struct Region { DWORD bytes; DWORD frame; };   // its size, and the frame its writes were last read
-static std::map<DWORD, Region> * s_regions;    // by base, the blocks reserved here
+struct Region { DWORD base; DWORD bytes; DWORD frame; };   // its size, and the frame its writes were last read
+// The regions live in chunks that are never freed, so one can be looked at without the lock (HostWatchGeneration):
+// s_regionOf has each page's, as its number + 1.
+static const UINT CHUNK = 1024;
+static Region * s_chunks[1024];
+static std::vector<uint32_t> * s_freeRegions;
+static uint32_t s_regionCount;
+static uint32_t s_regionOf[PAGES];
+static std::map<DWORD, uint32_t> * s_regions;   // by base, the blocks reserved here
 static DWORD s_frame = 1;
 
 void HostWatchFrame() { s_frame++; }
 
-static void Mark(void * base, SIZE_T bytes, bool watched) {
+static Region & RegionAt(uint32_t index) { return s_chunks[index / CHUNK][index % CHUNK]; }
+
+static void Mark(void * base, SIZE_T bytes, uint32_t region) {
 	DWORD first = (DWORD)(size_t)base / PAGE, last = (DWORD)(((size_t)base + bytes - 1) / PAGE);
 	for (DWORD p = first; p <= last && p < PAGES; p++) {
-		s_watched[p] = watched;
+		s_watched[p] = region != 0;
+		s_regionOf[p] = region;
 		s_generation[p] = s_next;   // its contents are new
 	}
 	s_next++;
 }
 
+// With the lock held: the writes to a region since they were last read, once a frame; false when Windows has none.
+static bool ReadWrites(Region & region) {
+	if (region.frame == s_frame) return true;
+	region.frame = s_frame;
+	static std::vector<void *> written;
+	written.resize((region.bytes + PAGE - 1) / PAGE);
+	ULONG_PTR count = written.size();
+	ULONG granularity;
+	if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, (void *)(size_t)region.base, region.bytes, written.data(), &count, &granularity))
+		return false;
+	if (count) {
+		uint32_t generation = s_next++;
+		for (ULONG_PTR i = 0; i < count; i++) s_generation[(DWORD)(size_t)written[i] / PAGE] = generation;
+	}
+	return true;
+}
+
 // A block of write-watched memory, committed and zeroed; null if Windows has none.
 extern "C" void * HostWatchAlloc(SIZE_T bytes) {
-	void * base = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+	void * base = HostLowAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
 	if (!base) return nullptr;
 	AcquireSRWLockExclusive(&s_lock);
-	if (!s_regions) s_regions = new std::map<DWORD, Region>;
-	(*s_regions)[(DWORD)(size_t)base] = { (DWORD)bytes, 0 };
-	Mark(base, bytes, true);
+	if (!s_regions) {
+		s_regions = new std::map<DWORD, uint32_t>;
+		s_freeRegions = new std::vector<uint32_t>;
+	}
+	uint32_t index;
+	if (!s_freeRegions->empty()) {
+		index = s_freeRegions->back();
+		s_freeRegions->pop_back();
+	} else if (s_regionCount < CHUNK * (sizeof s_chunks / sizeof *s_chunks)) {
+		index = s_regionCount++;
+		if (!s_chunks[index / CHUNK]) s_chunks[index / CHUNK] = new Region[CHUNK]();
+	} else {
+		// more blocks than there is room to keep track of: this one is not watched
+		ReleaseSRWLockExclusive(&s_lock);
+		VirtualFree(base, 0, MEM_RELEASE);
+		return nullptr;
+	}
+	RegionAt(index) = { (DWORD)(size_t)base, (DWORD)bytes, 0 };
+	(*s_regions)[(DWORD)(size_t)base] = index;
+	Mark(base, bytes, index + 1);
 	ReleaseSRWLockExclusive(&s_lock);
 	return base;
 }
@@ -51,7 +98,8 @@ extern "C" bool HostWatchFree(void * base) {
 	auto it = s_regions ? s_regions->find((DWORD)(size_t)base) : decltype(s_regions->end()){};
 	bool ours = s_regions && it != s_regions->end();
 	if (ours) {
-		Mark(base, it->second.bytes, false);
+		Mark(base, RegionAt(it->second).bytes, 0);
+		s_freeRegions->push_back(it->second);
 		s_regions->erase(it);
 	}
 	ReleaseSRWLockExclusive(&s_lock);
@@ -63,7 +111,7 @@ extern "C" bool HostWatchFree(void * base) {
 extern "C" void * __stdcall HostVirtualAlloc(void * address, SIZE_T bytes, DWORD type, DWORD protect) {
 	if (!address && (type & MEM_RESERVE) && (type & MEM_COMMIT) && protect == PAGE_READWRITE)
 		if (void * base = HostWatchAlloc(bytes)) return base;
-	return VirtualAlloc(address, bytes, type, protect);
+	return HostLowAlloc(address, bytes, type, protect);
 }
 
 extern "C" int __stdcall HostVirtualFree(void * address, SIZE_T bytes, DWORD type) {
@@ -76,12 +124,21 @@ static const SIZE_T LARGE = 64 * 1024;
 extern "C" void * __stdcall HostHeapAlloc(HANDLE heap, DWORD flags, SIZE_T bytes) {
 	if (bytes >= LARGE)
 		if (void * base = HostWatchAlloc(bytes)) return base;
+#ifdef _WIN64
+	return malloc(bytes);   // below 2 GB (host/lowmem.cpp), zeroed
+#else
 	return HeapAlloc(heap, flags, bytes);
+#endif
 }
 
 extern "C" int __stdcall HostHeapFree(HANDLE heap, DWORD flags, void * p) {
 	if (p && HostWatchFree(p)) return TRUE;
+#ifdef _WIN64
+	free(p);
+	return TRUE;
+#else
 	return HeapFree(heap, flags, p);
+#endif
 }
 
 // 1 when [data, data + bytes) was written since the generation in seen (which it updates), 0 when not, -1 when the
@@ -100,25 +157,10 @@ int HostWatchChanged(const void * data, SIZE_T bytes, uint32_t & seen) {
 	}
 	--it;
 	DWORD base = it->first;
-	Region & region = it->second;
-	if ((DWORD)(size_t)data + bytes > base + region.bytes) {
+	Region & region = RegionAt(it->second);
+	if ((DWORD)(size_t)data + bytes > base + region.bytes || !ReadWrites(region)) {
 		ReleaseSRWLockExclusive(&s_lock);
 		return -1;
-	}
-	if (region.frame != s_frame) {
-		region.frame = s_frame;
-		static std::vector<void *> written;
-		written.resize((region.bytes + PAGE - 1) / PAGE);
-		ULONG_PTR count = written.size();
-		ULONG granularity;
-		if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, (void *)(size_t)base, region.bytes, written.data(), &count, &granularity)) {
-			ReleaseSRWLockExclusive(&s_lock);
-			return -1;
-		}
-		if (count) {
-			uint32_t generation = s_next++;
-			for (ULONG_PTR i = 0; i < count; i++) s_generation[(DWORD)(size_t)written[i] / PAGE] = generation;
-		}
 	}
 	ReleaseSRWLockExclusive(&s_lock);
 	uint32_t newest = 0;
@@ -127,4 +169,26 @@ int HostWatchChanged(const void * data, SIZE_T bytes, uint32_t & seen) {
 	bool changed = newest != seen;
 	seen = newest;
 	return changed;
+}
+
+// The newest generation of the pages of [data, data + bytes), with the writes of this frame so far read: it changes
+// when one of them is written. 0 when the memory is not watched. For what is asked of every draw (the geometry cache
+// of device.cpp): once a region's writes are read this frame, no lock is taken.
+uint32_t HostWatchGeneration(const void * data, SIZE_T bytes) {
+	if (!bytes) return 0;
+	DWORD first = (DWORD)(size_t)data / PAGE, last = (DWORD)(((size_t)data + bytes - 1) / PAGE);
+	if (last >= PAGES) return 0;
+	uint32_t index = s_regionOf[first];
+	if (!index || s_regionOf[last] != index) return 0;
+	if (RegionAt(index - 1).frame != s_frame) {
+		AcquireSRWLockExclusive(&s_lock);
+		index = s_regionOf[first];   // it may have been freed meanwhile
+		bool read = index && s_regionOf[last] == index && ReadWrites(RegionAt(index - 1));
+		ReleaseSRWLockExclusive(&s_lock);
+		if (!read) return 0;
+	}
+	uint32_t newest = 0;
+	for (DWORD p = first; p <= last; p++)
+		if (s_generation[p] > newest) newest = s_generation[p];
+	return newest;
 }

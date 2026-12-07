@@ -1,4 +1,4 @@
-"""The x86 build, jsrf_x86.exe: the game as Jet2 builds it, for the launcher's Authentic mode (and for telling what the
+"""The x86 build, jsrf_x86.exe: the game as Jet2 builds it, for the launcher's Classic mode (and for telling what the
 x64 port changes from what does not). Jet2's game, MUSASHI and CRI are compiled by the XDK's VC7 and MASM 6.15 with
 the flags Jet2 gives each unit, as the Xbox's executable was, with none of the x64 port's rewrites (x64/): its tree
 in build/x86/src is Jet2's with the few of the port's own files of src/ that a PC needs (authentic()) laid over it,
@@ -14,7 +14,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-# The port's own files of src/ the Authentic build takes: only what the game needs to run on a PC at all. The CRI
+# The port's own files of src/ the Classic build takes: only what the game needs to run on a PC at all. The CRI
 # library's locks (the Xbox had one core: on several, ADX froze the game), the blend curve's alignment (VC7 lost it
 # and VS mode crashed) and the glue the host reads the game through. Everything else of src/ (the tick rates above
 # 60 Hz, the settings added to the menus, music shuffle, widescreen's HUD text, the x64 translations of MUSASHI's
@@ -225,7 +225,8 @@ def build(b):
         hosts.append(str(obj))
     libs = ['libcmt.lib', 'libcpmt.lib', 'libvcruntime.lib', 'libucrt.lib', 'legacy_stdio_definitions.lib',
             'kernel32.lib', 'user32.lib', 'gdi32.lib', 'ole32.lib', 'winmm.lib', 'd3d11.lib', 'dxgi.lib',
-            'd3dcompiler.lib', 'ntdll.lib', 'xaudio2.lib', 'dbghelp.lib', 'advapi32.lib', 'windowscodecs.lib']
+            'd3dcompiler.lib', 'ntdll.lib', 'xaudio2.lib', 'dbghelp.lib', 'advapi32.lib', 'windowscodecs.lib',
+            'ws2_32.lib', 'bcrypt.lib', 'winhttp.lib']   # host/net.cpp's (Classic has no multiplayer, but nothing of it is a stub)
     exe = b.PORT / 'jsrf_x86.exe'
     args = ['/nologo', '/machine:x86', '/subsystem:windows', '/entry:mainCRTStartup', '/safeseh:no', '/incremental:no',
             '/force:multiple', '/largeaddressaware', '/dynamicbase:no', '/debug',

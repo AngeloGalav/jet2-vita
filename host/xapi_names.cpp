@@ -5,6 +5,8 @@ extern "C" {
 void * __stdcall HostCreateFile(const char *, unsigned long, unsigned long, void *, unsigned long, unsigned long, void *);
 void * __stdcall HostFindFirstFile(const char *, void *);
 int __stdcall HostCreateDirectory(const char *, void *);
+int __stdcall HostReadFile(void *, void *, unsigned long, unsigned long *, void *);
+int __stdcall HostWriteFile(void *, const void *, unsigned long, unsigned long *, void *);
 int __stdcall HostDeleteFile(const char *);
 int __stdcall HostCopyFile(const char *, const char *, int);
 int __stdcall HostSetFileAttributes(const char *, unsigned long);
@@ -25,6 +27,13 @@ void * __stdcall VirtualAlloc(void * address, unsigned long bytes, unsigned long
 int __stdcall VirtualFree(void * address, unsigned long bytes, unsigned long type) { return HostVirtualFree(address, bytes, type); }
 void * __stdcall HeapAlloc(void * heap, unsigned long flags, unsigned long bytes) { return HostHeapAlloc(heap, flags, bytes); }
 int __stdcall HeapFree(void * heap, unsigned long flags, void * p) { return HostHeapFree(heap, flags, p); }
+#ifdef _WIN64
+// The game's other allocations of Windows' heaps are the host's too, so they are below 2 GB (host/lowmem.cpp)
+void * __stdcall GlobalAlloc(unsigned flags, unsigned long long bytes) { return HostHeapAlloc(nullptr, 0, (unsigned long)bytes); }
+void * __stdcall LocalFree(void * p) { HostHeapFree(nullptr, 0, p); return nullptr; }
+void * __stdcall RtlAllocateHeap(void * heap, unsigned long flags, unsigned long long bytes) { return HostHeapAlloc(heap, flags, (unsigned long)bytes); }
+unsigned char __stdcall RtlFreeHeap(void * heap, unsigned long flags, void * p) { return (unsigned char)HostHeapFree(heap, flags, p); }
+#endif
 
 void * __stdcall CreateThread(void * security, unsigned long stack, void * routine, void * parameter, unsigned long flags,
                               unsigned long * id) {
@@ -38,6 +47,12 @@ unsigned long __stdcall XInputSetState(void * device, void * feedback) { return 
 void * __stdcall CreateFileA(const char * name, unsigned long access, unsigned long share, void * security,
                              unsigned long disposition, unsigned long flags, void * model) {
 	return HostCreateFile(name, access, share, security, disposition, flags, model);
+}
+int __stdcall ReadFile(void * file, void * buffer, unsigned long bytes, unsigned long * done, void * overlapped) {
+	return HostReadFile(file, buffer, bytes, done, overlapped);
+}
+int __stdcall WriteFile(void * file, const void * buffer, unsigned long bytes, unsigned long * done, void * overlapped) {
+	return HostWriteFile(file, buffer, bytes, done, overlapped);
 }
 void * __stdcall FindFirstFileA(const char * name, void * data) { return HostFindFirstFile(name, data); }
 int __stdcall CreateDirectoryA(const char * name, void * security) { return HostCreateDirectory(name, security); }

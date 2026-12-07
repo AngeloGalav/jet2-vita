@@ -4,7 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+#include <vector>
 #include "host.h"
+#include "net.h"
 
 static std::wstring Widen(const char * s) {
 	std::wstring w;
@@ -31,6 +33,9 @@ static const std::wstring & DataFolder() {
 	}();
 	return folder;
 }
+
+// for the window's icon, of default.xbe (host/window.cpp)
+std::wstring HostDataFolder() { return DataFolder(); }
 
 static std::wstring Translate(const char * name) {
 	if (name[0] && name[1] == ':') {
@@ -88,6 +93,29 @@ HANDLE __stdcall HostFindFirstFile(const char * name, WIN32_FIND_DATAA * out) {
 		out->cAlternateFileName[0] = 0;
 	}
 	return find;
+}
+
+// The game's reads and writes that it does not wait for (FileManager asks each frame whether one is done): in a
+// network session they are done when they return, so a load takes the same ticks on every machine whatever its disk.
+// Only the game's own thread's: the sound's streams keep theirs.
+BOOL __stdcall HostReadFile(HANDLE file, void * buffer, DWORD bytes, DWORD * done, OVERLAPPED * overlapped) {
+	BOOL ok = ReadFile(file, buffer, bytes, done, overlapped);
+	if (!ok && overlapped && GetLastError() == ERROR_IO_PENDING && net::Session() && net::MainThread()) {
+		DWORD count;
+		GetOverlappedResult(file, overlapped, &count, TRUE);
+		SetLastError(ERROR_IO_PENDING);
+	}
+	return ok;
+}
+
+BOOL __stdcall HostWriteFile(HANDLE file, const void * buffer, DWORD bytes, DWORD * done, OVERLAPPED * overlapped) {
+	BOOL ok = WriteFile(file, buffer, bytes, done, overlapped);
+	if (!ok && overlapped && GetLastError() == ERROR_IO_PENDING && net::Session() && net::MainThread()) {
+		DWORD count;
+		GetOverlappedResult(file, overlapped, &count, TRUE);
+		SetLastError(ERROR_IO_PENDING);
+	}
+	return ok;
 }
 
 BOOL __stdcall HostCreateDirectory(const char * name, SECURITY_ATTRIBUTES * security) {
@@ -175,6 +203,68 @@ int __cdecl HostSignatureCompare(const void * a, const void * b, size_t bytes) {
 		HostLog("a save signed by an Xbox (or xemu): taken as it is");
 	}
 	return 0;
+}
+
+// The dialogue of an event (D:\Media\Event\Event\*.dat, FileManager::readEvent, x64/edits.py HOOKS). Jet2's has five
+// languages, Japanese, English, French, German, Spanish; the European discs' (and their Sega GT 2002 double pack's)
+// have Italian too, a sixth in each table: four words, the lines of each language, then by language the pages of each
+// line, its text id, style, second box flag and wait, then the frames of each page, then the text, a "$r" at the end
+// of every page, the languages in turn. Read as five, everything after the counts is a table off, and the subtitles
+// of the first event with words crashed the game (a word of text taken for a text box). A section that is right read
+// as six, and not as five, has its Italian taken out where it is (the text of the five comes before Italian's and is
+// read by its "$r"s), so it is what Jet2 reads. The rest of the file does not move.
+static bool DialogueFits(const unsigned char * s, size_t size, int languages, size_t * textAt) {
+	if (size < (size_t)(4 + languages) * 4) return false;
+	const unsigned * w = (const unsigned *)s;
+	size_t lines = 0, pages = 0, at = 4 + languages;   // in words
+	for (int i = 0; i < languages; i++) {
+		if (w[4 + i] > 1024) return false;
+		lines += w[4 + i];
+	}
+	if ((at + lines) * 4 > size) return false;
+	for (size_t i = 0; i < lines; i++) {
+		if (w[at + i] > 1024) return false;
+		pages += w[at + i];
+	}
+	at += 5 * lines + pages;   // page counts, text ids, styles, second box flags, waits; page frames
+	if (at * 4 > size) return false;
+	size_t marks = 0;
+	for (size_t i = at * 4; i + 1 < size; i++)
+		if (s[i] == '$' && s[i + 1] == 'r') marks++, i++;
+	*textAt = at * 4;
+	return marks == pages;
+}
+
+void __cdecl HostEventDialogue(void * section, unsigned size) {
+	unsigned char * s = (unsigned char *)section;
+	size_t text5, text6;
+	if (DialogueFits(s, size, 5, &text5) || !DialogueFits(s, size, 6, &text6)) return;
+	const unsigned * w = (const unsigned *)s;
+	const unsigned * count = w + 4;
+	size_t lines[6], first[6], all = 0;   // lines of each language, and its first line among all six's
+	for (int i = 0; i < 6; i++) first[i] = all, all += lines[i] = count[i];
+	std::vector<unsigned> out(w, w + 4);
+	auto append = [&out](const unsigned * from, size_t n) { out.insert(out.end(), from, from + n); };
+	append(count, 5);
+	const unsigned * table = w + 10;
+	for (int t = 0; t < 5; t++, table += all)   // the five tables of a value for each line
+		for (int i = 0; i < 5; i++) append(table + first[i], lines[i]);
+	const unsigned * pageCounts = w + 10;
+	for (int i = 0; i < 5; i++)   // the frames of each page, line by line
+		for (size_t j = 0; j < lines[i]; j++) {
+			size_t skip = 0;
+			for (size_t k = 0; k < first[i] + j; k++) skip += pageCounts[k];
+			append(table + skip, pageCounts[first[i] + j]);
+		}
+	size_t at = out.size() * 4;
+	memcpy(s, out.data(), at);
+	memmove(s + at, s + text6, size - text6);
+	memset(s + at + (size - text6), 0, text6 - at);
+	static bool said;
+	if (!said) {
+		said = true;
+		HostLog("event dialogue in six languages (a European disc): read as Jet2's five");
+	}
 }
 
 DWORD __stdcall XGetVideoStandard() { return 1; }

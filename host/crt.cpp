@@ -34,15 +34,24 @@ extern "C" {
 __declspec(dllimport) void * __stdcall GetProcessHeap();
 __declspec(dllimport) void * __stdcall HeapAlloc(void * heap, unsigned long flags, size_t bytes);
 __declspec(dllimport) int __stdcall HeapFree(void * heap, unsigned long flags, void * p);
+__declspec(dllimport) void * __stdcall HeapCreate(unsigned long options, size_t initial, size_t maximum);
+// Set while the renderer is made with the space below 2 GB held (host/device.cpp): what is allocated then is the
+// host's and the graphics driver's own, and comes from the process's heap, wherever that is.
+volatile long g_hostHoldingLow;
 }
+
+// The heap of everything the game may be handed is below 2 GB (host/lowmem.cpp).
+extern "C" void * HostLowHeapAlloc(size_t bytes, void ** heap);
 
 // In front of every block: what HeapAlloc returned, the size asked for and a mark of ours.
 struct Header {
+	void * heap;   // the heap raw is of
 	void * raw;
 	size_t bytes;
 	unsigned mark;
 };
 constexpr unsigned MARK = 0x31366C41;
+constexpr unsigned MARK_PROCESS = 0x50366C41;   // of the process's heap (see g_hostHoldingLow)
 constexpr unsigned MARK_WATCHED = 0x57366C41;   // a block of its own, write-watched (watch.cpp)
 constexpr size_t LARGE = 256 * 1024;   // smaller ones come and go too often for a block each
 
@@ -54,19 +63,32 @@ extern "C" {
 void * __cdecl malloc(size_t bytes) {
 	if (bytes > 0x7FFF0000) return nullptr;
 	// large blocks, the files the game loads its textures from among them, are watched for writes
+	if (g_hostHoldingLow) {
+		char * raw = (char *)HeapAlloc(GetProcessHeap(), 8, bytes + sizeof(Header) + 16);
+		if (!raw) return nullptr;
+		char * p = (char *)(((size_t)raw + sizeof(Header) + 15) & ~(size_t)15);
+		((Header *)p)[-1] = { GetProcessHeap(), raw, bytes, MARK_PROCESS };
+		return p;
+	}
 	if (bytes >= LARGE) {
 		// the header's room in front, a multiple of sixteen
 		constexpr size_t FRONT = (sizeof(Header) + 15) & ~(size_t)15;
 		if (char * raw = (char *)HostWatchAlloc(bytes + FRONT)) {
 			char * p = raw + FRONT;
-			((Header *)p)[-1] = { raw, bytes, MARK_WATCHED };
+			((Header *)p)[-1] = { nullptr, raw, bytes, MARK_WATCHED };
 			return p;
 		}
 	}
-	char * raw = (char *)HeapAlloc(GetProcessHeap(), 8 /* zeroed */, bytes + sizeof(Header) + 16);
+#ifdef _WIN64
+	void * heap = nullptr;
+	char * raw = (char *)HostLowHeapAlloc(bytes + sizeof(Header) + 16, &heap);
+#else
+	void * heap = GetProcessHeap();
+	char * raw = (char *)HeapAlloc(heap, 8 /* zeroed */, bytes + sizeof(Header) + 16);
+#endif
 	if (!raw) return nullptr;
 	char * p = (char *)(((size_t)raw + sizeof(Header) + 15) & ~(size_t)15);
-	((Header *)p)[-1] = { raw, bytes, MARK };
+	((Header *)p)[-1] = { heap, raw, bytes, MARK };
 	return p;
 }
 
@@ -78,12 +100,17 @@ void __cdecl free(void * p) {
 		HostWatchFree(header->raw);
 		return;
 	}
+	if (header->mark == MARK_PROCESS) {
+		header->mark = 0;
+		HeapFree(GetProcessHeap(), 0, header->raw);
+		return;
+	}
 	if (header->mark != MARK) {
 		HeapFree(GetProcessHeap(), 0, p);
 		return;
 	}
 	header->mark = 0;
-	HeapFree(GetProcessHeap(), 0, header->raw);
+	HeapFree(header->heap, 0, header->raw);
 }
 
 void * __cdecl calloc(size_t count, size_t bytes) { return malloc(count * bytes); }

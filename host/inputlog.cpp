@@ -1,38 +1,45 @@
 // Input logging: the launcher's "Input logging" (jsrf.ini "inputlog=1", or JSRF_INPUTLOG=1) writes one file,
 // logs\session-YYYYMMDD-HHMMSS.jsrfinput beside the executable, that holds everything needed to play the session again on
 // another machine: the build, the settings (jsrf.ini as it was), the saves as they were at boot (save\U and save\T),
-// then every change of every pad (after the keyboard is mapped onto the first) on the game's tick it was read on, which
-// pads were plugged in when, and where the first player was (stage, position, angle, speed, the game's random number)
-// at each change and once a second, with the game's clock and the wall clock beside it.
+// then every change of every pad (after the keyboard is mapped onto the first), which pads were plugged in when, and
+// where the first player was (stage, position, angle, speed, the game's random number) at each change and once a
+// second, with the game's clock and the wall clock beside it.
 //
-// JSRF_REPLAY=file plays one back (tools/replay.py sets it up): the pads and their plugging come from the file by tick,
-// the real pads and keyboard are ignored, and each "where" line is checked against the game's own; the first that
-// differs is logged ("replay: diverged ...") so a replay that went its own way says where.
+// Timing: the game's ticks go on while it loads, and a load takes as long as the machine's disk does, so a press is not
+// timed from boot but from the last change of the game's flow (HostFlowState: the main sequence's step, and play up or
+// not): a segment, numbered from boot, and the ticks since it began. A load ends in such a change, so whatever it took,
+// the presses after it land on the same ticks of the game's logic.
+//
+// JSRF_REPLAY=file plays one back (tools/replay.py sets it up): the pads and their plugging come from the file, the
+// real pads and keyboard are ignored; each segment's flow state and each checkpoint are checked against the game's own,
+// and the first that differs is logged ("replay: diverged ...").
 //
 // Format, a line each, text:
-//   JET2PC INPUT LOG 1
+//   JET2PC INPUT LOG 2
 //   version 0.3.8 / exe jsrf.exe <bytes> / recorded <date> / env JSRF_X=... / ini <a line of jsrf.ini>
 //   file <path under save\> <bytes> <hex>
 //   start
-//   m <tick> <mask>                                         pads plugged in (bit per port)
-//   p <tick> <port> <buttons> <a0..a7> <lx> <ly> <rx> <ry>  a pad's whole state, from this tick on
-//   w|c <tick> <game s> <wall ms> <play> <chapter> <mission> <char> <x> <y> <z> <angle> <speed> <random>
+//   s <tick> <segment> <flow state>                                 a segment begins
+//   m <tick> <segment> <rel> <mask>                                 pads plugged in (bit per port)
+//   p <tick> <segment> <rel> <port> <buttons> <a0..a7> <lx> <ly> <rx> <ry>   a pad's whole state from then on
+//   w|c <tick> <segment> <rel> <game s> <wall ms> <play> <chapter> <mission> <char> <x> <y> <z> <angle> <speed> <random>
+//     w: at a pad change; c: a checkpoint at the end of a frame about once a second, the ones a replay checks
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <stdarg.h>
 #include <string>
 #include <vector>
 #include "host.h"
 #include "video.h"
 #include "inputlog.h"
-// "w": where the player was at a pad change (mid-tick); "c": a checkpoint, at the end of a frame once a second, the
-// ones a replay checks
 
 unsigned long HostTicks();                       // host/device.cpp
 double HostGameSeconds();
 bool HostPlaying();                              // host/start.cpp
+int HostFlowState();
 void HostWhere(int * chapter, int * mission, int * character);
 extern "C" int HostPlayerState(float * f, int * i);
 
@@ -109,14 +116,51 @@ static void EmbedFile(const std::wstring & full, const std::wstring & rel) {
 	fputc('\n', s_log);
 }
 
+
+// ---- segments ----------------------------------------------------------------------------------------------------------
+typedef unsigned long long Key;   // a segment and the ticks since it began
+static unsigned long s_segment, s_segmentStart;
+static int s_flow = -2;
+static std::vector<int> s_flows;   // a replay's: each segment's recorded flow state
+static bool s_diverged;
+
+static void Diverged(const char * format, ...) {
+	if (s_diverged) return;
+	s_diverged = true;
+	char text[512];
+	va_list args;
+	va_start(args, format);
+	vsnprintf(text, sizeof text, format, args);
+	va_end(args);
+	HostLog("replay: diverged at tick %lu (segment %lu +%lu): %s", HostTicks(), s_segment, HostTicks() - s_segmentStart, text);
+}
+
+// the time now, after noting a change of the flow
+static Key Now() {
+	unsigned long tick = HostTicks();
+	int flow = HostFlowState();
+	if (flow != s_flow) {
+		if (s_flow != -2) s_segment++;
+		s_flow = flow;
+		s_segmentStart = tick;
+		if (s_log) fprintf(s_log, "s %lu %lu %d\n", tick, s_segment, flow);
+		if (s_replaying) {
+			if (s_segment < s_flows.size() && s_flows[s_segment] != flow)
+				Diverged("flow state %d, recorded %d", flow, s_flows[s_segment]);
+			else if (s_segment >= s_flows.size() && !s_flows.empty())
+				Diverged("flow state %d, past the recording's last segment", flow);
+		}
+	}
+	return (Key)s_segment << 32 | (tick - s_segmentStart);
+}
+
 // ---- replay -----------------------------------------------------------------------------------------------------------
-struct PadEntry { unsigned long tick; LogPad pad; };
-struct WhereEntry { unsigned long tick; float x, y, z; int angle; };
+struct PadEntry { Key key; LogPad pad; };
+struct WhereEntry { Key key; float x, y, z; int angle; };
 static std::vector<PadEntry> s_pads[4];
-static std::vector<std::pair<unsigned long, DWORD>> s_masks;
+static std::vector<std::pair<Key, DWORD>> s_masks;
 static std::vector<WhereEntry> s_wheres;
 static size_t s_padAt[4], s_maskAt, s_whereAt;
-static bool s_diverged;
 
 static void LoadReplay(const char * path) {
 	FILE * f = fopen(path, "r");
@@ -131,33 +175,49 @@ static void LoadReplay(const char * path) {
 			while ((c = fgetc(f)) != EOF && c != '\n') {}
 			continue;
 		}
-		if (!started) { started = !strncmp(line, "start", 5); continue; }
-		unsigned long tick;
-		if (line[0] == 'p') {
+		if (!started) {
+			if (!strncmp(line, "JET2PC INPUT LOG", 16) && atoi(line + 17) < 2) {
+				HostLog("replay: %s is a version 1 log, timed by tick from boot: not replayed", path);
+				fclose(f);
+				s_replaying = false;
+				return;
+			}
+			started = !strncmp(line, "start", 5);
+			continue;
+		}
+		unsigned long tick, seg, rel;
+		if (line[0] == 's') {
+			int flow;
+			if (sscanf(line + 1, "%lu %lu %d", &tick, &seg, &flow) == 3) {
+				if (s_flows.size() <= seg) s_flows.resize(seg + 1, -3);
+				s_flows[seg] = flow;
+			}
+		} else if (line[0] == 'p') {
 			unsigned port, b, a[8];
 			int lx, ly, rx, ry;
-			if (sscanf(line + 1, "%lu %u %u %u %u %u %u %u %u %u %u %d %d %d %d", &tick, &port, &b, &a[0], &a[1], &a[2], &a[3],
-			           &a[4], &a[5], &a[6], &a[7], &lx, &ly, &rx, &ry) != 15 || port > 3) continue;
-			PadEntry e = { tick };
+			if (sscanf(line + 1, "%lu %lu %lu %u %u %u %u %u %u %u %u %u %u %d %d %d %d", &tick, &seg, &rel, &port, &b, &a[0],
+			           &a[1], &a[2], &a[3], &a[4], &a[5], &a[6], &a[7], &lx, &ly, &rx, &ry) != 17 || port > 3) continue;
+			PadEntry e = { (Key)seg << 32 | rel };
 			e.pad.buttons = (WORD)b;
 			for (int i = 0; i < 8; i++) e.pad.analog[i] = (BYTE)a[i];
 			e.pad.lx = (SHORT)lx, e.pad.ly = (SHORT)ly, e.pad.rx = (SHORT)rx, e.pad.ry = (SHORT)ry;
 			s_pads[port].push_back(e);
 		} else if (line[0] == 'm') {
 			unsigned mask;
-			if (sscanf(line + 1, "%lu %u", &tick, &mask) == 2) s_masks.push_back({ tick, (DWORD)mask });
+			if (sscanf(line + 1, "%lu %lu %lu %u", &tick, &seg, &rel, &mask) == 4) s_masks.push_back({ (Key)seg << 32 | rel, (DWORD)mask });
 		} else if (line[0] == 'c') {
 			double seconds, wall;
 			int play, ch, mi, chr, angle;
 			float x, y, z;
-			if (sscanf(line + 1, "%lu %lf %lf %d %d %d %d %f %f %f %d", &tick, &seconds, &wall, &play, &ch, &mi, &chr, &x, &y,
-			           &z, &angle) == 11 && play)
-				s_wheres.push_back({ tick, x, y, z, angle });
+			if (sscanf(line + 1, "%lu %lu %lu %lf %lf %d %d %d %d %f %f %f %d", &tick, &seg, &rel, &seconds, &wall, &play, &ch, &mi,
+			           &chr, &x, &y, &z, &angle) == 13 && play)
+				s_wheres.push_back({ (Key)seg << 32 | rel, x, y, z, angle });
 		}
 	}
 	fclose(f);
-	HostLog("replay: %s, %u/%u/%u/%u pad states, %u checkpoints", path, (unsigned)s_pads[0].size(),
-	        (unsigned)s_pads[1].size(), (unsigned)s_pads[2].size(), (unsigned)s_pads[3].size(), (unsigned)s_wheres.size());
+	HostLog("replay: %s, %u segments, %u/%u/%u/%u pad states, %u checkpoints", path, (unsigned)s_flows.size(),
+	        (unsigned)s_pads[0].size(), (unsigned)s_pads[1].size(), (unsigned)s_pads[2].size(), (unsigned)s_pads[3].size(),
+	        (unsigned)s_wheres.size());
 }
 
 // ---- recording ---------------------------------------------------------------------------------------------------------
@@ -179,7 +239,7 @@ static void StartLog() {
 	s_log = _wfopen((folder + name).c_str(), L"w");
 	if (!s_log) return;
 	setvbuf(s_log, nullptr, _IOFBF, 1 << 16);
-	fprintf(s_log, "JET2PC INPUT LOG 1\nversion %s\n", JET2PC_VERSION);
+	fprintf(s_log, "JET2PC INPUT LOG 2\nversion %s\n", JET2PC_VERSION);
 	wchar_t exe[MAX_PATH];
 	GetModuleFileNameW(nullptr, exe, MAX_PATH);
 	WIN32_FILE_ATTRIBUTE_DATA data = {};
@@ -219,78 +279,83 @@ static struct InputLogInit {
 	}
 } s_inputLogInit;
 
-static void Where(char kind, unsigned long tick) {
+
+static void Where(char kind, unsigned long tick, Key key) {
 	float f[5] = {};
 	int i[5] = {};
 	int ch = 0, mi = 0, chr = 0;
 	HostWhere(&ch, &mi, &chr);
-	bool playing = HostPlaying() && HostPlayerState(f, i);
-	fprintf(s_log, "%c %lu %.4f %.1f %d %d %d %d %.3f %.3f %.3f %d %.4f %08X\n", kind, tick, HostGameSeconds(), WallMs(), playing,
-	        ch, mi, chr, f[0], f[1], f[2], i[1], f[3], (unsigned)i[4]);
+	int playing = HostPlaying() && HostPlayerState(f, i) ? 1 : 0;
+	fprintf(s_log, "%c %lu %lu %lu %.4f %.1f %d %d %d %d %.3f %.3f %.3f %d %.4f %08X\n", kind, tick, (unsigned long)(key >> 32),
+	        (unsigned long)(key & 0xFFFFFFFF), HostGameSeconds(), WallMs(), playing, ch, mi, chr, f[0], f[1], f[2], i[1], f[3],
+	        (unsigned)i[4]);
 }
 
 bool InputReplaying() { return s_replaying; }
 
 void InputLogPad(int port, LogPad & pad) {
-	unsigned long tick = HostTicks();
+	if (!s_replaying && !s_log) return;
+	Key key = Now();
 	if (s_replaying) {
 		std::vector<PadEntry> & list = s_pads[port];
 		size_t & at = s_padAt[port];
-		while (at < list.size() && list[at].tick <= tick) at++;
+		while (at < list.size() && list[at].key <= key) at++;
 		pad = at ? list[at - 1].pad : LogPad{};
 		return;
 	}
-	if (!s_log) return;
 	static LogPad last[4];
 	static bool any[4];
 	if (any[port] && !memcmp(&pad, &last[port], sizeof pad)) return;
 	any[port] = true;
 	last[port] = pad;
-	fprintf(s_log, "p %lu %d %u", tick, port, pad.buttons);
+	unsigned long tick = HostTicks();
+	fprintf(s_log, "p %lu %lu %lu %d %u", tick, (unsigned long)(key >> 32), (unsigned long)(key & 0xFFFFFFFF), port, pad.buttons);
 	for (int i = 0; i < 8; i++) fprintf(s_log, " %u", pad.analog[i]);
 	fprintf(s_log, " %d %d %d %d\n", pad.lx, pad.ly, pad.rx, pad.ry);
-	Where('w', tick);
+	Where('w', tick, key);
 }
 
 DWORD InputLogMask(DWORD mask) {
-	unsigned long tick = HostTicks();
+	if (!s_replaying && !s_log) return mask;
+	Key key = Now();
 	if (s_replaying) {
-		while (s_maskAt < s_masks.size() && s_masks[s_maskAt].first <= tick) s_maskAt++;
+		while (s_maskAt < s_masks.size() && s_masks[s_maskAt].first <= key) s_maskAt++;
 		return s_maskAt ? s_masks[s_maskAt - 1].second : 1;
 	}
 	static DWORD last = ~0u;
-	if (s_log && mask != last) {
+	if (mask != last) {
 		last = mask;
-		fprintf(s_log, "m %lu %lu\n", tick, mask);
+		fprintf(s_log, "m %lu %lu %lu %lu\n", HostTicks(), (unsigned long)(key >> 32), (unsigned long)(key & 0xFFFFFFFF), mask);
 	}
 	return mask;
 }
 
-// Once a frame (host/device.cpp Present): a "where" line a second while recording; the checkpoints while replaying.
+// Once a frame (host/device.cpp Present): a checkpoint about once a second while recording; checked while replaying.
 void InputLogFrame() {
+	if (!s_replaying && !s_log) return;
+	Key key = Now();
 	unsigned long tick = HostTicks();
 	if (s_log) {
 		static unsigned long lastWhere;
 		if (tick - lastWhere >= (unsigned long)g_options.logic) {
 			lastWhere = tick;
-			Where('c', tick);
+			Where('c', tick, key);
 			fflush(s_log);
 		}
 		return;
 	}
-	if (!s_replaying) return;
-	while (s_whereAt < s_wheres.size() && s_wheres[s_whereAt].tick < tick) s_whereAt++;   // a tick no frame was shown at
-	if (s_whereAt >= s_wheres.size() || s_wheres[s_whereAt].tick != tick) return;
+	while (s_whereAt < s_wheres.size() && s_wheres[s_whereAt].key < key) s_whereAt++;   // one at a tick not shown here
+	if (s_whereAt >= s_wheres.size() || s_wheres[s_whereAt].key != key) return;
 	const WhereEntry & w = s_wheres[s_whereAt++];
 	float f[5] = {};
 	int i[5] = {};
-	if (!HostPlayerState(f, i)) return;
-	float d = fabsf(f[0] - w.x) + fabsf(f[1] - w.y) + fabsf(f[2] - w.z);
-	if (d > 0.01f && !s_diverged) {
-		s_diverged = true;
-		HostLog("replay: diverged at tick %lu (%.2f s): recorded %.3f %.3f %.3f, here %.3f %.3f %.3f", tick,
-		        HostGameSeconds(), w.x, w.y, w.z, f[0], f[1], f[2]);
+	if (!HostPlayerState(f, i)) {
+		Diverged("no player, recorded at %.3f %.3f %.3f", w.x, w.y, w.z);
+		return;
 	}
+	float d = fabsf(f[0] - w.x) + fabsf(f[1] - w.y) + fabsf(f[2] - w.z);
+	if (d > 0.01f)
+		Diverged("recorded %.3f %.3f %.3f, here %.3f %.3f %.3f", w.x, w.y, w.z, f[0], f[1], f[2]);
 	if (s_whereAt == s_wheres.size())
 		HostLog("replay: last checkpoint at tick %lu, %s", tick, s_diverged ? "diverged" : "matched throughout");
 }

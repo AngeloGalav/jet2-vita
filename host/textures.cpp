@@ -21,8 +21,12 @@ using Microsoft::WRL::ComPtr;
 int HostWatchChanged(const void * data, SIZE_T bytes, uint32_t & seen);   // watch.cpp
 
 static unsigned s_frame = 1;
+unsigned g_textureEpoch = 1;   // moves on whenever a texture may have to be looked at again: what device.cpp remembers of one is of this
 
-void HostTextureFrame() { s_frame++; }
+void HostTextureFrame() {
+	s_frame++;
+	g_textureEpoch++;
+}
 
 UINT XBitsPerPixel(DWORD format) {
 	switch (format) {
@@ -366,7 +370,11 @@ struct CacheKey {
 	bool operator==(const CacheKey & o) const { return data == o.data && format == o.format && size == o.size; }
 };
 struct CacheHash {
-	size_t operator()(const CacheKey & k) const { return k.data * 31u ^ k.format * 17u ^ k.size; }
+	// the low bits are those a table looks at: addresses are whole pages apart and the formats few, so they are mixed
+	size_t operator()(const CacheKey & k) const {
+		uint64_t h = (k.data ^ (uint64_t)k.format << 32 ^ (uint64_t)k.size << 13) * 0x9E3779B97F4A7C15ull;
+		return (size_t)(h ^ h >> 29);
+	}
 };
 struct CacheEntry {
 	gpu::Texture * texture = nullptr;
@@ -379,6 +387,7 @@ struct CacheEntry {
 static std::unordered_map<CacheKey, CacheEntry, CacheHash> s_cache;
 
 void HostTextureTouched(DWORD data) {
+	g_textureEpoch++;
 	for (auto & [key, entry] : s_cache)
 		if (key.data == data) entry.checked = 0, entry.written = ~0u;   // hashed again, written or not
 }

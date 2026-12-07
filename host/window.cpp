@@ -1,3 +1,4 @@
+#include "net.h"
 #include "video.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -6,6 +7,9 @@
 #include <vector>
 #include <string>
 #include "host.h"
+#include "titleicon.h"
+
+std::wstring HostDataFolder();
 
 HostOptions g_options;
 HWND g_window;
@@ -53,7 +57,9 @@ static void FitWindowedResolution() {
 	}
 }
 
+extern "C" int HostNetKey(unsigned message, unsigned long long key);   // host/net.cpp: the chat's keys
 static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+	if ((message == WM_KEYDOWN || message == WM_CHAR) && HostNetKey(message, wparam)) return 0;
 	switch (message) {
 	case WM_CLOSE:
 	case WM_DESTROY:
@@ -66,16 +72,21 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 		break;
 	case WM_SYSKEYDOWN:
 		if (wparam == VK_F4) ExitProcess(0);
+		// Alt+Enter and F11 switch between the window and fullscreen (Modern; not while the key repeats)
+		if (wparam == VK_RETURN && !(lparam & 0x40000000) && !g_options.authentic) HostToggleFullscreen();
 		return 0;
 	case WM_KEYDOWN:
 		if (wparam == VK_F12) g_dumpRequested = true;
+		if (wparam == VK_F11 && !(lparam & 0x40000000) && !g_options.authentic) HostToggleFullscreen();
 		break;
 	}
 	return DefWindowProcA(window, message, wparam, lparam);
 }
 
 // jsrf.ini beside the executable, or the file JSRF_INI names (a test's own settings, tools/test.py).
-static const char * IniPath() {
+const char * HostIniPath();
+static const char * IniPath() { return HostIniPath(); }
+const char * HostIniPath() {
 	static char path[MAX_PATH];
 	if (!path[0]) {
 		if (const char * own = getenv("JSRF_INI")) {
@@ -94,8 +105,9 @@ static void ReadOptions() {
 	static bool read;
 	if (read) return;
 	read = true;
+	{ void HostLogAddressSpace(const char *); if (getenv("JSRF_TARGETLOG")) HostLogAddressSpace("at start"); }
 	FILE * file = fopen(IniPath(), "r");
-	char line[128];
+	char line[512];
 	int percent = -1;
 	while (file && fgets(line, sizeof line, file)) {
 		char * equals = strchr(line, '=');
@@ -105,27 +117,49 @@ static void ReadOptions() {
 		if (!strcmp(line, "width")) g_options.width = value;
 		else if (!strcmp(line, "height")) g_options.height = value;
 		else if (!strcmp(line, "fullscreen")) g_options.fullscreen = value != 0;
-		else if (!strcmp(line, "logic")) g_options.logic = value == 120 || value == 240 ? value : 60;
+		else if (!strcmp(line, "logic")) g_options.logic = value == 120 || value == 240 || value == 480 ? value : 60;
 		else if (!strcmp(line, "freelook")) g_options.freeLook = value != 0;
 		else if (!strcmp(line, "farplane")) g_options.drawDistance = value;
 		else if (!strcmp(line, "objectdistance")) g_options.objectDistance = value;
 		else if (!strcmp(line, "visibilitylist")) g_options.visibilityList = value != 0;
 		else if (!strcmp(line, "drawdistance")) percent = value;   // v0.3's: percent of the original, 0 unlimited
-		else if (!strcmp(line, "authentic")) g_options.authentic = value != 0;
+		else if (!strcmp(line, "authentic") || !strcmp(line, "classic")) g_options.authentic = value != 0;
+		else if (!strcmp(line, "msaa")) g_options.msaa = value;
+		else if (!strcmp(line, "renderscale")) g_options.renderScale = value;
+		else if (!strcmp(line, "vsync")) g_options.vsync = value != 0;
+		else if (!strcmp(line, "language")) g_options.language = value;
 		else if (!strcmp(line, "nofog")) g_options.noFog = value != 0;
 		else if (!strcmp(line, "anisotropy")) g_options.anisotropy = value;
-		else if (!strcmp(line, "renderer")) g_options.vulkan = !strncmp(equals + 1, "vulkan", 6);
+		else if (!strcmp(line, "renderer")) {
+			g_options.vulkan = !strncmp(equals + 1, "vulkan", 6);
+			g_options.d3d12 = !strncmp(equals + 1, "d3d12", 5);
+		}
+		else if (!strcmp(line, "lobby") || !strcmp(line, "lobbyname")) {
+			char * to = line[5] ? g_options.lobbyName : g_options.lobby;
+			snprintf(to, line[5] ? sizeof g_options.lobbyName : sizeof g_options.lobby, "%s", equals + 1);
+			to[strcspn(to, "\r\n")] = 0;
+		}
+		else if (!strcmp(line, "dlaa")) g_options.dlaa = value != 0;
+		else if (!strcmp(line, "hdr")) g_options.hdr = value != 0;
+		else if (!strcmp(line, "paperwhite")) g_options.paperWhite = value;
+		else if (!strcmp(line, "hdrpeak")) g_options.hdrPeak = value;
+		else if (!strcmp(line, "hdrhighlights")) g_options.hdrHighlights = value != 0;
 	}
 	if (file) fclose(file);
-	if (percent >= 0) {   // v0.3's one distance: the objects' and the far plane's
+	net::Options();   // a network session's settings are the session's (host/net.cpp)
+	if (percent >= 0 && !net::Session()) {   // v0.3's one distance: the objects' and the far plane's
 		g_options.objectDistance = percent ? percent * 5 : 22000;
 		g_options.drawDistance = percent ? percent * 50 : 22000;
 	}
 	g_options.drawDistance = std::clamp(g_options.drawDistance, 5000, 22000);
 	g_options.objectDistance = std::clamp(g_options.objectDistance, 500, 22000);
 	g_options.anisotropy = std::clamp(g_options.anisotropy, 1, 16);
+	g_options.msaa = g_options.msaa >= 8 ? 8 : g_options.msaa >= 4 ? 4 : g_options.msaa >= 2 ? 2 : 1;
+	g_options.renderScale = g_options.renderScale >= 200 ? 200 : g_options.renderScale >= 150 ? 150 : 100;
+	if (g_options.language > 4) g_options.language = -1;
+	g_options.paperWhite = std::clamp(g_options.paperWhite, 80, 500);
 #ifndef _WIN64
-	// jsrf_x86.exe is the Authentic mode whatever the file says: Jet2's code has no tick rate of its own, so at 240 it
+	// jsrf_x86.exe is the Classic mode whatever the file says: Jet2's code has no tick rate of its own, so at 240 it
 	// would run four times as fast
 	g_options.authentic = true;
 #endif
@@ -140,10 +174,16 @@ static void ReadOptions() {
 		g_options.visibilityList = true;
 		g_options.noFog = false;
 		g_options.anisotropy = 1;
+		g_options.msaa = 1;
+		g_options.dlaa = false;
+		g_options.renderScale = 100;
+		g_options.vsync = false;
+		g_options.hdr = false;
+		g_options.language = -1;
 	}
 #ifndef _WIN64
-	// Authentic mode remains on D3D11, so it does not depend on the 64-bit Vulkan compiler runtime.
-	g_options.vulkan = false;
+	// Classic mode remains on D3D11, so it does not depend on the 64-bit Vulkan compiler runtime.
+	g_options.vulkan = g_options.d3d12 = false;
 #endif
 }
 
@@ -173,6 +213,13 @@ extern "C" int HostVisibilityList(void) {
 	return g_options.visibilityList;
 }
 
+// The game's language (JSRF/Files/Language.hpp, x64/edits.py): the launcher's, else English, which the code Jet2
+// decompiled (the USA's) always takes. 0 Japanese, 1 English, 2 French, 3 German, 4 Spanish.
+extern "C" int HostLanguage(void) {
+	ReadOptions();
+	return g_options.language < 0 ? 1 : g_options.language;
+}
+
 // The tick rate of the game's logic, for JSRF/Core/TickRate.cpp.
 extern "C" int HostTickRate(void) {
 	ReadOptions();
@@ -194,9 +241,16 @@ void HostCreateWindow() {
 	wc.hInstance = GetModuleHandleA(nullptr);
 	wc.lpszClassName = "jsrf";
 	wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+	// the icon is the game's title image: the launcher writes it into the exe from the disc; in one that has not been
+	// given it (started without the launcher), from the disc here
+	wc.hIcon = LoadIconA(wc.hInstance, MAKEINTRESOURCEA(1));
 	RegisterClassA(&wc);
 	g_window = CreateWindowA("jsrf", "Jet2", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 640, 480,
 	                         nullptr, nullptr, wc.hInstance, nullptr);
+	if (!wc.hIcon && ReadTitleImage(HostDataFolder() + L"default.xbe")) {
+		SendMessageA(g_window, WM_SETICON, ICON_BIG, (LPARAM)TitleIcon(GetSystemMetrics(SM_CXICON)));
+		SendMessageA(g_window, WM_SETICON, ICON_SMALL, (LPARAM)TitleIcon(GetSystemMetrics(SM_CXSMICON)));
+	}
 	HostResizeWindow();
 	ShowWindow(g_window, SW_SHOW);
 }
@@ -233,7 +287,7 @@ void HostSaveDisplayOptions() {
 	}
 	FILE * output = fopen(path, "w");
 	if (!output) return;
-	// Authentic's 640x480 is its own: the resolution chosen for the rest stays in the file
+	// Classic's 640x480 is its own: the resolution chosen for the rest stays in the file
 	bool widthWritten = g_options.authentic, heightWritten = g_options.authentic, fullscreenWritten = false;
 	for (int i = 0; i < count; i++) {
 		if (g_options.authentic && (!strncmp(lines[i], "width=", 6) || !strncmp(lines[i], "height=", 7))) {
@@ -288,7 +342,7 @@ static void SetIniValue(const char * key, int value) {
 	const char * path = IniPath();
 	std::vector<std::string> lines;
 	if (FILE * input = fopen(path, "r")) {
-		char line[256];
+		char line[512];
 		while (fgets(line, sizeof line, input)) lines.push_back(line);
 		fclose(input);
 	}
@@ -310,8 +364,18 @@ static void SetIniValue(const char * key, int value) {
 }
 
 // The graphics settings on the pause screen's settings (src/JSRF/Menu/PauseSettings.cpp), as the launcher offers them:
-// 0 update rate, 1 draw distance, 2 object draw distance, 3 visibility list, 4 fog, 5 anisotropic filtering. Each takes effect at once
-// and is written to jsrf.ini. Authentic fixes them all.
+// 0 update rate, 1 draw distance, 2 object draw distance, 3 visibility list, 4 fog, 5 anisotropic filtering, 6 anti-aliasing,
+// 7 render scale, 8 vsync, 9 HDR, 10 HDR's white. Each takes effect at once and is written to jsrf.ini. Classic fixes
+// them all.
+static const int s_anisotropies[] = { 1, 2, 4, 8, 16 };
+static const int s_samples[] = { 1, 2, 4, 8 };
+static const int s_scales[] = { 100, 150, 200 };
+static const int s_whites[] = { 80, 100, 120, 140, 160, 180, 200, 220, 240, 260, 280, 300, 350, 400, 450, 500 };
+bool HostHdrShown();   // host/device.cpp
+void HostRemakeTargets();   // host/device.cpp
+void HostSetVSync(bool on);
+int HostMaxSamples();
+bool HostCanDlaa();
 static const int s_draws[] = { 5000, 10000, 15000, 22000 };
 static const int s_objects[] = { 500, 1000, 2500, 5000, 10000, 22000 };
 
@@ -327,10 +391,10 @@ int HostPendingTickRate();
 
 extern "C" void HostGraphicsChange(int item, int direction) {
 	ReadOptions();
-	if (g_options.authentic) return;
+	if (g_options.authentic || net::Session()) return;
 	switch (item) {
 	case 0: {
-		static const int rates[] = { 60, 120, 240 };
+		static const int rates[] = { 60, 120, 240, 480 };
 		int rate = Step(rates, g_options.logic, direction);
 		HostSetTickRate(rate);
 		SetIniValue("logic", rate);
@@ -353,8 +417,40 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		SetIniValue("nofog", g_options.noFog);
 		break;
 	case 5:
-		g_options.anisotropy = g_options.anisotropy > 1 ? 1 : 16;
+		g_options.anisotropy = Step(s_anisotropies, g_options.anisotropy, direction);
 		SetIniValue("anisotropy", g_options.anisotropy);
+		break;
+	case 6:
+		// Off, the MSAA the card has, then DLAA where the renderer and the card have it
+		if (g_options.dlaa && HostCanDlaa()) {
+			if (direction < 0) g_options.dlaa = false, g_options.msaa = HostMaxSamples();
+		} else {
+			int most = HostMaxSamples();
+			g_options.dlaa = direction > 0 && g_options.msaa >= most && HostCanDlaa();
+			if (!g_options.dlaa) g_options.msaa = std::min(Step(s_samples, g_options.msaa, direction), most);
+		}
+		SetIniValue("msaa", g_options.msaa);
+		SetIniValue("dlaa", g_options.dlaa);
+		HostRemakeTargets();
+		break;
+	case 7:
+		g_options.renderScale = Step(s_scales, g_options.renderScale, direction);
+		SetIniValue("renderscale", g_options.renderScale);
+		HostRemakeTargets();
+		break;
+	case 8:
+		g_options.vsync = !g_options.vsync;
+		SetIniValue("vsync", g_options.vsync);
+		HostSetVSync(g_options.vsync);
+		break;
+	case 9:
+		g_options.hdr = !g_options.hdr;
+		SetIniValue("hdr", g_options.hdr);
+		HostRemakeTargets();
+		break;
+	case 10:
+		g_options.paperWhite = Step(s_whites, g_options.paperWhite, direction);
+		SetIniValue("paperwhite", g_options.paperWhite);
 		break;
 	}
 }
@@ -362,7 +458,7 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 extern "C" void HostGraphicsText(int item, char * text, int size) {
 	ReadOptions();
 	if (g_options.authentic) {
-		snprintf(text, size, "Authentic");
+		snprintf(text, size, "Classic");
 		return;
 	}
 	switch (item) {
@@ -371,7 +467,15 @@ extern "C" void HostGraphicsText(int item, char * text, int size) {
 	case 2: snprintf(text, size, g_options.objectDistance == 500 ? "%d (original)" : "%d", g_options.objectDistance); break;
 	case 3: snprintf(text, size, g_options.visibilityList ? "On" : "Off"); break;
 	case 4: snprintf(text, size, g_options.noFog ? "Off" : "On"); break;
-	case 5: snprintf(text, size, g_options.anisotropy > 1 ? "16x" : "Off"); break;
+	case 5: snprintf(text, size, g_options.anisotropy > 1 ? "%dx" : "Off", g_options.anisotropy); break;
+	case 6:
+		if (g_options.dlaa && HostCanDlaa()) snprintf(text, size, "DLAA");
+		else snprintf(text, size, g_options.msaa > 1 ? "%dx MSAA" : "Off", g_options.msaa);
+		break;
+	case 7: snprintf(text, size, g_options.renderScale > 100 ? "%d%%" : "%d%% (native)", g_options.renderScale); break;
+	case 8: snprintf(text, size, g_options.vsync ? "On" : "Off"); break;
+	case 9: snprintf(text, size, !g_options.hdr ? "Off" : HostHdrShown() ? "On" : "On (the display's HDR is off)"); break;
+	case 10: snprintf(text, size, "%d nits", g_options.paperWhite); break;
 	default: text[0] = 0;
 	}
 }

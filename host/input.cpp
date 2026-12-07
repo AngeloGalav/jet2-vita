@@ -1,4 +1,4 @@
-// The Xbox's gamepads: XInput pads, and the keyboard on the first port.
+// The Xbox's gamepads: the PC's pads (host/pads.h), and the keyboard on the first port.
 #include <windows.h>
 #include <xinput.h>
 #include <stdio.h>
@@ -7,6 +7,8 @@
 #include "video.h"
 #include "host.h"
 #include "inputlog.h"
+#include "pads.h"
+#include "net.h"
 
 struct XDeviceType { int unused; };
 extern "C" XDeviceType XDEVICE_TYPE_GAMEPAD_TABLE = {}, XDEVICE_TYPE_MEMORY_UNIT_TABLE = {};
@@ -23,77 +25,104 @@ struct XPadState {
 	XPad pad;
 };
 
-static bool s_connected[4];
+// The pads are host/pads.h's: XInput's, and Sony's, Nintendo's and other HID pads. XInput is loaded before main (see
+// pads::Load).
+static struct PadLoader {
+	PadLoader() { pads::Load(); }
+} s_padLoader;
 
-// Windows' XInput is loaded by hand: its names are those of the Xbox's functions, which this host defines.
-static DWORD(WINAPI * s_getState)(DWORD, XINPUT_STATE *);
-static DWORD(WINAPI * s_setState)(DWORD, XINPUT_VIBRATION *);
+const char * HostIniPath();   // host/window.cpp
 
-// Loaded before main, while the process has one thread: xinput1_4's DllMain waits on a thread of its own, and
-// loaded later from a game thread it can deadlock on the loader lock with the others.
-static struct XInputLoader {
-	XInputLoader() {
-		if (HMODULE library = LoadLibraryA("xinput1_4.dll")) {
-			s_getState = (decltype(s_getState))GetProcAddress(library, "XInputGetState");
-			s_setState = (decltype(s_setState))GetProcAddress(library, "XInputSetState");
+// The controls as the player set them in the launcher's Controls window (Modern; Classic keeps the pad as it is and
+// the keys as they always were): which of the pad's buttons is each of the game's ("pad=" of jsrf.ini, sixteen
+// numbers in the order of pads::Button), and the two keys of each control ("keys=", pairs "key:key" in the order of
+// pads::CONTROL_NAMES).
+static int s_padMap[pads::BUTTONS];
+static int s_keys[pads::CONTROLS][2];
+
+static void ReadControls() {
+	static bool read;
+	if (read) return;
+	read = true;
+	for (int i = 0; i < pads::BUTTONS; i++) s_padMap[i] = i;
+	memcpy(s_keys, pads::DEFAULT_KEYS, sizeof s_keys);
+	if (g_options.authentic) return;
+	FILE * file = fopen(HostIniPath(), "r");
+	char line[512];
+	while (file && fgets(line, sizeof line, file)) {
+		if (!strncmp(line, "pad=", 4)) {
+			const char * p = line + 4;
+			for (int i = 0; i < pads::BUTTONS && p && *p; i++) {
+				int from = atoi(p);
+				if (from >= 0 && from < pads::BUTTONS) s_padMap[i] = from;
+				p = strchr(p, ',');
+				if (p) p++;
+			}
+		} else if (!strncmp(line, "keys=", 5)) {
+			const char * p = line + 5;
+			for (int i = 0; i < pads::CONTROLS && p && *p; i++) {
+				int first = 0, second = 0;
+				sscanf(p, "%d:%d", &first, &second);
+				s_keys[i][0] = first > 0 && first < 256 ? first : 0;
+				s_keys[i][1] = second > 0 && second < 256 ? second : 0;
+				p = strchr(p, ',');
+				if (p) p++;
+			}
 		}
 	}
-} s_xinputLoader;
-
-static bool HostRead(DWORD port, XINPUT_STATE * state) {
-	return s_getState && s_getState(port, state) == ERROR_SUCCESS;
+	if (file) fclose(file);
 }
 
 static bool Connected(DWORD port) {
-	// asking an empty XInput port is slow, so the answer is kept for a while
-	static DWORD asked;
-	DWORD now = GetTickCount();
-	if (!asked || now - asked > 1000) {
-		asked = now;
-		for (DWORD i = 0; i < 4; i++) {
-			XINPUT_STATE state;
-			s_connected[i] = HostRead(i, &state);
-		}
-	}
-	return port == 0 || s_connected[port];
+	pads::Start();
+	return port == 0 || pads::Connected((int)port);
 }
 
 static DWORD Mask() {
 	DWORD mask = 0;
 	for (DWORD i = 0; i < 4; i++)
 		if (Connected(i)) mask |= 1 << i;
+	if (net::Session()) return (1u << net::Players()) - 1;   // a network session's players, each on their port
 	return InputLogMask(mask);   // logged, or a replay's (host/inputlog.cpp)
 }
 
 // the devices the game has been told of: XGetDevices and XGetDeviceChanges both tell it
 static DWORD s_known;
 
-static bool Key(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; }
+static bool Key(int key) { return key && (GetAsyncKeyState(key) & 0x8000) != 0; }
 
+// One of the game's controls, held on the keyboard
+static bool Held(int control) { return Key(s_keys[control][0]) || Key(s_keys[control][1]); }
+
+extern "C" int HostNetTyping(void);   // host/net.cpp: a line of chat is being typed
 static void Keyboard(XPad & pad) {
-	if (GetForegroundWindow() != g_window) return;
-	if (Key('A')) pad.lx = -32767;
-	if (Key('D')) pad.lx = 32767;
-	if (Key('S')) pad.ly = -32767;
-	if (Key('W')) pad.ly = 32767;
-	if (Key(VK_LEFT)) pad.rx = -32767;
-	if (Key(VK_RIGHT)) pad.rx = 32767;
-	if (Key(VK_DOWN)) pad.ry = -32767;
-	if (Key(VK_UP)) pad.ry = 32767;
-	if (Key('T')) pad.buttons |= 1;
-	if (Key('G')) pad.buttons |= 2;
-	if (Key('F')) pad.buttons |= 4;
-	if (Key('H')) pad.buttons |= 8;
-	if (Key(VK_RETURN)) pad.buttons |= 0x10;
-	if (Key(VK_BACK)) pad.buttons |= 0x20;
-	if (Key(VK_SPACE)) pad.analog[0] = 255;
-	if (Key('K')) pad.analog[1] = 255;
-	if (Key('J')) pad.analog[2] = 255;
-	if (Key('I')) pad.analog[3] = 255;
-	if (Key('1')) pad.analog[4] = 255;
-	if (Key('2')) pad.analog[5] = 255;
-	if (Key('Q')) pad.analog[6] = 255;
-	if (Key('E') || Key(VK_SHIFT)) pad.analog[7] = 255;
+	if (GetForegroundWindow() != g_window || HostNetTyping()) return;
+	ReadControls();
+	using namespace pads;
+	if (Held(MOVE_LEFT)) pad.lx = -32767;
+	if (Held(MOVE_RIGHT)) pad.lx = 32767;
+	if (Held(MOVE_DOWN)) pad.ly = -32767;
+	if (Held(MOVE_UP)) pad.ly = 32767;
+	if (Held(LOOK_LEFT)) pad.rx = -32767;
+	if (Held(LOOK_RIGHT)) pad.rx = 32767;
+	if (Held(LOOK_DOWN)) pad.ry = -32767;
+	if (Held(LOOK_UP)) pad.ry = 32767;
+	if (Held(UP)) pad.buttons |= 1;
+	if (Held(DOWN)) pad.buttons |= 2;
+	if (Held(LEFT)) pad.buttons |= 4;
+	if (Held(RIGHT)) pad.buttons |= 8;
+	if (Held(START)) pad.buttons |= 0x10;
+	if (Held(BACK)) pad.buttons |= 0x20;
+	if (Held(L3)) pad.buttons |= 0x40;
+	if (Held(R3)) pad.buttons |= 0x80;
+	if (Held(A)) pad.analog[0] = 255;
+	if (Held(B)) pad.analog[1] = 255;
+	if (Held(X)) pad.analog[2] = 255;
+	if (Held(Y)) pad.analog[3] = 255;
+	if (Held(RB)) pad.analog[4] = 255;   // black
+	if (Held(LB)) pad.analog[5] = 255;   // white
+	if (Held(LT)) pad.analog[6] = 255;
+	if (Held(RT)) pad.analog[7] = 255;
 }
 
 extern "C" {
@@ -177,10 +206,13 @@ DWORD __stdcall HostInputSetState(HANDLE device, BYTE * feedback) {
 	// XINPUT_FEEDBACK's header occupies 68 bytes on the Xbox build; the two motor words follow it.
 	DWORD port = (DWORD)device - 1;
 	DWORD result = ERROR_DEVICE_NOT_CONNECTED;
-	if (port < 4 && s_setState) {
-		XINPUT_VIBRATION v = { *(WORD *)(feedback + 68), *(WORD *)(feedback + 70) };
-		result = s_setState(port, &v);
+	// in a network session this machine's player is on the session's port, and holds the first pad
+	if (net::Session()) {
+		if ((int)port == net::Slot()) pads::Rumble(0, *(WORD *)(feedback + 68), *(WORD *)(feedback + 70));
+		*(DWORD *)feedback = ERROR_SUCCESS;
+		return ERROR_SUCCESS;
 	}
+	if (port < 4 && pads::Rumble((int)port, *(WORD *)(feedback + 68), *(WORD *)(feedback + 70))) result = ERROR_SUCCESS;
 	*(DWORD *)feedback = result;
 	return result;
 }
@@ -272,27 +304,42 @@ static void PadPlay(XPad & pad) {
 	pad = entries[at].pad;
 }
 
-static DWORD PadState(HANDLE device, XPadState * out) {
-	DWORD port = (DWORD)device - 1;
-	if (port > 3) return ERROR_DEVICE_NOT_CONNECTED;
+// The pad of a port as this machine has it: its pad, with the settings' buttons, and on the first the keyboard and a
+// test's presses
+static XPad LocalPad(DWORD port) {
 	XPad pad = {};
-	XINPUT_STATE state;
-	if (!InputReplaying() && s_connected[port] && HostRead(port, &state)) {
-		const XINPUT_GAMEPAD & g = state.Gamepad;
-		pad.buttons = g.wButtons & 0xFF;
-		auto pressed = [&](WORD bit) { return (BYTE)(g.wButtons & bit ? 255 : 0); };
-		pad.analog[0] = pressed(XINPUT_GAMEPAD_A);
-		pad.analog[1] = pressed(XINPUT_GAMEPAD_B);
-		pad.analog[2] = pressed(XINPUT_GAMEPAD_X);
-		pad.analog[3] = pressed(XINPUT_GAMEPAD_Y);
-		pad.analog[4] = pressed(XINPUT_GAMEPAD_RIGHT_SHOULDER);
-		pad.analog[5] = pressed(XINPUT_GAMEPAD_LEFT_SHOULDER);
-		pad.analog[6] = g.bLeftTrigger;
-		pad.analog[7] = g.bRightTrigger;
-		pad.lx = g.sThumbLX;
-		pad.ly = g.sThumbLY;
-		pad.rx = g.sThumbRX;
-		pad.ry = g.sThumbRY;
+	pads::State p = InputReplaying() ? pads::State() : pads::Read((int)port);
+	if (p.connected) {
+		// each of the game's buttons from the pad's button the player gave it (its own, unless set otherwise); a
+		// trigger is as far down as it is pulled, wherever it is put
+		ReadControls();
+		using namespace pads;
+		auto down = [&](int control) -> BYTE {
+			int from = s_padMap[control];
+			if (from == LT) return p.lt;
+			if (from == RT) return p.rt;
+			return p.buttons & 1 << from ? 255 : 0;
+		};
+		if (down(UP)) pad.buttons |= 1;
+		if (down(DOWN)) pad.buttons |= 2;
+		if (down(LEFT)) pad.buttons |= 4;
+		if (down(RIGHT)) pad.buttons |= 8;
+		if (down(START)) pad.buttons |= 0x10;
+		if (down(BACK)) pad.buttons |= 0x20;
+		if (down(L3)) pad.buttons |= 0x40;
+		if (down(R3)) pad.buttons |= 0x80;
+		pad.analog[0] = down(A);
+		pad.analog[1] = down(B);
+		pad.analog[2] = down(X);
+		pad.analog[3] = down(Y);
+		pad.analog[4] = down(RB);   // black
+		pad.analog[5] = down(LB);   // white
+		pad.analog[6] = down(LT);
+		pad.analog[7] = down(RT);
+		pad.lx = p.lx;
+		pad.ly = p.ly;
+		pad.rx = p.rx;
+		pad.ry = p.ry;
 	}
 	if (port == 0 && !InputReplaying()) {
 		Keyboard(pad);
@@ -301,8 +348,31 @@ static DWORD PadState(HANDLE device, XPadState * out) {
 		Record(pad);
 		PadRecord(pad);
 	}
-	static_assert(sizeof(XPad) == sizeof(LogPad), "the logged pad is XPad");
-	InputLogPad((int)port, *(LogPad *)&pad);   // input logging, or the replay's pad (host/inputlog.cpp)
+	return pad;
+}
+
+static_assert(sizeof(XPad) == sizeof(LogPad), "the logged pad is XPad");
+
+// Before a tick reads its pads (src/JSRF/Event/ActMan.cpp): a network session takes this machine's pad and waits for
+// every player's of the tick (host/net.cpp)
+extern "C" void HostNetTick(void) {
+	if (!net::Session()) return;
+	pads::Start();
+	XPad pad = LocalPad(0);
+	net::Tick(*(LogPad *)&pad);
+}
+
+static DWORD PadState(HANDLE device, XPadState * out) {
+	DWORD port = (DWORD)device - 1;
+	if (port > 3) return ERROR_DEVICE_NOT_CONNECTED;
+	XPad pad;
+	if (net::Session()) {
+		if ((int)port >= net::Players()) return ERROR_DEVICE_NOT_CONNECTED;
+		net::Pad((int)port, *(LogPad *)&pad);   // the session's pad of that player this tick
+	} else {
+		pad = LocalPad(port);
+		InputLogPad((int)port, *(LogPad *)&pad);   // input logging, or the replay's pad (host/inputlog.cpp)
+	}
 	static XPad last[4];
 	static DWORD packet[4];
 	if (memcmp(&pad, &last[port], sizeof pad)) {

@@ -28,6 +28,7 @@ BUILD = PORT / 'build'
 HOST = PORT / 'host'
 VULKAN_HEADERS = PORT / '.local/vulkan-headers/include'
 DXC = PORT / '.local/dxc'
+DLSS = PORT / '.local/dlss'   # NVIDIA's DLSS SDK (github.com/NVIDIA/DLSS): DLAA on the D3D12 renderer
 OVERLAY = PORT / 'src'
 SHADOW = BUILD / 'src'
 XDK = PORT / '.local/xdk'
@@ -83,6 +84,9 @@ def check_tools():
         sys.exit('Vulkan builds need Vulkan-Headers in .local/vulkan-headers and DirectXShaderCompiler in .local/dxc')
     if not (DXC / 'bin/x64/dxcompiler.dll').exists():
         sys.exit(f'{DXC / "bin/x64/dxcompiler.dll"} is missing from DirectXShaderCompiler')
+    for part in ('include/nvsdk_ngx.h', 'lib/Windows_x86_64/x64/nvsdk_ngx_s.lib', 'lib/Windows_x86_64/rel/nvngx_dlss.dll'):
+        if not (DLSS / part).exists():
+            sys.exit(f"{DLSS / part} is missing: NVIDIA's DLSS SDK (github.com/NVIDIA/DLSS) goes in .local/dlss")
 
 
 # The functions that write a pointer through an argument and are done with it when they return: a 32-bit member's
@@ -471,7 +475,7 @@ def main():
     parser = argparse.ArgumentParser(description='Builds jsrf.exe, jsrf_x86.exe and launcher.exe in the repository root, beside game, as in a release.')
     parser.add_argument('--xdk', help='the XDK 4361 installation, copied to .local/xdk the first time')
     parser.add_argument('--masm', help='ml.exe of MASM 6.15.8803, copied to .local/masm the first time')
-    parser.add_argument('--no-x86', action='store_true', help='leave out jsrf_x86.exe, the build of the Authentic mode')
+    parser.add_argument('--no-x86', action='store_true', help='leave out jsrf_x86.exe, the build of the Classic mode')
     args = parser.parse_args()
     build_x86_too = not args.no_x86
     if args.xdk:
@@ -488,7 +492,8 @@ def main():
     objs = compile_game(env)
     hosts = []
     headers = max((p.stat().st_mtime for p in HOST.glob('*.h')), default=0)
-    host_includes = [f'/I{VULKAN_HEADERS}', f'/I{DXC / "inc"}', f'/DJET2PC_VERSION="{(PORT / "VERSION").read_text().strip()}"']
+    host_includes = [f'/I{VULKAN_HEADERS}', f'/I{DXC / "inc"}', f'/I{DLSS / "include"}',
+                     f'/DJET2PC_VERSION="{(PORT / "VERSION").read_text().strip()}"']
     for src in sorted(HOST.glob('*.cpp')):
         obj = BUILD / (src.stem + '.obj')
         if not obj.exists() or obj.stat().st_mtime < max(src.stat().st_mtime, headers):
@@ -508,12 +513,14 @@ def main():
         hosts.append(str(obj))
     libs = ['libcmt.lib', 'libcpmt.lib', 'libvcruntime.lib', 'libucrt.lib', 'legacy_stdio_definitions.lib',
             'kernel32.lib', 'user32.lib', 'gdi32.lib', 'ole32.lib', 'winmm.lib', 'd3d11.lib', 'dxgi.lib',
-            'd3dcompiler.lib', 'ntdll.lib', 'xaudio2.lib', 'dbghelp.lib', 'advapi32.lib', 'windowscodecs.lib']
-    # every address below 2 GB: the game keeps pointers in 32-bit fields (/largeaddressaware:no, the image low).
-    # Windows then loads kernel32 low too, where a console's control thread (started at kernel32's usual address)
-    # finds nothing: the game has no console (/subsystem:windows), and its log is jsrf.log and redirected output
+            'd3dcompiler.lib', 'ntdll.lib', 'xaudio2.lib', 'dbghelp.lib', 'advapi32.lib', 'windowscodecs.lib',
+            'd3d12.lib', 'ws2_32.lib', 'bcrypt.lib', 'winhttp.lib', str(DLSS / 'lib/Windows_x86_64/x64/nvsdk_ngx_s.lib')]
+    # The game keeps pointers in 32-bit fields: the image is low, and everything the game is handed is allocated
+    # below 2 GB by the host (host/lowmem.cpp), which holds that space for it. The rest of the process (the graphics
+    # driver, Windows' libraries) has the 64-bit address space above. The game has no console (/subsystem:windows):
+    # its log is jsrf.log and redirected output
     args = ['/nologo', '/machine:x64', '/subsystem:windows', '/entry:mainCRTStartup', '/incremental:no', '/force:multiple',
-            '/largeaddressaware:no', '/dynamicbase:no', '/base:0x400000', '/debug', *[f'/nodefaultlib:{n}' for n in ('libc.lib', 'libcp.lib', 'xapilib.lib', 'xboxkrnl.lib',
+            '/largeaddressaware', '/highentropyva:no', '/dynamicbase:no', '/base:0x400000', '/debug', *[f'/nodefaultlib:{n}' for n in ('libc.lib', 'libcp.lib', 'xapilib.lib', 'xboxkrnl.lib',
             'd3d8.lib', 'd3dx8.lib', 'dsound.lib', 'xgraphics.lib', 'xbdm.lib', 'uuid.lib', 'oldnames.lib')], '/ignore:4006,4088,4075,4099,4217,4286', '/nxcompat:no',
             f'/out:{PORT / "jsrf.exe"}', f'/pdb:{PORT / "jsrf.pdb"}', f'/map:{BUILD / "jsrf.map"}', *hosts, *objs, *libs]
 
@@ -560,7 +567,9 @@ def main():
         sys.exit(r.stdout[-3000:])
     # Vulkan's runtime HLSL compiler (Microsoft's DXC, HLSL to SPIR-V), loaded beside jsrf.exe
     shutil.copy2(DXC / 'bin/x64/dxcompiler.dll', PORT / 'dxcompiler.dll')
-    # jsrf_x86.exe: the game as Jet2 builds it, for the launcher's Authentic mode (tools/build_x86.py)
+    # DLAA's network (NVIDIA's DLSS), loaded beside jsrf.exe by the library linked into it
+    shutil.copy2(DLSS / 'lib/Windows_x86_64/rel/nvngx_dlss.dll', PORT / 'nvngx_dlss.dll')
+    # jsrf_x86.exe: the game as Jet2 builds it, for the launcher's Classic mode (tools/build_x86.py)
     if build_x86_too:
         import build_x86
         build_x86.build(sys.modules[__name__])

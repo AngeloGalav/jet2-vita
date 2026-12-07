@@ -5,7 +5,7 @@ struct HostOptions {
 	int width = 1920, height = 1080;
 	bool widescreen = true;
 	bool fullscreen = false;
-	int logic = 60;             // ticks of the game's logic a second: 60 as on the Xbox, 120 or 240 (JSRF/Core/TickRate)
+	int logic = 60;             // ticks of the game's logic a second: 60 as on the Xbox, 120, 240 or 480 (JSRF/Core/TickRate)
 	bool freeLook = true;       // the right stick turns the camera about the player (JSRF/Event/PlayerCameraModes)
 	int drawDistance = 5000;    // the far plane, past which nothing is drawn: 5000 as on the Xbox, up to 22000 (HostFarScale)
 	int objectDistance = 500;   // the distance objects are drawn to: 500 as on the Xbox, up to 22000 (HostDrawDistance)
@@ -13,11 +13,23 @@ struct HostOptions {
 	bool noFog = false;         // no fog
 	int anisotropy = 16;        // anisotropic filtering of every smoothed texture: 1 (off, as on the Xbox), 2, 4, 8 or 16
 	bool vulkan = false;        // use Vulkan when available; otherwise use D3D11
-	// Authentic mode (jsrf.ini "authentic=1", the launcher's Authentic, jsrf_x86.exe): the game as the Xbox ran it, to
+	bool d3d12 = false;         // use D3D12 when available; otherwise use D3D11
+	bool dlaa = false;          // anti-aliasing by DLAA (NVIDIA's DLSS at the full resolution) in place of MSAA: D3D12, an RTX card
+	int msaa = 1;               // anti-aliasing: the samples of a pixel, 1 (none, as on the Xbox), 2, 4 or 8 (MSAA)
+	int renderScale = 100;      // percent of the resolution the picture is drawn at, then scaled down to it: 100, 150 or 200
+	bool vsync = false;         // frames are shown at the display's refresh (no tearing)
+	bool hdr = false;           // HDR on a display that shows it (host/device.cpp, HdrPicture): light brighter than white stays so
+	int paperWhite = 200;       // with it, how bright the game's white is, in nits: 80 to 500
+	bool hdrHighlights = true; // and the scene's brightest part spread over the range above white (HdrEndScene)
+	int hdrPeak = 0;            // and the brightest the display shows, in nits: 0 what the display says
+	int language = -1;          // the game's language: -1 the disc's own, 0 Japanese, 1 English, 2 French, 3 German, 4 Spanish
+	// Classic mode (jsrf.ini "classic=1", once "authentic=1"; the launcher's Classic, jsrf_x86.exe): the game as the Xbox ran it, to
 	// play it so and to tell what the port changes. The picture is drawn at 640x480 and 4:3, the logic runs at 60 Hz,
 	// without freelook, with no picture of the scene smoothed and no frame left out: a frame the GPU is late with slows
 	// the game down, as on the Xbox. Fullscreen stays the player's choice (the 640x480 picture scaled to the screen).
 	bool authentic = false;
+	char lobby[160] = "";          // lobby=: the address of the list of public games (tools/lobbylist.py), none: no list
+	char lobbyName[32] = "";       // lobbyname=: what this machine's public game is called in it
 };
 extern HostOptions g_options;
 float HostFarScale();   // the far plane's factor of the original's 5000: the draw distance (host/window.cpp)

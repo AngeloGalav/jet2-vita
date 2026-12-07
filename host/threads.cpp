@@ -4,6 +4,8 @@
 // after it, so a suspension always finds it in the game's code.
 #include <windows.h>
 
+extern "C" void HostLowThread(LPTHREAD_START_ROUTINE * routine, void ** parameter);   // host/lowmem.cpp
+
 namespace {
 
 struct Start {
@@ -23,6 +25,7 @@ DWORD WINAPI Trampoline(void * data) {
 
 extern "C" HANDLE __stdcall HostCreateThread(SECURITY_ATTRIBUTES * security, SIZE_T stack, LPTHREAD_START_ROUTINE routine,
                                             void * parameter, DWORD flags, DWORD * id) {
+	HostLowThread(&routine, &parameter);
 	if (!(flags & CREATE_SUSPENDED)) return CreateThread(security, stack, routine, parameter, flags, id);
 	Start start = { routine, parameter, CreateEventA(nullptr, TRUE, FALSE, nullptr) };
 	HANDLE thread = CreateThread(security, stack, Trampoline, &start, flags & ~CREATE_SUSPENDED, id);

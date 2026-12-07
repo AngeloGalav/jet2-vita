@@ -133,16 +133,21 @@ struct VertexKey {
 	uint16_t attributes;    // the inputs the vertex supplies; the others come from the defaults
 	uint32_t fixed[4];      // the fixed function switches, see FixedVertexSource
 };
-std::string ProgramVertexSource(const DWORD * program, UINT length, uint16_t attributes);
+std::string ProgramVertexSource(const DWORD * program, UINT length, uint16_t attributes, bool velocity = false);
 std::string FixedVertexSource(const uint32_t fixed[4], uint16_t attributes);
 void RunVertexProgram(const DWORD * program, UINT length, const float v[16][4], const float c[192][4], float pos[4]);
 void ProgramConstantsRead(const DWORD * program, UINT length, bool used[192]);
+UINT ProgramConstantCount(const DWORD * program, UINT length);
 std::string PixelSource(const uint32_t * key, size_t count);
-std::string ShaderCommonSource();
+std::string ShaderCommonSource(bool velocity = false);
 
 constexpr int PIXEL_KEY_SIZE = 128;
+constexpr int PIXEL_KEY_VELOCITY = 46;   // a word of the pixel key, from the host: 1 for the shader that writes the motion too (DLAA)
+constexpr int PIXEL_KEY_HDR = 47;        // and 1 with HDR (g_hostHdr): the highlights added at a shader's end are not clamped to white
+extern bool g_hostHdr;                   // host/device.cpp
 constexpr int PIXEL_OPAQUE = 0x400;   // a stage of the pixel key: a texture without alpha whose host texture has it (shaders.cpp)
 void MakePixelKey(uint32_t * key, bool combiners, const int * dimensions);
 
 constexpr uint32_t FIXED_TRANSFORMED = 1, FIXED_LIGHTING = 2, FIXED_NORMALIZE = 4, FIXED_COLORVERTEX = 8,
-                   FIXED_SPECULAR = 16, FIXED_FOG = 32, FIXED_RANGEFOG = 64, FIXED_LOCALVIEWER = 128;
+                   FIXED_SPECULAR = 16, FIXED_FOG = 32, FIXED_RANGEFOG = 64, FIXED_LOCALVIEWER = 128,
+                   FIXED_VELOCITY = 1 << 16;   // the shader of the scene under DLAA (the lights' count is from bit 8)

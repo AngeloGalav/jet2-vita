@@ -1,16 +1,21 @@
-// launcher.exe: picks the resolution, freelook, fullscreen and update rate, writes them to jsrf.ini and starts
-// jsrf.exe beside it (or jsrf_x86.exe, the Authentic mode), at the title or straight in a stage (JSRF_START, see host/start.cpp). The first time, it unpacks
-// the player's disc image into the game folder beside it, which host/files.cpp reads as the disc.
+// launcher.exe: the game's settings in a window that looks like the game's own Settings screen (pages of them), written to
+// jsrf.ini, and Play, which starts jsrf.exe beside it (or jsrf_x86.exe, the Classic mode), at the title or straight in
+// a stage (JSRF_START, see host/start.cpp). The first time, it unpacks the player's disc image into the game folder
+// beside it, which host/files.cpp reads as the disc.
 #include <windows.h>
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
 #include <string>
 #include <vector>
+#include "../host/titleicon.h"
+#include "../host/pads.h"
 
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' " \
                         "processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -21,9 +26,9 @@
 #include <urlmon.h>
 #include <wininet.h>
 
-// from 100: 1 and 2 are IDOK and IDCANCEL, which the window proc takes as Play and close
-enum { ID_RESOLUTION = 100, ID_FULLSCREEN, ID_LOGIC, ID_START, ID_CHARACTER, ID_FREELOOK,
-       ID_PLAY, ID_AUTHENTIC, ID_MODERN, ID_DRAW, ID_NOFOG, ID_OBJECTS, ID_VISIBILITY, ID_ANISOTROPY, ID_RENDERER, ID_INPUTLOG };
+#include <gdiplus.h>
+#pragma comment(lib, "gdiplus.lib")
+
 // from the unpacking thread: progress in tenths of a percent, then the end with an error message or none
 enum { WM_UNPACK_PROGRESS = WM_APP, WM_UNPACK_DONE };
 
@@ -51,42 +56,59 @@ static const Start s_starts[] = {
 	{ L"Highway Zero", 4, 80 },
 	{ L"The skyscraper district and Pharaoh Park", 4, 70 },
 };
+static const int STARTS = (int)(sizeof s_starts / sizeof *s_starts);
+// The stages by the number a mission's file begins with, for the list of every mission (Modern)
+static const struct { unsigned id; const wchar_t * name; } s_stages[] = {
+	{ 0x00000, L"Garage" }, { 0x10000, L"Shibuya Terminal" }, { 0x10001, L"Chuo Street" }, { 0x10002, L"Dogenzaka Hill" },
+	{ 0x10003, L"Hikage Street" }, { 0x20000, L"Rokkaku-dai Heights" }, { 0x20001, L"Sewage Facility" },
+	{ 0x20002, L"Kibogaoka Hill" }, { 0x20003, L"Bottom point of Sewage Facility" }, { 0x20004, L"Fortified residential zone" },
+	{ 0x30000, L"99th Street" }, { 0x30001, L"Sky Dinosaurian Square" }, { 0x30002, L"Rokkaku Expo Stadium" },
+	{ 0x30003, L"Highway Zero" }, { 0x30004, L"Skyscraper district" },
+};
+// Every mission of the unpacked disc (Media\Mission\mssnCCMM.bin of chapters 0 to 9, less 94 to 99, a chapter's
+// screens between stages), with its stage and what the game asks for as it starts
+struct Mission { int chapter, mission; std::wstring name; };
+static std::vector<Mission> s_missions;
+// The game's languages (jsrf.ini language=), and the file of each a disc has when it has that language
+static const struct { const wchar_t * name; const wchar_t * file; } s_languages[] = {
+	{ L"Japanese", L"List_jpn.bin" }, { L"English", L"List_eng.bin" }, { L"French (partial)", L"List_frn.bin" },
+	{ L"German (partial)", L"List_ger.bin" }, { L"Spanish (partial)", L"List_spa.bin" } };   // partial: the menus of these three are the USA code's placeholders
+static std::vector<int> s_languagesHere;   // those of the unpacked disc, as the list shows them
 static const wchar_t * s_characters[] = { L"Beat", L"Corn", L"Gum", L"Combo", L"Rhyth", L"Soda", L"Yoyo" };
 
 // the game logic update rates offered, a second; the Xbox's is 60, and the game runs at the same speed at every one
-static const int s_logics[] = { 60, 120, 240 };
+static const int s_logics[] = { 60, 120, 240, 480 };
 
 // the distances offered, in units, the original's first: the draw distance (the far plane, past which nothing is drawn) and
 // the object draw distance
 static const int s_draws[] = { 5000, 10000, 15000, 22000 };
 static const int s_objects[] = { 500, 1000, 2500, 5000, 10000, 22000 };
 static const int DRAWS = (int)(sizeof s_draws / sizeof *s_draws), OBJECTS = (int)(sizeof s_objects / sizeof *s_objects);
-// the anisotropic filtering offered: off, the original's, or 16x
-static const int s_anisotropies[] = { 1, 16 };
+// the anisotropic filtering offered: off, the original's, to 16x
+static const int s_anisotropies[] = { 1, 2, 4, 8, 16 };
+// the anti-aliasing (MSAA samples; the game takes the most the card has, if fewer) and the render scale (percent of
+// the resolution drawn, then scaled down: supersampling)
+static const int s_samples[] = { 1, 2, 4, 8 };
+static const int s_scales[] = { 100, 150, 200 };
 static const int ANISOTROPIES = (int)(sizeof s_anisotropies / sizeof *s_anisotropies);
 
 struct Options {
 	int width = 0, height = 0;
-	bool fullscreen = false, freeLook = true, noFog = false, visibilityList = true, vulkan = false;
+	bool fullscreen = false, freeLook = true, noFog = false, visibilityList = true;
+	int renderer = 0;         // 0 D3D11, 1 D3D12, 2 Vulkan
+	bool dlaa = false;        // anti-aliasing by DLAA (NVIDIA's DLSS; the D3D12 renderer, an RTX card) in place of MSAA
 	int logic = 60, start = START_INTROS, character = 0, draw = 5000, objects = 500, anisotropy = 16;
 	bool inputLog = false;    // logs\*.jsrfinput: the session's input, to play it again (host/inputlog.cpp)
-	bool authentic = false;   // the game as the Xbox ran it: jsrf_x86.exe, 640x480, 4:3, 60 Hz (host/video.h)
+	bool authentic = false;   // Classic, the game as the Xbox ran it: jsrf_x86.exe, 640x480, 4:3, 60 Hz (host/video.h)
+	int msaa = 1, scale = 100, language = 1;
+	bool vsync = false, hdr = false;
+	int missionChapter = -1, missionNumber = 0;   // start: the mission chosen from the list of them all (start = STARTS)
+	std::string pad, keys;    // the Controls window's (host/input.cpp), empty the usual ones
 	std::vector<std::string> others;   // the lines of jsrf.ini the launcher does not set (freelook, ...), kept as they are
 };
 
 static std::wstring s_folder;
 static std::vector<std::pair<int, int>> s_modes;
-
-// The settings Authentic fixes, as the controls have them (indices into s_modes, s_logics, s_draws and s_objects)
-struct ModernSettings {
-	int resolution = 0, logic = 0, draw = 0, objects = 0, anisotropy = 0;
-	bool freeLook = false, noFog = false, visibilityList = true;
-};
-static ModernSettings s_modernSettings;   // Modern's, kept while Authentic is chosen
-static ModernSettings ShownSettings();
-static HWND s_resolution, s_fullscreen, s_renderer, s_logic, s_start, s_character, s_freeLook, s_authentic, s_modern, s_modeText, s_draw, s_drawText, s_noFog, s_objectSlider, s_objectsText, s_visibility, s_anisotropy, s_inputLog;
-static HWND s_play, s_status, s_progress;
-static bool s_unpacking, s_playWhenUnpacked;
 
 static std::wstring Folder() {
 	wchar_t path[MAX_PATH];
@@ -99,7 +121,7 @@ static Options Read() {
 	Options o;
 	FILE * file = _wfopen((s_folder + L"jsrf.ini").c_str(), L"r");
 	if (!file) return o;
-	char line[128];
+	char line[512];
 	int percent = -1;
 	int noIntro = -1;   // an older launcher's "Skip intro" (its start had the title first, and no intros entry)
 	while (fgets(line, sizeof line, file)) {
@@ -124,9 +146,21 @@ static Options Read() {
 		else if (!strcmp(line, "freelook")) o.freeLook = value != 0;
 		else if (!strcmp(line, "nofog")) o.noFog = value != 0;
 		else if (!strcmp(line, "anisotropy")) o.anisotropy = value;
-		else if (!strcmp(line, "authentic")) o.authentic = value != 0;
+		else if (!strcmp(line, "authentic") || !strcmp(line, "classic")) o.authentic = value != 0;
+		else if (!strcmp(line, "msaa")) o.msaa = value;
+		else if (!strcmp(line, "renderscale")) o.scale = value;
+		else if (!strcmp(line, "vsync")) o.vsync = value != 0;
+		else if (!strcmp(line, "hdr")) o.hdr = value != 0;
+		else if (!strcmp(line, "language")) o.language = value;
+		else if (!strcmp(line, "mission")) sscanf(equals + 1, "%d,%d", &o.missionChapter, &o.missionNumber);
+		else if (!strcmp(line, "pad") || !strcmp(line, "keys")) {
+			std::string text = equals + 1;
+			while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+			(line[0] == 'p' ? o.pad : o.keys) = text;
+		}
 		else if (!strcmp(line, "inputlog")) o.inputLog = value != 0;
-		else if (!strcmp(line, "renderer")) o.vulkan = !strncmp(equals + 1, "vulkan", 6);
+		else if (!strcmp(line, "renderer")) o.renderer = !strncmp(equals + 1, "vulkan", 6) ? 2 : !strncmp(equals + 1, "d3d12", 5) ? 1 : 0;
+		else if (!strcmp(line, "dlaa")) o.dlaa = value != 0;
 		else {
 			if (whole.empty() || whole.back() != '\n') whole += '\n';
 			o.others.push_back(whole);
@@ -151,9 +185,13 @@ static bool Write(const Options & o) {
 	FILE * file = _wfopen((s_folder + L"jsrf.ini").c_str(), L"w");
 	if (!file) return false;
 	fprintf(file, "width=%d\nheight=%d\nfullscreen=%d\nlogic=%d\nfarplane=%d\nobjectdistance=%d\nvisibilitylist=%d\nstart=%d\n"
-	              "character=%d\nfreelook=%d\nnofog=%d\nanisotropy=%d\nauthentic=%d\nrenderer=%s\ninputlog=%d\n", o.width, o.height, o.fullscreen,
+	              "character=%d\nfreelook=%d\nnofog=%d\nanisotropy=%d\nclassic=%d\nrenderer=%s\ninputlog=%d\n"
+	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\n", o.width, o.height, o.fullscreen,
 	        o.logic, o.draw, o.objects, o.visibilityList, o.start, o.character, o.freeLook, o.noFog, o.anisotropy, o.authentic,
-	        o.vulkan ? "vulkan" : "d3d11", o.inputLog);
+	        o.renderer == 2 ? "vulkan" : o.renderer == 1 ? "d3d12" : "d3d11", o.inputLog, o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language);
+	if (o.missionChapter >= 0) fprintf(file, "mission=%d,%d\n", o.missionChapter, o.missionNumber);
+	if (!o.pad.empty()) fprintf(file, "pad=%s\n", o.pad.c_str());
+	if (!o.keys.empty()) fprintf(file, "keys=%s\n", o.keys.c_str());
 	for (const std::string & line : o.others) fputs(line.c_str(), file);
 	fclose(file);
 	return true;
@@ -166,7 +204,7 @@ static void FindModes() {
 		if (mode.dmPelsWidth >= 640 && mode.dmPelsHeight >= 480)
 			s_modes.push_back({ (int)mode.dmPelsWidth, (int)mode.dmPelsHeight });
 	s_modes.push_back({ GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) });
-	s_modes.push_back({ 640, 480 });   // Authentic's
+	s_modes.push_back({ 640, 480 });   // Classic's
 	std::sort(s_modes.begin(), s_modes.end());
 	s_modes.erase(std::unique(s_modes.begin(), s_modes.end()), s_modes.end());
 }
@@ -279,24 +317,44 @@ static bool MakeFolders(const std::wstring & path) {
 	return true;
 }
 
-// Copies every file of the disc into game.partial, which becomes game only once all of them are out, so an unpack cut
-// short starts again. Returns why it failed, or null.
+// Keeps the game's own files of the disc: its executable, as default.xbe, and Media. Every release has them: USA,
+// Europe and Japan, and the Sega GT 2002 double packs, whose default.xbe is the menu that picks a game, the game's is
+// SegaJSRF.xbe, and Sega GT's files are beside Media (the European one spells it media). Returns whether it is the game.
+static bool KeepGame(std::vector<DiscFile> & files) {
+	const wchar_t * xbe = L"default.xbe";
+	for (const DiscFile & f : files)
+		if (!_wcsicmp(f.path.c_str(), L"SegaJSRF.xbe")) xbe = L"SegaJSRF.xbe";
+	std::vector<DiscFile> kept;
+	bool executable = false;
+	for (DiscFile & f : files) {
+		if (!_wcsicmp(f.path.c_str(), xbe)) {
+			f.path = L"default.xbe";
+			executable = true;
+		} else if (!_wcsnicmp(f.path.c_str(), L"Media\\", 6)) {
+			f.path.replace(0, 6, L"Media\\");
+		} else {
+			continue;
+		}
+		kept.push_back(f);
+	}
+	files.swap(kept);
+	return executable && files.size() > 1;
+}
+
+// Copies the game's files of the disc into game.partial, which becomes game only once all of them are out, so an
+// unpack cut short starts again. Returns why it failed, or null.
 static const wchar_t * Unpack(const std::wstring & disc, HWND window) {
 	HANDLE file = CreateFileW(disc.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN,
 	                          nullptr);
 	if (file == INVALID_HANDLE_VALUE) return L"Could not open the disc image.";
 	std::vector<DiscFile> files;
-	bool read = ReadDisc(file, files), xbe = false, media = false;
+	bool read = ReadDisc(file, files) && KeepGame(files);
 	unsigned long long total = 0, done = 0;
-	for (const DiscFile & f : files) {
-		xbe |= !_wcsicmp(f.path.c_str(), L"default.xbe");
-		media |= !_wcsnicmp(f.path.c_str(), L"Media\\", 6);
-		total += f.size;
-	}
+	for (const DiscFile & f : files) total += f.size;
 	const wchar_t * error = nullptr;
 	ULARGE_INTEGER space;
 	std::wstring partial = s_folder + L"game.partial\\";
-	if (!read || !xbe || !media)
+	if (!read)
 		error = L"That file is not a disc image of Jet Set Radio Future. It needs to be an Xbox ISO of the game.";
 	else if (GetDiskFreeSpaceExW(s_folder.c_str(), &space, nullptr, nullptr) && space.QuadPart < total)
 		error = L"There is not enough free disk space here to unpack the game.";
@@ -344,178 +402,134 @@ static DWORD WINAPI UnpackThread(void * parameter) {
 	return 0;
 }
 
-static void ShowReady() {
-	SetWindowTextW(s_status, HaveGame() ? L""
-	                                    : L"Put your Jet Set Radio Future ISO in this folder, or drop it on this window.");
-}
 
-static void StartUnpack(HWND window, const std::wstring & disc, bool play) {
-	if (s_unpacking) return;
-	s_unpacking = true;
-	s_playWhenUnpacked = play;
-	EnableWindow(s_play, FALSE);
-	ShowWindow(s_status, SW_HIDE);
-	SendMessageW(s_progress, PBM_SETPOS, 0, 0);
-	ShowWindow(s_progress, SW_SHOW);
-	SetWindowTextW(window, L"Unpacking your disc image...");
-	HANDLE thread = CreateThread(nullptr, 0, UnpackThread, new UnpackJob{ disc, window }, 0, nullptr);
-	if (thread) CloseHandle(thread);
-}
-
-static ModernSettings ShownSettings() {
-	ModernSettings m;
-	m.resolution = (int)SendMessageW(s_resolution, CB_GETCURSEL, 0, 0);
-	m.logic = (int)SendMessageW(s_logic, CB_GETCURSEL, 0, 0);
-	m.draw = (int)SendMessageW(s_draw, TBM_GETPOS, 0, 0);
-	m.objects = (int)SendMessageW(s_objectSlider, TBM_GETPOS, 0, 0);
-	m.freeLook = SendMessageW(s_freeLook, BM_GETCHECK, 0, 0) == BST_CHECKED;
-	m.noFog = SendMessageW(s_noFog, BM_GETCHECK, 0, 0) == BST_CHECKED;
-	m.visibilityList = SendMessageW(s_visibility, BM_GETCHECK, 0, 0) == BST_CHECKED;
-	m.anisotropy = (int)SendMessageW(s_anisotropy, CB_GETCURSEL, 0, 0);
-	return m;
-}
-
-static void Play(HWND window) {
-	if (!HaveGame()) {
-		std::wstring disc = FindDisc();
-		if (disc.empty()) disc = ChooseDisc(window);
-		if (!disc.empty()) StartUnpack(window, disc, true);
-		return;
-	}
-	Options o = Read();
-	o.authentic = SendMessageW(s_authentic, BM_GETCHECK, 0, 0) == BST_CHECKED;
-	ModernSettings m = o.authentic ? s_modernSettings : ShownSettings();
-	o.width = s_modes[m.resolution].first;
-	o.height = s_modes[m.resolution].second;
-	o.logic = s_logics[m.logic];
-	o.draw = s_draws[m.draw];
-	o.objects = s_objects[m.objects];
-	o.freeLook = m.freeLook;
-	o.noFog = m.noFog;
-	o.visibilityList = m.visibilityList;
-	o.anisotropy = s_anisotropies[m.anisotropy];
-	o.vulkan = SendMessageW(s_renderer, CB_GETCURSEL, 0, 0) == 1;
-	o.fullscreen = SendMessageW(s_fullscreen, BM_GETCHECK, 0, 0) == BST_CHECKED;
-	o.inputLog = SendMessageW(s_inputLog, BM_GETCHECK, 0, 0) == BST_CHECKED;
-	o.start = (int)SendMessageW(s_start, CB_GETCURSEL, 0, 0);
-	o.character = (int)SendMessageW(s_character, CB_GETCURSEL, 0, 0);
-	if (!Write(o)) {
-		MessageBoxW(window, L"Could not write jsrf.ini.", L"Jet Set Radio Future", MB_ICONERROR);
-		return;
-	}
-	if (o.start >= START_STAGES) {
-		wchar_t value[32];
-		swprintf(value, 32, L"%d,%d,%d", s_starts[o.start].chapter, s_starts[o.start].mission, o.character);
-		SetEnvironmentVariableW(L"JSRF_START", value);
-	} else {
-		SetEnvironmentVariableW(L"JSRF_START", o.start == START_TITLE ? L"title" : nullptr);
-	}
-	std::wstring name = o.authentic ? L"jsrf_x86.exe" : L"jsrf.exe";
-	std::wstring exe = s_folder + name;
-	STARTUPINFOW si = { sizeof si };
-	PROCESS_INFORMATION pi;
-	if (!CreateProcessW(exe.c_str(), nullptr, nullptr, nullptr, FALSE, 0, nullptr, s_folder.c_str(), &si, &pi)) {
-		MessageBoxW(window, (L"Could not start " + name + L".").c_str(), L"Jet Set Radio Future", MB_ICONERROR);
-		return;
-	}
-	CloseHandle(pi.hThread);
-	CloseHandle(pi.hProcess);
-	DestroyWindow(window);
-}
-
-// The mode's description; Authentic fixes the resolution, the update rate, the camera, the distances, the fog and the
-// visibility list: their controls show the original's, greyed, while it is chosen, and choosing Modern again brings back
-// what they were
-static void ShowDraw();
-
-static void SetSettings(const ModernSettings & m) {
-	SendMessageW(s_resolution, CB_SETCURSEL, m.resolution, 0);
-	SendMessageW(s_logic, CB_SETCURSEL, m.logic, 0);
-	SendMessageW(s_draw, TBM_SETPOS, TRUE, m.draw);
-	SendMessageW(s_objectSlider, TBM_SETPOS, TRUE, m.objects);
-	SendMessageW(s_freeLook, BM_SETCHECK, m.freeLook ? BST_CHECKED : BST_UNCHECKED, 0);
-	SendMessageW(s_noFog, BM_SETCHECK, m.noFog ? BST_CHECKED : BST_UNCHECKED, 0);
-	SendMessageW(s_visibility, BM_SETCHECK, m.visibilityList ? BST_CHECKED : BST_UNCHECKED, 0);
-	SendMessageW(s_anisotropy, CB_SETCURSEL, m.anisotropy, 0);
-	ShowDraw();
-}
-
-static void ShowAuthentic() {
-	static bool showing;   // the controls show Authentic's settings
-	bool authentic = SendMessageW(s_authentic, BM_GETCHECK, 0, 0) == BST_CHECKED;
-	if (authentic && !showing) {
-		s_modernSettings = ShownSettings();
-		ModernSettings original = {};
-		for (size_t i = 0; i < s_modes.size(); i++)
-			if (s_modes[i].first == 640 && s_modes[i].second == 480) original.resolution = (int)i;
-		original.visibilityList = true;
-		SetSettings(original);
-	} else if (!authentic && showing) {
-		SetSettings(s_modernSettings);
-	}
-	showing = authentic;
-	SetWindowTextW(s_modeText, !authentic
-		? L"x64 port: any resolution, up to 240 Hz, freelook."
-		: L"Original x86 code: 640x480, logic tied to framerate (60 Hz cap).");
-	for (HWND c : { s_resolution, s_freeLook, s_renderer, s_logic, s_draw, s_objectSlider, s_noFog, s_visibility, s_anisotropy })
-		EnableWindow(c, !authentic);
-}
-
-// The draw distance's slider position as text
-static void ShowDraw() {
-	wchar_t text[32];
-	int draw = s_draws[SendMessageW(s_draw, TBM_GETPOS, 0, 0)];
-	swprintf(text, 32, draw == s_draws[0] ? L"%d (original)" : L"%d", draw);
-	SetWindowTextW(s_drawText, text);
-	int objects = s_objects[SendMessageW(s_objectSlider, TBM_GETPOS, 0, 0)];
-	swprintf(text, 32, objects == s_objects[0] ? L"%d (original)" : L"%d", objects);
-	SetWindowTextW(s_objectsText, text);
-}
-
-static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
-	switch (message) {
-	case WM_COMMAND:
-		if (LOWORD(wparam) == ID_PLAY || LOWORD(wparam) == IDOK) Play(window);
-		else if (LOWORD(wparam) == IDCANCEL) DestroyWindow(window);
-		else if (LOWORD(wparam) == ID_START && HIWORD(wparam) == CBN_SELCHANGE)
-			EnableWindow(s_character, SendMessageW(s_start, CB_GETCURSEL, 0, 0) >= START_STAGES);
-		else if (LOWORD(wparam) == ID_AUTHENTIC || LOWORD(wparam) == ID_MODERN) ShowAuthentic();
-		return 0;
-	case WM_HSCROLL:
-		if ((HWND)lparam == s_draw || (HWND)lparam == s_objectSlider) ShowDraw();
-		return 0;
-	case WM_DROPFILES: {
-		wchar_t path[MAX_PATH];
-		if (DragQueryFileW((HDROP)wparam, 0, path, MAX_PATH)) {
-			if (HaveGame()) MessageBoxW(window, L"The game is already unpacked. Press Play.", L"Jet Set Radio Future", MB_OK);
-			else StartUnpack(window, path, false);
+// The disc's missions and languages, once it is unpacked
+static void FindMissions() {
+	s_missions.clear();
+	s_languagesHere.clear();
+	wchar_t data[MAX_PATH];
+	std::wstring media = (GetEnvironmentVariableW(L"JSRF_DATA", data, MAX_PATH) ? std::wstring(data) + L"\\" : s_folder + L"game\\") + L"Media\\";
+	for (int i = 0; i < (int)std::size(s_languages); i++)
+		if (GetFileAttributesW((media + L"Mark\\" + s_languages[i].file).c_str()) != INVALID_FILE_ATTRIBUTES) s_languagesHere.push_back(i);
+	if (s_languagesHere.empty()) s_languagesHere.push_back(1);
+	WIN32_FIND_DATAW found;
+	HANDLE find = FindFirstFileW((media + L"Mission\\mssn????.bin").c_str(), &found);
+	if (find == INVALID_HANDLE_VALUE) return;
+	do {
+		int number = _wtoi(found.cFileName + 4);
+		if (wcslen(found.cFileName) != 12 || number >= 1000 || number % 100 >= 94) continue;
+		Mission m = { number / 100, number % 100 };
+		FILE * file = _wfopen((media + L"Mission\\" + found.cFileName).c_str(), L"rb");
+		if (!file) continue;
+		// the stage, and the English text of the first message among the mission's opening commands (the list at
+		// 0x174: offset and count, 0x54 bytes each, 0xEF at 0x10 a message with its text's offsets after it)
+		unsigned stage = 0, list[2] = {};
+		fread(&stage, 4, 1, file);
+		const wchar_t * name = number / 100 == 8 && stage >= 0x40000 ? L"Finale" : L"?";
+		for (auto & known : s_stages) if (known.id == stage) name = known.name;
+		std::wstring text;
+		if (!fseek(file, 0x174, SEEK_SET) && fread(list, 4, 2, file) == 2 && list[1] <= 2048) {
+			for (unsigned i = 0; i < list[1] && text.empty(); i++) {
+				unsigned command[3];
+				if (fseek(file, (long)(list[0] + 0x54 * i + 0x10), SEEK_SET) || fread(command, 4, 3, file) != 3) break;
+				if (command[0] != 0xEF || !command[2] || fseek(file, (long)command[2], SEEK_SET)) continue;
+				char raw[128] = {};
+				fread(raw, 1, sizeof raw - 1, file);
+				for (const char * c = raw; *c; c++) {
+					if (*c == '$' && c[1]) { c += c[1] == 'c' && c[2] ? 2 : 1; continue; }   // markup: breaks, colours
+					if (*c < 0x20 || *c > 0x7E) continue;
+					if (*c == ' ' && (text.empty() || text.back() == L' ')) continue;
+					text += (wchar_t)*c;
+				}
+				while (!text.empty() && text.back() == L' ') text.pop_back();
+			}
 		}
-		DragFinish((HDROP)wparam);
-		return 0;
+		fclose(file);
+		wchar_t label[200];
+		swprintf(label, 200, text.empty() ? L"%d-%02d  %s" : L"%d-%02d  %s: %s", m.chapter, m.mission, name, text.c_str());
+		m.name = label;
+		s_missions.push_back(m);
+	} while (FindNextFileW(find, &found));
+	FindClose(find);
+	std::sort(s_missions.begin(), s_missions.end(), [](const Mission & a, const Mission & b) {
+		return a.chapter * 100 + a.mission < b.chapter * 100 + b.mission; });
+}
+
+static std::wstring KeyName(int key) {
+	if (!key) return L"-";
+	if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9')) return std::wstring(1, (wchar_t)key);
+	static const struct { int key; const wchar_t * name; } names[] = {
+		{ VK_SPACE, L"Space" }, { VK_RETURN, L"Enter" }, { VK_BACK, L"Backspace" }, { VK_SHIFT, L"Shift" },
+		{ VK_CONTROL, L"Ctrl" }, { VK_MENU, L"Alt" }, { VK_TAB, L"Tab" }, { VK_UP, L"Up" }, { VK_DOWN, L"Down" },
+		{ VK_LEFT, L"Left" }, { VK_RIGHT, L"Right" }, { VK_LBUTTON, L"Mouse left" }, { VK_RBUTTON, L"Mouse right" } };
+	for (auto & n : names) if (n.key == key) return n.name;
+	wchar_t text[64] = {};
+	UINT scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC);
+	bool extended = key == VK_INSERT || key == VK_DELETE || key == VK_HOME || key == VK_END || key == VK_PRIOR || key == VK_NEXT;
+	if (scan && GetKeyNameTextW((LONG)(scan << 16 | (extended ? 1 << 24 : 0)), text, 64)) return text;
+	swprintf(text, 64, L"Key %d", key);
+	return text;
+}
+
+// The icon is the game's title image (host/titleicon.h): the launcher takes it from the player's unpacked disc and
+// writes it into the executables beside it as their icon (resource 1, which jsrf.exe's window and this one's load),
+// once, and again after an update replaces them.
+static bool HasIcon(const std::wstring & exe) {
+	HMODULE module = LoadLibraryExW(exe.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+	bool has = module && FindResourceW(module, MAKEINTRESOURCEW(1), RT_GROUP_ICON);
+	if (module) FreeLibrary(module);
+	return has;
+}
+
+static bool WriteIcon(const std::wstring & exe) {
+	static const int sizes[] = { 256, 128, 64, 48, 40, 32, 24, 20, 16 };
+	HANDLE update = BeginUpdateResourceW(exe.c_str(), FALSE);
+	if (!update) return false;
+	// the group: a header, then each image's size, depth, length and resource number
+	std::vector<BYTE> group = { 0, 0, 1, 0, (BYTE)std::size(sizes), 0 };
+	bool ok = true;
+	for (WORD i = 0; i < std::size(sizes); i++) {
+		std::vector<BYTE> image = IconImage(sizes[i]);
+		DWORD length = (DWORD)image.size();
+		BYTE entry[14] = { (BYTE)sizes[i], (BYTE)sizes[i], 0, 0, 1, 0, 32, 0 };
+		memcpy(entry + 8, &length, 4);
+		entry[12] = (BYTE)(i + 1);
+		group.insert(group.end(), entry, entry + 14);
+		ok = ok && UpdateResourceW(update, RT_ICON, MAKEINTRESOURCEW(i + 1), 0, image.data(), length);
 	}
-	case WM_UNPACK_PROGRESS:
-		SendMessageW(s_progress, PBM_SETPOS, wparam, 0);
-		return 0;
-	case WM_UNPACK_DONE:
-		s_unpacking = false;
-		SetWindowTextW(window, L"Jet Set Radio Future");
-		ShowWindow(s_progress, SW_HIDE);
-		ShowWindow(s_status, SW_SHOW);
-		EnableWindow(s_play, TRUE);
-		ShowReady();
-		if (lparam) MessageBoxW(window, (const wchar_t *)lparam, L"Jet Set Radio Future", MB_ICONERROR);
-		else if (s_playWhenUnpacked) Play(window);
-		return 0;
-	case WM_CTLCOLORSTATIC:
-		return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
-	case WM_CLOSE:
-		if (s_unpacking) return 0;  // the unpack finishes first, or game.partial is left half written
-		break;
-	case WM_DESTROY:
-		PostQuitMessage(0);
-		return 0;
+	ok = ok && UpdateResourceW(update, RT_GROUP_ICON, MAKEINTRESOURCEW(1), 0, group.data(), (DWORD)group.size());
+	return EndUpdateResourceW(update, !ok) && ok;
+}
+
+// Gives the executables their icon, those that have none and can be written (the game holds its own open while it
+// runs: the next start, then), and this window its own if the launcher had none when it started. A running exe can't
+// be written but can be renamed: the launcher's copy gets the icon and takes its place, as in an update.
+static void GiveIcons(HWND window) {
+	std::wstring self = s_folder + L"launcher.exe";
+	bool selfHas = HasIcon(self), had = FindResourceW(nullptr, MAKEINTRESOURCEW(1), RT_GROUP_ICON) != nullptr;
+	if (selfHas && had && HasIcon(s_folder + L"jsrf.exe") && HasIcon(s_folder + L"jsrf_x86.exe")) return;
+	wchar_t data[MAX_PATH];
+	if (s_title.empty() && !ReadTitleImage(GetEnvironmentVariableW(L"JSRF_DATA", data, MAX_PATH) ? std::wstring(data) + L"\\default.xbe" : s_folder + L"game\\default.xbe"))
+		return;
+	if (!had) {
+		for (int big = 1; big >= 0; big--) {
+			int size = GetSystemMetrics(big ? SM_CXICON : SM_CXSMICON);
+			if (HICON icon = TitleIcon(size))
+				SendMessageW(window, WM_SETICON, big ? ICON_BIG : ICON_SMALL, (LPARAM)icon);
+		}
 	}
-	return DefWindowProcW(window, message, wparam, lparam);
+	for (const wchar_t * name : { L"jsrf.exe", L"jsrf_x86.exe" }) {
+		std::wstring exe = s_folder + name;
+		if (GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES && !HasIcon(exe) && WriteIcon(exe))
+			SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, exe.c_str(), nullptr);
+	}
+	if (!selfHas && CopyFileW(self.c_str(), (self + L".new").c_str(), FALSE)) {
+		if (WriteIcon(self + L".new") && MoveFileExW(self.c_str(), (self + L".old").c_str(), MOVEFILE_REPLACE_EXISTING)) {
+			if (MoveFileExW((self + L".new").c_str(), self.c_str(), 0)) SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, self.c_str(), nullptr);
+			else MoveFileExW((self + L".old").c_str(), self.c_str(), 0);
+		}
+		DeleteFileW((self + L".new").c_str());
+	}
 }
 
 // Updates: at start the launcher asks GitHub for the latest release; if its tag is newer than JET2PC_VERSION (the VERSION
@@ -627,140 +641,1011 @@ static bool Update() {
 	return true;
 }
 
+// The window. It looks like the game's load and save screen: a yellow and orange ground, black bars with white text,
+// and a teal box with a black edge that holds the settings, in the game's text font (its two pages in hd/, laid out
+// as JSRF/Hud/CTextRenderer.cpp lays text out). Everything is drawn by hand into one bitmap, in units of 1/96 inch
+// scaled to the display. The settings are in pages (Game, Display, Graphics, Controls), a row each. The mouse, the
+// keyboard (arrows, Space, Enter plays) and a pad (D-pad, A, LB and RB the pages, Start plays) all work it. The
+// settings are written to jsrf.ini by Play and as the window closes.
+using namespace Gdiplus;
+
+static const float W = 800, H = 496;
+// the load screen's colours: its ground, its bars and text, its message box, a slot not chosen
+static const uint32_t YELLOW = 0xFFBE00, ORANGE = 0xEE9D00, BAND = 0xF8AE00, BLACK = 0x000000, WHITE = 0xFFFFFF, GREY = 0x8C8C8C,
+                      TEAL = 0x009B9E, DEEP = 0x004E3E;
+static const float BOX_X = 40, BOX_Y = 84, BOX_W = 720, BOX_H = 318, EDGE = 7;   // the box of the settings, and its black edge
+
+// What the window shows, each an index into its list (s_modes, s_logics, ...) or 0 and 1
+static struct Settings {
+	int classic, resolution, fullscreen, logic, vsync, hdr, msaa, scale, anisotropy, draw, objects, fog, renderer, visibility,
+	    inputLog, freeLook, start, character, language;
+} s_set;
+static const int DLAA = (int)std::size(s_samples);   // the anti-aliasing list's last entry, after the MSAA ones
+
+enum { PAGE_GAME, PAGE_DISPLAY, PAGE_GRAPHICS, PAGE_CONTROLS, PAGES };
+static const wchar_t * s_pageNames[PAGES] = { L"Game", L"Display", L"Graphics", L"Controls" };
+enum { IT_MODE = 1, IT_START, IT_CHARACTER, IT_MSAA, IT_RENDERER, IT_RESET };
+// A row: a value of a list of them, or (no value) something to press. original: what Classic fixes it at (shown
+// faint while Classic is chosen), -1 fixed at its own value, ANY not fixed. gap: space above it, between groups.
+enum { ANY = -2 };
+struct Item {
+	const wchar_t * name; int * value; int count; std::wstring (*text)(int); int original, id; float gap;
+};
+static std::vector<Item> s_pages[PAGES];
+
+// The Controls page (Modern): the keys of each of the game's controls, two at most, and which of the pad's buttons is
+// each of the game's (host/input.cpp). A box is clicked, then the key or the pad's button pressed.
+static int s_controlKeys[pads::CONTROLS][2], s_controlPad[pads::BUTTONS];
+static int s_waitRow = -1, s_waitColumn;   // the box waiting: columns 0 and 1 a key, 2 a button of the pad
+static uint16_t s_padBefore = 0xFFFF;
+
+static HWND s_window;
+static float s_scale = 1;
+static HDC s_memory;           // the window's picture
+static uint32_t * s_pixels;
+static int s_width, s_height;
+static int s_page, s_focus = -1;
+static int s_drop = -1, s_dropPick, s_dropScroll, s_dropRows;   // the open list: its row, the entry lit, the first shown
+static float s_dropWidth, s_trackY, s_trackH;
+static bool s_dragging;
+static float s_rowY[16];       // where each row was last drawn: where its list opens
+static bool s_haveGame, s_forceSetup, s_unpacking, s_playWhenUnpacked;
+static int s_progress;         // of the unpacking, in tenths of a percent
+static std::wstring s_disc;    // the disc image found beside the launcher
+// What the mouse can press, as last drawn, the later over the earlier; from s_modal on while a list is open
+enum { A_NONE, A_TAB, A_PLAY, A_ROW, A_PREV, A_NEXT, A_ROW_END, A_PICK, A_CLOSE, A_SCROLL, A_CELL, A_SETUP };
+struct Hot { float x, y, w, h; int action, a, b; };
+static std::vector<Hot> s_hots;
+static size_t s_modal;
+static Hot s_hover;
+static float s_mouseX = -1, s_mouseY = -1;
+
+static std::wstring Number(const wchar_t * format, int a, int b = 0) {
+	wchar_t text[64];
+	swprintf(text, 64, format, a, b);
+	return text;
+}
+static std::wstring ModeText(int i) { return i ? L"Classic" : L"Modern"; }
+static std::wstring OnOff(int i) { return i ? L"On" : L"Off"; }
+static std::wstring ResolutionText(int i) {
+	bool desktop = s_modes[i].first == GetSystemMetrics(SM_CXSCREEN) && s_modes[i].second == GetSystemMetrics(SM_CYSCREEN);
+	return Number(desktop ? L"%d x %d  (desktop)" : L"%d x %d", s_modes[i].first, s_modes[i].second);
+}
+static std::wstring LogicText(int i) { return Number(s_logics[i] == 60 ? L"%d Hz  (original)" : L"%d Hz", s_logics[i]); }
+static std::wstring MsaaText(int i) { return i == DLAA ? L"DLAA" : i == 0 ? L"Off" : Number(L"%dx MSAA", s_samples[i]); }
+static std::wstring ScaleText(int i) { return Number(i == 0 ? L"%d%%  (native)" : L"%d%%", s_scales[i]); }
+static std::wstring AnisotropyText(int i) { return i == 0 ? L"Off" : Number(L"%dx", s_anisotropies[i]); }
+// A distance as so many times the original's: 1x (original), 2x, ... 4.4x
+static std::wstring Times(const int * table, int i) {
+	if (i == 0) return L"1x  (original)";
+	int tenths = table[i] * 10 / table[0];
+	return tenths % 10 ? Number(L"%d.%dx", tenths / 10, tenths % 10) : Number(L"%dx", tenths / 10);
+}
+static std::wstring DrawTimes(int i) { return Times(s_draws, i); }
+static std::wstring ObjectTimes(int i) { return Times(s_objects, i); }
+static std::wstring RendererText(int i) { return i == 2 ? L"Vulkan" : i == 1 ? L"DirectX 12" : L"DirectX 11"; }
+static std::wstring StartText(int i) { return i < STARTS ? s_starts[i].name : s_missions[i - STARTS].name; }
+static std::wstring CharacterText(int i) { return s_characters[i]; }
+static std::wstring LanguageText(int i) { return s_languages[s_languagesHere[i]].name; }
+
+// The pages' rows, as the mode and the disc have them: every mission is Modern's (Classic's list ends with the stages)
+static void BuildPages() {
+	int vga = 0, english = 0;
+	for (size_t i = 0; i < s_modes.size(); i++) if (s_modes[i].first == 640 && s_modes[i].second == 480) vga = (int)i;
+	for (size_t i = 0; i < s_languagesHere.size(); i++) if (s_languagesHere[i] == 1) english = (int)i;
+	s_pages[PAGE_GAME] = {
+		{ L"Mode", &s_set.classic, 2, ModeText, ANY, IT_MODE },
+		{ L"Start In", &s_set.start, STARTS + (s_set.classic ? 0 : (int)s_missions.size()), StartText, ANY, IT_START, 12 },
+		{ L"Character", &s_set.character, (int)std::size(s_characters), CharacterText, ANY, IT_CHARACTER },
+		{ L"Language", &s_set.language, (int)s_languagesHere.size(), LanguageText, english },
+		{ L"Input Logging", &s_set.inputLog, 2, OnOff, ANY, 0, 12 },
+	};
+	s_pages[PAGE_DISPLAY] = {
+		{ L"Fullscreen", &s_set.fullscreen, 2, OnOff, ANY },
+		{ L"Screen Resolution", &s_set.resolution, (int)s_modes.size(), ResolutionText, vga },
+		{ L"Renderer", &s_set.renderer, 3, RendererText, -1, IT_RENDERER },
+		{ L"VSync", &s_set.vsync, 2, OnOff, 0 },
+		{ L"HDR", &s_set.hdr, 2, OnOff, 0 },
+		{ L"Update Rate", &s_set.logic, (int)std::size(s_logics), LogicText, 0 },
+	};
+	s_pages[PAGE_GRAPHICS] = {
+		{ L"Anti-aliasing", &s_set.msaa, DLAA + 1, MsaaText, 0, IT_MSAA },
+		{ L"Render Scale", &s_set.scale, (int)std::size(s_scales), ScaleText, 0 },
+		{ L"Anisotropic Filtering", &s_set.anisotropy, ANISOTROPIES, AnisotropyText, 0 },
+		{ L"Draw Distance", &s_set.draw, DRAWS, DrawTimes, 0 },
+		{ L"Object Draw Distance", &s_set.objects, OBJECTS, ObjectTimes, 0 },
+		{ L"Visibility List", &s_set.visibility, 2, OnOff, 1 },
+		{ L"Fog", &s_set.fog, 2, OnOff, 1 },
+	};
+	s_pages[PAGE_CONTROLS] = {
+		{ L"Freelook", &s_set.freeLook, 2, OnOff, 0 },
+		{ L"Reset Controls", nullptr, 0, nullptr, -1, IT_RESET },
+	};
+}
+
+static std::vector<Item> & Items() { return s_pages[s_page]; }
+
+// Whether a row can't be changed now: Classic fixes it, or it is the character with no stage to start in
+static bool Locked(const Item & item) {
+	if (s_set.classic && item.original != ANY) return true;
+	return item.id == IT_CHARACTER && (s_set.start < START_STAGES || (s_set.classic && s_set.start >= STARTS));
+}
+
+// What a row shows: its value, or the original's while Classic fixes it
+static int Shown(const Item & item) {
+	if (!item.value) return 0;
+	int value = s_set.classic && item.original >= 0 ? item.original : *item.value;
+	return value >= 0 && value < item.count ? value : 0;
+}
+
+static void Redraw() { InvalidateRect(s_window, nullptr, FALSE); }
+
+static void DefaultControls() {
+	memcpy(s_controlKeys, pads::DEFAULT_KEYS, sizeof s_controlKeys);
+	for (int i = 0; i < pads::BUTTONS; i++) s_controlPad[i] = i;
+}
+
+static void CloseDrop() {
+	s_drop = -1;
+	s_dragging = false;
+}
+
+// A row's new value. The mode's rebuilds the rows (the item is not to be used after).
+static void Set(Item & item, int value) {
+	if (Locked(item) || !item.value || value < 0 || value >= item.count) return;
+	*item.value = value;
+	// DLAA is the D3D12 renderer's: choosing it chooses D3D12, and another renderer leaves it
+	if (item.id == IT_MSAA && value == DLAA) s_set.renderer = 1;
+	if (item.id == IT_RENDERER && value != 1 && s_set.msaa == DLAA) s_set.msaa = 0;
+	if (item.id == IT_MODE) {
+		CloseDrop();
+		s_waitRow = -1;
+		BuildPages();
+	}
+}
+
+// ---- the game's text font
+// Its two pages (12 by 7 cells of 21 by 34 texels on a 256 texel page, white with the letter in the alpha), from hd/,
+// where the release has them redrawn large. A character's cell is its place in ASCII from '!', which has no backslash
+// and ends at 'z'. Most characters are their whole cell wide; the narrow ones below start at a texel of the page and
+// have a width (g_latinWidths). Text is drawn at 0.76 of the cell, each character 4 units closer than its width, and a
+// space is 0.532 of a cell (CTextRenderer::LayOut). Without hd/, the text is Windows' own.
+static std::vector<BYTE> s_sheet[2];
+static int s_sheetSide;
+struct Face { int cell, side; std::vector<BYTE> alpha[2]; };   // the pages at one size: cell pixels a cell's height
+static std::vector<Face> s_faces;
+static const struct { wchar_t code; short start, width; } s_narrow[] = {
+	{ 33, 4, 13 }, { 39, 129, 11 }, { 49, 89, 14 }, { 58, 25, 13 }, { 59, 46, 13 }, { 73, 88, 13 }, { 102, 170, 19 },
+	{ 105, 235, 13 }, { 106, 1, 17 }, { 108, 46, 13 },
+	{ 44, 232, 12 }, { 46, 22, 12 } };   // and here the comma and the full stop, a whole cell wide in the game: 4. 4x
+
+static bool LoadFont() {
+	static const wchar_t * names[2] = { L"6fd1bba934f5c9ee", L"ba8795473a6be39d" };
+	for (int page = 0; page < 2; page++) {
+		WIN32_FIND_DATAW found;
+		HANDLE search = FindFirstFileW((s_folder + L"hd\\" + names[page] + L"*.png").c_str(), &found);
+		if (search == INVALID_HANDLE_VALUE) return false;
+		FindClose(search);
+		Bitmap image((s_folder + L"hd\\" + found.cFileName).c_str());
+		int side = (int)image.GetWidth();
+		if (image.GetLastStatus() != Ok || side < 256 || side != (int)image.GetHeight() || (page && side != s_sheetSide)) return false;
+		BitmapData data;
+		Rect all(0, 0, side, side);
+		if (image.LockBits(&all, ImageLockModeRead, PixelFormat32bppARGB, &data) != Ok) return false;
+		s_sheet[page].resize((size_t)side * side);
+		for (int y = 0; y < side; y++) {
+			const BYTE * row = (const BYTE *)data.Scan0 + y * data.Stride;
+			for (int x = 0; x < side; x++) s_sheet[page][(size_t)y * side + x] = row[x * 4 + 3];
+		}
+		image.UnlockBits(&data);
+		s_sheetSide = side;
+	}
+	return true;
+}
+
+// The pages shrunk to a size, each pixel the mean of the page under it
+static Face & FaceOf(int cell) {
+	for (Face & face : s_faces) if (face.cell == cell) return face;
+	Face face;
+	face.cell = cell;
+	double k = cell * 256.0 / (34.0 * s_sheetSide);   // pixels of the face a pixel of the page
+	face.side = (int)ceil(s_sheetSide * k);
+	std::vector<int> from(face.side + 1);
+	for (int i = 0; i <= face.side; i++) from[i] = (std::min)(s_sheetSide, (int)(i / k + 0.5));
+	for (int page = 0; page < 2; page++) {
+		face.alpha[page].resize((size_t)face.side * face.side);
+		for (int y = 0; y < face.side; y++) {
+			int y0 = from[y], y1 = (std::max)(y0 + 1, from[y + 1]);
+			for (int x = 0; x < face.side; x++) {
+				int x0 = from[x], x1 = (std::max)(x0 + 1, from[x + 1]), sum = 0, count = 0;
+				for (int sy = y0; sy < y1 && sy < s_sheetSide; sy++)
+					for (int sx = x0; sx < x1 && sx < s_sheetSide; sx++) sum += s_sheet[page][(size_t)sy * s_sheetSide + sx], count++;
+				face.alpha[page][(size_t)y * face.side + x] = count ? (BYTE)(sum / count) : 0;
+			}
+		}
+	}
+	s_faces.push_back(std::move(face));
+	return s_faces.back();
+}
+
+static HFONT WindowsFont(int cell) {
+	static std::vector<std::pair<int, HFONT>> fonts;
+	for (auto & f : fonts) if (f.first == cell) return f.second;
+	HFONT font = CreateFontW(-cell * 7 / 10, 0, 0, 0, FW_SEMIBOLD, TRUE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+	fonts.push_back({ cell, font });
+	return font;
+}
+
+static uint32_t Mix(uint32_t under, uint32_t over, int alpha) {   // alpha of 256
+	uint32_t rb = ((under & 0xFF00FF) * (256 - alpha) + (over & 0xFF00FF) * alpha) >> 8 & 0xFF00FF;
+	uint32_t g = ((under & 0x00FF00) * (256 - alpha) + (over & 0x00FF00) * alpha) >> 8 & 0x00FF00;
+	return rb | g;
+}
+
+// A line of text in the window's pixels from (x, y), cell pixels a cell's height; returns its width. Not drawn if
+// alpha is 0 (its width alone).
+static float Line(const std::wstring & text, float x, int y, int cell, uint32_t colour, int alpha) {
+	if (s_sheet[0].empty()) {
+		HGDIOBJ before = SelectObject(s_memory, WindowsFont(cell));
+		SIZE size = {};
+		GetTextExtentPoint32W(s_memory, text.c_str(), (int)text.size(), &size);
+		if (alpha) {
+			uint32_t c = Mix(s_pixels[(size_t)(std::min)(s_height - 1, (std::max)(0, y)) * s_width + (std::min)(s_width - 1, (std::max)(0, (int)x))], colour, alpha);
+			SetBkMode(s_memory, TRANSPARENT);
+			SetTextColor(s_memory, RGB(c >> 16 & 255, c >> 8 & 255, c & 255));
+			TextOutW(s_memory, (int)x, y + cell / 8, text.c_str(), (int)text.size());
+		}
+		SelectObject(s_memory, before);
+		return (float)size.cx;
+	}
+	const Face & face = FaceOf(cell);
+	float texel = cell / 34.0f, unit = cell / (34 * 0.76f), pen = x;
+	for (wchar_t c : text) {
+		if (c == L' ') { pen += 21 * 0.532f * unit; continue; }
+		if (c < 0x21 || c > 0x7A || c == L'\\') c = L'?';
+		int glyph = c - 0x21 - (c > L'\\'), page = glyph / 84, row = glyph % 84 / 12, column = glyph % 12;
+		float start = column * 21.f, width = 21;
+		for (auto & n : s_narrow) if (n.code == c) start = n.start, width = n.width;
+		if (alpha) {
+			int sx = (int)(start * texel + 0.5f), sy = row * cell, dx = (int)(pen + 0.5f), wide = (int)ceilf(width * texel);
+			for (int j = 0; j < cell; j++) {
+				int py = y + j;
+				if (py < 0 || py >= s_height) continue;
+				const BYTE * from = &face.alpha[page][(size_t)(sy + j) * face.side];
+				uint32_t * to = s_pixels + (size_t)py * s_width;
+				for (int i = 0; i < wide; i++) {
+					int px = dx + i, a = sx + i < face.side ? from[sx + i] : 0;
+					if (a && px >= 0 && px < s_width) to[px] = Mix(to[px], colour, (a * alpha + 128) >> 8);
+				}
+			}
+		}
+		pen += width * texel - 4 * unit;
+	}
+	return pen - x + (text.empty() ? 0 : 4 * unit - 3 * texel);   // the last character's own width, less its cell's empty edge
+}
+
+// ---- drawing, in the window's units
+
+static int Cell(float size) { return (int)(size * s_scale + 0.5f); }
+
+static float Width(const std::wstring & text, float size) { return Line(text, 0, 0, Cell(size), 0, 0) / s_scale; }
+
+// Text from (x, y), its cell's height size: align 0 from x, 1 centred on it, 2 ending at it. Cut to limit wide, if
+// one is given, with dots. Returns its width.
+static float Text(std::wstring text, float x, float y, float size, uint32_t colour = BLACK, float alpha = 1, int align = 0, float limit = 0) {
+	float width = Width(text, size);
+	if (limit > 0 && width > limit) {
+		while (!text.empty() && Width(text + L"...", size) > limit) text.pop_back();
+		text += L"...";
+		width = Width(text, size);
+	}
+	if (align) x -= align == 1 ? width / 2 : width;
+	Line(text, x * s_scale, (int)(y * s_scale + 0.5f), Cell(size), colour, (int)(alpha * 256));
+	return width;
+}
+
+static void Fill(float x, float y, float w, float h, uint32_t colour, float alpha = 1) {
+	int x0 = (std::max)(0, (int)(x * s_scale + 0.5f)), x1 = (std::min)(s_width, (int)((x + w) * s_scale + 0.5f));
+	int y0 = (std::max)(0, (int)(y * s_scale + 0.5f)), y1 = (std::min)(s_height, (int)((y + h) * s_scale + 0.5f));
+	if (x1 <= x0 && w > 0) x1 = (std::min)(s_width, x0 + 1);   // a hairline is a pixel at least
+	if (y1 <= y0 && h > 0) y1 = (std::min)(s_height, y0 + 1);
+	for (int py = y0; py < y1; py++)
+		for (int px = x0; px < x1; px++) s_pixels[(size_t)py * s_width + px] = Mix(s_pixels[(size_t)py * s_width + px], colour, (int)(alpha * 256));
+}
+
+// Something the mouse can press; true while the mouse is on it
+static bool Hit(float x, float y, float w, float h, int action, int a = 0, int b = 0) {
+	s_hots.push_back({ x, y, w, h, action, a, b });
+	return s_hover.action == action && s_hover.a == a && s_hover.b == b;
+}
+
+static int HoverRow() { return s_drop < 0 && s_hover.action >= A_ROW && s_hover.action < A_ROW_END ? s_hover.a : -1; }
+
+// The row that is lit: the one under the mouse, else the one chosen with the keys
+static int Chosen() { return s_drop >= 0 ? s_drop : HoverRow() >= 0 ? HoverRow() : s_hover.action == A_NONE || s_hover.action == A_PLAY ? s_focus : -1; }
+
+// The ground: the load screen's yellow over orange, the orange bars along its top, the lighter band low down
+static void DrawGround() {
+	Fill(0, 0, W, H, ORANGE);
+	Fill(0, 0, W - 80, 250, YELLOW);
+	Fill(200, 250, W - 280, BOX_Y + BOX_H + 16 - 250, YELLOW);
+	static const float bars[][2] = { { 124, 30 }, { 264, 5 }, { 479, 55 }, { 548, 25 } };
+	for (auto & bar : bars) Fill(bar[0], 0, bar[1], 38, ORANGE);
+	Fill(60, 462, W - 140, 18, BAND);
+}
+
+// The black bar across the top, a block and two slivers before it as on the load screen, with what it says in white
+static float DrawBar() {
+	Fill(40, 48, 42, 24, BLACK);
+	Fill(90, 48, 4, 24, BLACK);
+	Fill(98, 48, 10, 24, BLACK);
+	Fill(116, 48, 494, 24, BLACK);
+	return 124;
+}
+
+// The pages' names in the bar, the one shown white
+static void DrawTabs() {
+	float x = DrawBar();
+	for (int i = 0; i < PAGES; i++) {
+		float width = Width(s_pageNames[i], 22);
+		bool hot = Hit(x - 10, 44, width + 20, 32, A_TAB, i);
+		Text(s_pageNames[i], x, 49, 22, hot ? YELLOW : i == s_page ? WHITE : GREY);
+		x += width + 24;
+	}
+}
+
+// A box as the load screen's message box: teal, with a black edge
+static void Box(float x, float y, float w, float h) {
+	Fill(x, y, w, h, BLACK);
+	Fill(x + EDGE, y + EDGE, w - 2 * EDGE, h - 2 * EDGE, TEAL);
+}
+
+// A page's rows: the name, the value after it; the chosen one white on a black band, with arrows either side of
+// its value
+struct Column { float x, value, y, pitch, size, right, band, bandWidth; };
+static const Column s_column = { 66, 390, 100, 26, 22, 744, BOX_X + EDGE, BOX_W - 2 * EDGE },
+                    s_controlColumn = { 526, 664, 270, 22, 18, 748, 518, BOX_X + BOX_W - EDGE - 518 };
+
+static void DrawRows(const Column & c) {
+	std::vector<Item> & items = Items();
+	float y = c.y;
+	int chosen = Chosen();
+	for (int i = 0; i < (int)items.size(); i++) {
+		Item & item = items[i];
+		y += item.gap;
+		if (i < (int)std::size(s_rowY)) s_rowY[i] = y;
+		bool locked = Locked(item), on = chosen == i;
+		uint32_t colour = on ? WHITE : BLACK;
+		float alpha = locked ? 0.4f : 1, top = y + (c.pitch - c.size) / 2;
+		Hit(c.band, y, c.bandWidth, c.pitch, A_ROW, i);
+		if (on) Fill(c.band, y, c.bandWidth, c.pitch, BLACK);
+		Text(item.name, c.x, top, c.size, colour, alpha);
+		if (item.value) {
+			int value = Shown(item);
+			float width = Text(item.text(value), c.value, top, c.size, colour, alpha, 0, c.right - c.value - c.size);
+			if (on && !locked && s_drop < 0) {
+				float left = c.value - c.size * 0.9f, right = c.value + width + c.size * 0.3f;
+				bool down = Hit(left - 4, y, c.size * 0.9f, c.pitch, A_PREV, i), up = Hit(right - 4, y, c.size * 0.9f, c.pitch, A_NEXT, i);
+				Text(L"<", left, top, c.size, down ? YELLOW : WHITE, value > 0 ? 1 : 0.35f);
+				Text(L">", right, top, c.size, up ? YELLOW : WHITE, value < item.count - 1 ? 1 : 0.35f);
+			}
+		}
+		y += c.pitch;
+	}
+}
+
+static void DrawCell(float x, float y, float width, int row, int column, const std::wstring & text, bool locked) {
+	bool waiting = s_waitRow == row && s_waitColumn == column, hot = !locked && Hit(x - 4, y, width, 17.5f, A_CELL, row, column);
+	if (waiting || hot) Fill(x - 4, y, width, 17.5f, BLACK);
+	Text(waiting ? L"Press..." : text, x, y, 18, waiting ? YELLOW : hot ? WHITE : BLACK, locked || (text == L"-" && !waiting && !hot) ? 0.4f : 1, 0, width - 6);
+}
+
+// The Controls page: the pad's buttons on the left (two keys and the controller's button of each), the sticks' eight
+// directions on the right (two keys of each). Classic has the usual ones, fixed.
+static void DrawControls() {
+	bool locked = s_set.classic != 0;
+	static const struct { const wchar_t * text; float x; } heads[] = {
+		{ L"Xbox", 58 }, { L"Key", 208 }, { L"2nd Key", 296 }, { L"Controller", 368 }, { L"Stick", 526 }, { L"Key", 632 }, { L"2nd Key", 688 } };
+	for (auto & h : heads) Text(h.text, h.x, 94, 15, BLACK, 0.55f);
+	for (int i = 0; i < pads::CONTROLS; i++) {
+		bool stick = i >= pads::BUTTONS;
+		float x = stick ? 526.f : 58.f, y = 111 + (stick ? i - pads::BUTTONS : i) * 17.5f;
+		Text(pads::CONTROL_NAMES[i], x, y, 18, BLACK, locked ? 0.4f : 1);
+		for (int column = 0; column < 2; column++)
+			DrawCell((stick ? 632.f : 208.f) + column * (stick ? 56.f : 88.f), y, column ? (stick ? 62.f : 70.f) : (stick ? 56.f : 88.f), i, column,
+			         KeyName(locked ? pads::DEFAULT_KEYS[i][column] : s_controlKeys[i][column]), locked);
+		if (!stick) DrawCell(368, y, 150, i, 2, pads::BUTTON_NAMES[locked ? i : s_controlPad[i]], locked);
+	}
+	DrawRows(s_controlColumn);
+}
+
+// No disc yet: where it goes, in place of the pages
+static void DrawSetup() {
+	Text(s_unpacking ? L"Unpacking, hold on" : s_disc.empty() ? L"Pick a disc image, already" : L"Disc image found", DrawBar(), 49, 22, WHITE);
+	if (!s_unpacking) Hit(BOX_X, BOX_Y, BOX_W, BOX_H, A_SETUP);
+	if (s_unpacking) {
+		Text(Number(L"Unpacking  %d%%", s_progress / 10), 66, 104, 24);
+		Fill(66, 144, 668, 14, DEEP);
+		Fill(66, 144, 668 * s_progress / 1000.f, 14, BLACK);
+	} else if (!s_disc.empty()) {
+		Text(s_disc.substr(s_disc.find_last_of(L'\\') + 1), 66, 104, 24, BLACK, 1, 0, 660);
+		Text(L"Press Unpack.", 66, 134, 24);
+	} else {
+		Text(L"Drop your Jet Set Radio Future disc image here,", 66, 104, 24);
+		Text(L"or click to pick it.", 66, 134, 24);
+		Text(L"An Xbox ISO, any release.", 66, 176, 18, BLACK, 0.55f);
+	}
+}
+
+// The black bar at the bottom: Play
+static void DrawPlay() {
+	const wchar_t * play = s_unpacking ? L"Wait" : s_haveGame ? L"Play" : s_disc.empty() ? L"Add Disc" : L"Unpack";
+	bool hot = Hit(W - 280, 414, 240, 44, A_PLAY) && !s_unpacking;
+	Fill(W - 280, 414, 240, 44, BLACK);
+	Text(play, W - 160, 416, 40, s_unpacking ? GREY : hot ? YELLOW : WHITE, 1, 1);
+	if (*JET2PC_VERSION) Text(L"Jet2PC  v" JET2PC_WVERSION, 40, 428, 15, BLACK, 0.55f);
+}
+
+// The open list of a row's values, in a box of its own over the other; a click outside closes it
+static void DrawDrop() {
+	Item & item = Items()[s_drop];
+	const Column & c = s_page == PAGE_CONTROLS ? s_controlColumn : s_column;
+	const float pitch = 24, size = 22;
+	s_dropRows = (std::min)(item.count, 14);
+	s_dropScroll = (std::max)(0, (std::min)(s_dropScroll, item.count - s_dropRows));
+	bool bar = item.count > s_dropRows;
+	float w = (std::min)(W - 48, (std::max)(c.right - c.value + 40, s_dropWidth + 56)), h = s_dropRows * pitch + 2 * EDGE + 8;
+	float x = (std::max)(24.f, (std::min)(c.value - 24, W - 24 - w)), y = s_rowY[s_drop] + c.pitch / 2 - h / 2;
+	y = (std::max)(12.f, (std::min)(y, H - 12 - h));
+	s_modal = s_hots.size();
+	Hit(0, 0, W, H, A_CLOSE);
+	Box(x, y, w, h);
+	for (int n = 0; n < s_dropRows; n++) {
+		int i = s_dropScroll + n;
+		float top = y + EDGE + 4 + n * pitch, wide = w - 2 * EDGE - (bar ? 14 : 0);
+		Hit(x + EDGE, top, wide, pitch, A_PICK, i);
+		if (i == s_dropPick) Fill(x + EDGE, top, wide, pitch, BLACK);
+		Text(item.text(i), x + EDGE + 14, top + 1, size, i == s_dropPick ? WHITE : BLACK, 1, 0, wide - 22);
+	}
+	if (bar) {
+		s_trackY = y + EDGE + 4, s_trackH = h - 2 * EDGE - 8;
+		Hit(x + w - EDGE - 14, y, 14 + EDGE, h, A_SCROLL);
+		Fill(x + w - EDGE - 9, s_trackY, 4, s_trackH, DEEP);
+		Fill(x + w - EDGE - 9, s_trackY + s_trackH * s_dropScroll / item.count, 4, s_trackH * s_dropRows / item.count, BLACK);
+	}
+}
+
+static void Render() {
+	s_hots.clear();
+	s_modal = 0;
+	DrawGround();
+	Box(BOX_X, BOX_Y, BOX_W, BOX_H);
+	if (!s_haveGame || s_forceSetup) DrawSetup();
+	else {
+		DrawTabs();
+		if (s_page == PAGE_CONTROLS) DrawControls();
+		else DrawRows(s_column);
+	}
+	DrawPlay();
+	if (s_drop >= 0) DrawDrop();
+}
+
+// ---- what the mouse, the keys and the pad do
+
+// What the mouse is on now; a change is drawn
+static void FindHover() {
+	Hot now = {};
+	for (size_t i = s_hots.size(); i-- > s_modal;) {
+		const Hot & h = s_hots[i];
+		if (s_mouseX >= h.x && s_mouseX < h.x + h.w && s_mouseY >= h.y && s_mouseY < h.y + h.h) { now = h; break; }
+	}
+	if (now.action == s_hover.action && now.a == s_hover.a && now.b == s_hover.b) return;
+	s_hover = now;
+	if (now.action == A_PICK) s_dropPick = now.a;
+	Redraw();
+}
+
+static void OpenDrop(int index) {
+	Item & item = Items()[index];
+	if (!item.value || Locked(item) || index >= (int)std::size(s_rowY)) return;
+	s_focus = s_drop = index;
+	s_dropPick = Shown(item);
+	s_dropScroll = s_dropPick - 6;
+	s_dropWidth = 0;   // as wide as its longest entry
+	for (int i = 0; i < item.count; i++) s_dropWidth = (std::max)(s_dropWidth, Width(item.text(i), 22));
+}
+
+// The list's entry lit, kept in sight
+static void DropPick(int pick) {
+	Item & item = Items()[s_drop];
+	s_dropPick = (std::max)(0, (std::min)(pick, item.count - 1));
+	if (s_dropPick < s_dropScroll) s_dropScroll = s_dropPick;
+	if (s_dropPick >= s_dropScroll + s_dropRows) s_dropScroll = s_dropPick - s_dropRows + 1;
+}
+
+static void DragScroll() {
+	if (s_drop < 0 || s_trackH <= 0) return;
+	Item & item = Items()[s_drop];
+	s_dropScroll = (int)((s_mouseY - s_trackY) / s_trackH * item.count - s_dropRows / 2.f + 0.5f);
+	s_dropScroll = (std::max)(0, (std::min)(s_dropScroll, item.count - s_dropRows));
+}
+
+static void ShowPage(int page) {
+	s_page = (page + PAGES) % PAGES;
+	s_focus = -1;
+	CloseDrop();
+	s_waitRow = -1;
+}
+
+// A row's value a step down or up (the arrows, the D-pad)
+static void Step(int index, int by) {
+	std::vector<Item> & items = Items();
+	if (index < 0 || index >= (int)items.size()) return;
+	Set(items[index], Shown(items[index]) + by);
+}
+
+static void Play(HWND window);
+static void StartUnpack(HWND window, const std::wstring & disc, bool play);
+
+// A click, Space or the pad's A on a row: its list, or for one of two values the other
+static void Activate(int index) {
+	std::vector<Item> & items = Items();
+	if (index < 0 || index >= (int)items.size()) return;
+	Item & item = items[index];
+	s_focus = index;
+	if (item.id == IT_RESET && !Locked(item)) DefaultControls();
+	else if (item.count == 2) Set(item, !Shown(item));
+	else OpenDrop(index);
+}
+
+static void MoveFocus(int by) {
+	int count = (int)Items().size();
+	if (!count || !s_haveGame) return;
+	s_focus = s_focus < 0 ? (by > 0 ? 0 : count - 1) : (s_focus + by + count) % count;
+}
+
+static void Click(HWND window, const Hot & hot) {
+	if (hot.action != A_CELL) s_waitRow = -1;
+	switch (hot.action) {
+	case A_TAB: ShowPage(hot.a); break;
+	case A_PLAY: Play(window); break;
+	case A_ROW: Activate(hot.a); break;
+	case A_PREV: s_focus = hot.a; Step(hot.a, -1); break;
+	case A_NEXT: s_focus = hot.a; Step(hot.a, 1); break;
+	case A_PICK: Set(Items()[s_drop], hot.a); CloseDrop(); break;
+	case A_CLOSE: CloseDrop(); break;
+	case A_SCROLL: s_dragging = true; SetCapture(window); DragScroll(); break;
+	case A_CELL:
+		s_waitRow = hot.a, s_waitColumn = hot.b;
+		s_padBefore = 0xFFFF;
+		break;
+	case A_SETUP: {
+		std::wstring disc = s_disc.empty() ? ChooseDisc(window) : s_disc;
+		if (!disc.empty()) StartUnpack(window, disc, false);
+		break;
+	}
+	}
+}
+
+static void Key(HWND window, int key) {
+	if (s_waitRow >= 0) {   // the key for the box that waits; Esc leaves it
+		if (s_waitColumn < 2 && key != VK_ESCAPE && key > 0 && key < 256) s_controlKeys[s_waitRow][s_waitColumn] = key;
+		else if (key != VK_ESCAPE) return;
+		s_waitRow = -1;
+		return;
+	}
+	if (s_drop >= 0) {
+		switch (key) {
+		case VK_UP: DropPick(s_dropPick - 1); break;
+		case VK_DOWN: DropPick(s_dropPick + 1); break;
+		case VK_PRIOR: DropPick(s_dropPick - s_dropRows); break;
+		case VK_NEXT: DropPick(s_dropPick + s_dropRows); break;
+		case VK_HOME: DropPick(0); break;
+		case VK_END: DropPick(1 << 20); break;
+		case VK_RETURN: case VK_SPACE: Set(Items()[s_drop], s_dropPick); CloseDrop(); break;
+		case VK_ESCAPE: CloseDrop(); break;
+		}
+		return;
+	}
+	bool shift = GetKeyState(VK_SHIFT) < 0, control = GetKeyState(VK_CONTROL) < 0;
+	switch (key) {
+	case VK_UP: MoveFocus(-1); break;
+	case VK_DOWN: MoveFocus(1); break;
+	case VK_TAB:
+		if (control) ShowPage(s_page + (shift ? -1 : 1));
+		else MoveFocus(shift ? -1 : 1);
+		break;
+	case VK_LEFT: Step(s_focus, -1); break;
+	case VK_RIGHT: Step(s_focus, 1); break;
+	case VK_PRIOR: ShowPage(s_page - 1); break;
+	case VK_NEXT: ShowPage(s_page + 1); break;
+	case VK_SPACE: if (s_focus >= 0) Activate(s_focus); break;
+	case VK_RETURN: Play(window); break;
+	case VK_ESCAPE: PostMessageW(window, WM_CLOSE, 0, 0); break;
+	}
+}
+
+// The pads, thirty times a second: the button for the box that waits, else the window's own controls while it is
+// the one in front
+static void Pad(HWND window) {
+	uint16_t now = 0, buttons = 0;
+	for (int port = 0; port < 4; port++) {
+		pads::State state = pads::Read(port);
+		buttons |= state.buttons;
+		if (state.ly > 20000) now |= 1 << pads::UP;
+		if (state.ly < -20000) now |= 1 << pads::DOWN;
+		if (state.lx < -20000) now |= 1 << pads::LEFT;
+		if (state.lx > 20000) now |= 1 << pads::RIGHT;
+	}
+	now |= buttons;
+	uint16_t pressed = now & ~s_padBefore;
+	s_padBefore = now;
+	if (!pressed || GetForegroundWindow() != window) return;
+	auto down = [pressed](int button) { return (pressed & 1 << button) != 0; };
+	if (s_waitRow >= 0) {
+		if (s_waitColumn != 2) return;
+		for (int b = 0; b < pads::BUTTONS; b++) {   // the buttons alone, not the stick read as the D-pad above
+			if (!(pressed & buttons & 1 << b)) continue;
+			if (s_waitRow < pads::BUTTONS) s_controlPad[s_waitRow] = b;
+			s_waitRow = -1;
+			break;
+		}
+	} else if (s_drop >= 0) {
+		if (down(pads::UP)) DropPick(s_dropPick - 1);
+		if (down(pads::DOWN)) DropPick(s_dropPick + 1);
+		if (down(pads::A)) Set(Items()[s_drop], s_dropPick), CloseDrop();
+		else if (down(pads::B)) CloseDrop();
+	} else {
+		if (down(pads::UP)) MoveFocus(-1);
+		if (down(pads::DOWN)) MoveFocus(1);
+		if (down(pads::LEFT)) Step(s_focus, -1);
+		if (down(pads::RIGHT)) Step(s_focus, 1);
+		if (down(pads::LB) || down(pads::LT)) ShowPage(s_page - 1);
+		if (down(pads::RB) || down(pads::RT)) ShowPage(s_page + 1);
+		if (down(pads::A)) Activate(s_focus < 0 ? 0 : s_focus);
+		if (down(pads::START)) { Play(window); return; }
+	}
+	Redraw();
+}
+
+// ---- the settings, to and from jsrf.ini
+
+static void LoadSettings(const Options & o) {
+	Settings & s = s_set;
+	s = {};
+	s.classic = o.authentic;
+	// the saved size, else the largest that fits in it
+	for (size_t i = 0; i < s_modes.size(); i++)
+		if (s_modes[i].first <= o.width && s_modes[i].second <= o.height) s.resolution = (int)i;
+	s.fullscreen = o.fullscreen;
+	for (int i = 0; i < (int)std::size(s_logics); i++) if (s_logics[i] == o.logic) s.logic = i;
+	s.vsync = o.vsync;
+	s.hdr = o.hdr;
+	for (int i = 0; i < (int)std::size(s_samples); i++) if (s_samples[i] <= o.msaa) s.msaa = i;
+	if (o.dlaa && o.renderer == 1) s.msaa = DLAA;
+	for (int i = 0; i < (int)std::size(s_scales); i++) if (s_scales[i] <= o.scale) s.scale = i;
+	for (int i = 0; i < ANISOTROPIES; i++) if (s_anisotropies[i] <= o.anisotropy) s.anisotropy = i;
+	for (int i = 0; i < DRAWS; i++) if (s_draws[i] == o.draw) s.draw = i;
+	for (int i = 0; i < OBJECTS; i++) if (s_objects[i] == o.objects) s.objects = i;
+	s.fog = !o.noFog;
+	s.renderer = o.renderer;
+	s.visibility = o.visibilityList;
+	s.inputLog = o.inputLog;
+	s.freeLook = o.freeLook;
+	s.start = o.start >= 0 && o.start < STARTS ? o.start : 0;
+	for (size_t i = 0; i < s_missions.size(); i++)
+		if (o.start >= STARTS && s_missions[i].chapter == o.missionChapter && s_missions[i].mission == o.missionNumber) s.start = STARTS + (int)i;
+	s.character = o.character >= 0 && o.character < (int)std::size(s_characters) ? o.character : 0;
+	// the saved language if the disc has it, else English, else the disc's first
+	for (size_t i = 0; i < s_languagesHere.size(); i++) if (s_languagesHere[i] == 1) s.language = (int)i;
+	for (size_t i = 0; i < s_languagesHere.size(); i++) if (s_languagesHere[i] == o.language) s.language = (int)i;
+	// the controls, as host/input.cpp reads them
+	DefaultControls();
+	const char * p = o.keys.c_str();
+	for (int i = 0; i < pads::CONTROLS && p && *p; i++) {
+		int first = 0, second = 0;
+		sscanf(p, "%d:%d", &first, &second);
+		s_controlKeys[i][0] = first > 0 && first < 256 ? first : 0;
+		s_controlKeys[i][1] = second > 0 && second < 256 ? second : 0;
+		p = strchr(p, ',');
+		if (p) p++;
+	}
+	p = o.pad.c_str();
+	for (int i = 0; i < pads::BUTTONS && p && *p; i++) {
+		int from = atoi(p);
+		if (from >= 0 && from < pads::BUTTONS) s_controlPad[i] = from;
+		p = strchr(p, ',');
+		if (p) p++;
+	}
+}
+
+// Writes jsrf.ini as the window has it; Classic leaves Modern's settings as they were chosen. start is where this run
+// starts (an entry of the Start In list).
+static bool Save(Options & o, int & start) {
+	const Settings & s = s_set;
+	o = Read();
+	o.authentic = s.classic != 0;
+	o.width = s_modes[s.resolution].first;
+	o.height = s_modes[s.resolution].second;
+	o.logic = s_logics[s.logic];
+	o.draw = s_draws[s.draw];
+	o.objects = s_objects[s.objects];
+	o.freeLook = s.freeLook != 0;
+	o.noFog = !s.fog;
+	o.visibilityList = s.visibility != 0;
+	o.anisotropy = s_anisotropies[s.anisotropy];
+	o.dlaa = s.msaa == DLAA;
+	if (!o.dlaa) o.msaa = s_samples[s.msaa];
+	o.scale = s_scales[s.scale];
+	o.vsync = s.vsync != 0;
+	o.hdr = s.hdr != 0;
+	if (s.language >= 0 && s.language < (int)s_languagesHere.size()) o.language = s_languagesHere[s.language];
+	o.renderer = s.renderer;
+	if (o.dlaa && !o.authentic) o.renderer = 1;
+	o.fullscreen = s.fullscreen != 0;
+	o.inputLog = s.inputLog != 0;
+	o.character = s.character;
+	start = s.start;
+	if (start < 0 || start >= STARTS + (int)s_missions.size() || (o.authentic && start >= STARTS)) start = 0;
+	if (start >= STARTS) {   // one of the list of every mission (Modern)
+		o.start = STARTS;
+		o.missionChapter = s_missions[start - STARTS].chapter;
+		o.missionNumber = s_missions[start - STARTS].mission;
+	} else if (!o.authentic || o.start < STARTS) {   // Classic leaves a mission Modern chose as it is
+		o.start = start;
+		o.missionChapter = -1;
+	}
+	bool usualKeys = !memcmp(s_controlKeys, pads::DEFAULT_KEYS, sizeof s_controlKeys), usualPad = true;
+	o.keys.clear();
+	o.pad.clear();
+	for (int i = 0; i < pads::CONTROLS && !usualKeys; i++)
+		o.keys += std::to_string(s_controlKeys[i][0]) + ":" + std::to_string(s_controlKeys[i][1]) + (i + 1 < pads::CONTROLS ? "," : "");
+	for (int i = 0; i < pads::BUTTONS; i++) usualPad = usualPad && s_controlPad[i] == i;
+	for (int i = 0; i < pads::BUTTONS && !usualPad; i++) o.pad += std::to_string(s_controlPad[i]) + (i + 1 < pads::BUTTONS ? "," : "");
+	return Write(o);
+}
+
+static void StartUnpack(HWND window, const std::wstring & disc, bool play) {
+	if (s_unpacking) return;
+	s_unpacking = true;
+	s_playWhenUnpacked = play;
+	s_progress = 0;
+	s_disc = disc;
+	CloseDrop();
+	SetWindowTextW(window, L"Unpacking your disc image...");
+	HANDLE thread = CreateThread(nullptr, 0, UnpackThread, new UnpackJob{ disc, window }, 0, nullptr);
+	if (thread) CloseHandle(thread);
+	Redraw();
+}
+
+static void Play(HWND window) {
+	if (s_unpacking) return;
+	if (!HaveGame()) {
+		std::wstring disc = FindDisc();
+		if (disc.empty()) disc = ChooseDisc(window);
+		if (!disc.empty()) StartUnpack(window, disc, true);
+		return;
+	}
+	Options o;
+	int start;
+	if (!Save(o, start)) {
+		MessageBoxW(window, L"Could not write jsrf.ini.", L"Jet Set Radio Future", MB_ICONERROR);
+		return;
+	}
+	if (start >= START_STAGES) {
+		wchar_t value[32];
+		if (start >= STARTS) swprintf(value, 32, L"%d,%d,%d", o.missionChapter, o.missionNumber, o.character);
+		else swprintf(value, 32, L"%d,%d,%d", s_starts[start].chapter, s_starts[start].mission, o.character);
+		SetEnvironmentVariableW(L"JSRF_START", value);
+	} else {
+		SetEnvironmentVariableW(L"JSRF_START", start == START_TITLE ? L"title" : nullptr);
+	}
+	std::wstring name = o.authentic ? L"jsrf_x86.exe" : L"jsrf.exe";
+	std::wstring exe = s_folder + name;
+	STARTUPINFOW si = { sizeof si };
+	PROCESS_INFORMATION pi;
+	if (!CreateProcessW(exe.c_str(), nullptr, nullptr, nullptr, FALSE, 0, nullptr, s_folder.c_str(), &si, &pi)) {
+		MessageBoxW(window, (L"Could not start " + name + L".").c_str(), L"Jet Set Radio Future", MB_ICONERROR);
+		return;
+	}
+	CloseHandle(pi.hThread);
+	CloseHandle(pi.hProcess);
+	DestroyWindow(window);
+}
+
+// Whether the disc is unpacked, else the disc image beside the launcher
+static void LookForGame() {
+	s_haveGame = HaveGame();
+	s_disc = s_haveGame ? L"" : FindDisc();
+}
+
+static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+	switch (message) {
+	case WM_PAINT: {
+		PAINTSTRUCT paint;
+		HDC dc = BeginPaint(window, &paint);
+		Render();
+		BitBlt(dc, 0, 0, s_width, s_height, s_memory, 0, 0, SRCCOPY);
+		EndPaint(window, &paint);
+		FindHover();   // what was drawn may have moved under the mouse
+		return 0;
+	}
+	case WM_ERASEBKGND:
+		return 1;
+	case WM_TIMER:
+		Pad(window);
+		return 0;
+	case WM_MOUSEMOVE: {
+		s_mouseX = (short)LOWORD(lparam) / s_scale, s_mouseY = (short)HIWORD(lparam) / s_scale;
+		TRACKMOUSEEVENT track = { sizeof track, TME_LEAVE, window };
+		TrackMouseEvent(&track);
+		if (s_dragging) DragScroll(), Redraw();
+		FindHover();
+		return 0;
+	}
+	case WM_MOUSELEAVE:
+		s_mouseX = s_mouseY = -1;
+		FindHover();
+		return 0;
+	case WM_LBUTTONDOWN:
+	case WM_LBUTTONDBLCLK:
+		s_mouseX = (short)LOWORD(lparam) / s_scale, s_mouseY = (short)HIWORD(lparam) / s_scale;
+		FindHover();
+		Click(window, s_hover);
+		if (IsWindow(window)) Redraw();
+		return 0;
+	case WM_LBUTTONUP:
+		if (s_dragging) ReleaseCapture();
+		s_dragging = false;
+		return 0;
+	case WM_RBUTTONDOWN:   // a key's box: no key
+		if (s_hover.action == A_CELL && s_hover.b < 2) s_controlKeys[s_hover.a][s_hover.b] = 0;
+		s_waitRow = -1;
+		Redraw();
+		return 0;
+	case WM_MOUSEWHEEL:
+		if (s_drop >= 0) {
+			s_dropScroll -= GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA * 3;
+			Redraw();
+		}
+		return 0;
+	case WM_KEYDOWN:
+	case WM_SYSKEYDOWN:
+		if (message == WM_SYSKEYDOWN && s_waitRow < 0) break;   // Alt+F4 and the like, unless a box waits for a key
+		Key(window, (int)wparam);
+		if (IsWindow(window)) Redraw();
+		return 0;
+	case WM_DROPFILES: {
+		wchar_t path[MAX_PATH];
+		if (DragQueryFileW((HDROP)wparam, 0, path, MAX_PATH)) {
+			if (HaveGame()) MessageBoxW(window, L"The game is already unpacked. Press Play.", L"Jet Set Radio Future", MB_OK);
+			else StartUnpack(window, path, false);
+		}
+		DragFinish((HDROP)wparam);
+		return 0;
+	}
+	case WM_UNPACK_PROGRESS:
+		s_progress = (int)wparam;
+		Redraw();
+		return 0;
+	case WM_UNPACK_DONE:
+		s_unpacking = false;
+		SetWindowTextW(window, L"Jet Set Radio Future");
+		LookForGame();
+		if (!lparam) {
+			GiveIcons(window);
+			FindMissions();
+			s_set.language = 0;
+			for (size_t i = 0; i < s_languagesHere.size(); i++) if (s_languagesHere[i] == 1) s_set.language = (int)i;
+			BuildPages();
+		}
+		Redraw();
+		if (lparam) MessageBoxW(window, (const wchar_t *)lparam, L"Jet Set Radio Future", MB_ICONERROR);
+		else if (s_playWhenUnpacked) Play(window);
+		return 0;
+	case WM_CLOSE: {
+		if (s_unpacking) return 0;  // the unpack finishes first, or game.partial is left half written
+		Options o;
+		int start;
+		Save(o, start);
+		break;
+	}
+	case WM_DESTROY:
+		PostQuitMessage(0);
+		return 0;
+	}
+	return DefWindowProcW(window, message, wparam, lparam);
+}
+
+// For looking at the window without opening it (as tools/test.py does the game): with JSRF_LAUNCHER_SHOT=file.png the
+// launcher draws itself into that file and ends. JSRF_LAUNCHER_VIEW="page list classic setup x y" picks what is drawn:
+// the page, the row whose list is open (-1 none), Classic, the no-disc screen (2: unpacking, 3: no disc image found),
+// and where the mouse is. JSRF_LAUNCHER_SCALE is the display's scale to draw at, in percent.
+static bool Shoot(HBITMAP bitmap) {
+	wchar_t path[MAX_PATH], view[64];
+	if (!GetEnvironmentVariableW(L"JSRF_LAUNCHER_SHOT", path, MAX_PATH)) return false;
+	int page = 0, list = -1, classic = s_set.classic, setup = 0, x = -1, y = -1;
+	if (GetEnvironmentVariableW(L"JSRF_LAUNCHER_VIEW", view, 64)) swscanf(view, L"%d %d %d %d %d %d", &page, &list, &classic, &setup, &x, &y);
+	s_set.classic = classic;
+	BuildPages();
+	ShowPage(page);
+	s_forceSetup = setup != 0;
+	if (setup == 2) s_unpacking = true, s_progress = 420;
+	if (setup == 3) s_disc.clear(), s_haveGame = false;
+	s_mouseX = (float)x, s_mouseY = (float)y;
+	for (int pass = 0; pass < 3; pass++) {   // the first finds what is under the mouse, the second opens the list
+		Render();
+		FindHover();
+		if (pass == 0 && list >= 0 && list < (int)Items().size()) OpenDrop(list);
+	}
+	Bitmap image(bitmap, nullptr);
+	UINT count = 0, size = 0;
+	GetImageEncodersSize(&count, &size);
+	std::vector<BYTE> buffer(size);
+	ImageCodecInfo * codecs = (ImageCodecInfo *)buffer.data();
+	GetImageEncoders(count, size, codecs);
+	for (UINT i = 0; i < count; i++)
+		if (!wcscmp(codecs[i].MimeType, L"image/png")) image.Save(path, &codecs[i].Clsid, nullptr);
+	return true;
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *, int show) {
 	SetProcessDPIAware();
-	INITCOMMONCONTROLSEX controls = { sizeof controls, ICC_PROGRESS_CLASS };
-	InitCommonControlsEx(&controls);
+	pads::Load();
 	s_folder = Folder();
-	if (Update()) return 0;
+	bool shooting = GetEnvironmentVariableW(L"JSRF_LAUNCHER_SHOT", nullptr, 0) != 0;
+	if (!shooting && Update()) return 0;
+	GdiplusStartupInput startup;
+	ULONG_PTR token;
+	GdiplusStartup(&token, &startup, nullptr);   // for the font's pages, which are PNGs
+	if (!LoadFont()) s_sheet[0].clear();
+
 	FindModes();
+	FindMissions();
 	Options o = Read();
 	if (!o.width) {
 		o.width = GetSystemMetrics(SM_CXSCREEN);
 		o.height = GetSystemMetrics(SM_CYSCREEN);
 	}
+	LoadSettings(o);
+	BuildPages();
+	LookForGame();
 
 	HDC screen = GetDC(nullptr);
-	int dpi = GetDeviceCaps(screen, LOGPIXELSY);
+	s_scale = GetDeviceCaps(screen, LOGPIXELSY) / 96.0f;
 	ReleaseDC(nullptr, screen);
-	auto px = [dpi](int n) { return MulDiv(n, dpi, 96); };
-	NONCLIENTMETRICSW metrics = { sizeof metrics };
-	SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof metrics, &metrics, 0);
-	HFONT font = CreateFontIndirectW(&metrics.lfMessageFont);
-
+	wchar_t percent[16];
+	if (shooting && GetEnvironmentVariableW(L"JSRF_LAUNCHER_SCALE", percent, 16)) s_scale = _wtoi(percent) / 100.0f;
 	WNDCLASSW wc = {};
+	wc.style = CS_DBLCLKS;
 	wc.lpfnWndProc = WindowProc;
 	wc.hInstance = instance;
 	wc.lpszClassName = L"jsrf launcher";
 	wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-	wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
-	wc.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
+	wc.hIcon = LoadIcon(wc.hInstance, MAKEINTRESOURCE(1));   // the game's title image, once GiveIcons has written it
+	if (!wc.hIcon) wc.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
 	RegisterClassW(&wc);
 	DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-	RECT rect = { 0, 0, px(360), px(470) };
+	RECT rect = { 0, 0, (LONG)(W * s_scale + 0.5f), (LONG)(H * s_scale + 0.5f) };
+	s_width = rect.right, s_height = rect.bottom;
 	AdjustWindowRect(&rect, style, FALSE);
 	int w = rect.right - rect.left, h = rect.bottom - rect.top;
-	HWND window = CreateWindowW(wc.lpszClassName, L"Jet Set Radio Future", style, (GetSystemMetrics(SM_CXSCREEN) - w) / 2,
-	                            (GetSystemMetrics(SM_CYSCREEN) - h) / 2, w, h, nullptr, nullptr, instance, nullptr);
-
-	auto control = [&](const wchar_t * cls, const wchar_t * text, DWORD more, int x, int y, int cx, int cy, int id) {
-		HWND c = CreateWindowW(cls, text, WS_CHILD | WS_VISIBLE | more, px(x), px(y), px(cx), px(cy), window,
-		                       (HMENU)(INT_PTR)id, instance, nullptr);
-		SendMessageW(c, WM_SETFONT, (WPARAM)font, TRUE);
-		return c;
-	};
-	control(L"STATIC", L"Mode", 0, 16, 17, 100, 20, 0);
-	s_modern = control(L"BUTTON", L"Modern", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 120, 14, 100, 20, ID_MODERN);
-	s_authentic = control(L"BUTTON", L"Authentic", BS_AUTORADIOBUTTON, 224, 14, 120, 20, ID_AUTHENTIC);
-	s_modeText = control(L"STATIC", nullptr, 0, 120, 36, 224, 32, 0);
-	control(L"STATIC", L"Resolution", 0, 16, 75, 100, 20, 0);
-	s_resolution = control(L"COMBOBOX", nullptr, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 120, 72, 224, 300, ID_RESOLUTION);
-	s_freeLook = control(L"BUTTON", L"Freelook (right stick camera)", BS_AUTOCHECKBOX | WS_TABSTOP, 120, 106, 224, 20, ID_FREELOOK);
-	control(L"STATIC", L"Renderer", 0, 16, 133, 100, 20, 0);
-	s_renderer = control(L"COMBOBOX", nullptr, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 120, 130, 132, 180, ID_RENDERER);
-	s_fullscreen = control(L"BUTTON", L"Fullscreen", BS_AUTOCHECKBOX | WS_TABSTOP, 262, 133, 82, 20, ID_FULLSCREEN);
-	control(L"STATIC", L"Update rate", 0, 16, 167, 100, 20, 0);
-	s_logic = control(L"COMBOBOX", nullptr, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 120, 164, 224, 300, ID_LOGIC);
-	control(L"STATIC", L"Logic ticks per second, one frame each. Game speed is unchanged.", 0,
-	        120, 192, 224, 34, 0);
-	control(L"STATIC", L"Draw distance", 0, 16, 239, 100, 20, 0);
-	s_draw = control(TRACKBAR_CLASSW, nullptr, TBS_AUTOTICKS | WS_TABSTOP, 114, 236, 140, 26, ID_DRAW);
-	s_drawText = control(L"STATIC", nullptr, 0, 258, 239, 86, 20, 0);
-	control(L"STATIC", L"Object draw distance", 0, 16, 267, 100, 30, 0);
-	s_objectSlider = control(TRACKBAR_CLASSW, nullptr, TBS_AUTOTICKS | WS_TABSTOP, 114, 270, 140, 26, ID_OBJECTS);
-	s_objectsText = control(L"STATIC", nullptr, 0, 258, 273, 86, 20, 0);
-	s_noFog = control(L"BUTTON", L"No fog", BS_AUTOCHECKBOX | WS_TABSTOP, 120, 302, 84, 20, ID_NOFOG);
-	s_visibility = control(L"BUTTON", L"Use visibility list", BS_AUTOCHECKBOX | WS_TABSTOP, 208, 302, 136, 20, ID_VISIBILITY);
-	s_inputLog = control(L"BUTTON", L"Input logging", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 302, 100, 20, ID_INPUTLOG);
-	control(L"STATIC", L"Anisotropic filtering", 0, 16, 327, 100, 30, 0);
-	s_anisotropy = control(L"COMBOBOX", nullptr, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 120, 330, 224, 300, ID_ANISOTROPY);
-	control(L"STATIC", L"Start in", 0, 16, 367, 100, 20, 0);
-	s_start = control(L"COMBOBOX", nullptr, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 120, 364, 224, 400, ID_START);
-	control(L"STATIC", L"Character", 0, 16, 401, 100, 20, 0);
-	s_character = control(L"COMBOBOX", nullptr, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 120, 398, 224, 300, ID_CHARACTER);
-	s_status = control(L"STATIC", nullptr, 0, 16, 430, 236, 36, 0);
-	s_progress = control(PROGRESS_CLASSW, nullptr, 0, 16, 435, 236, 20, 0);
-	ShowWindow(s_progress, SW_HIDE);
-	SendMessageW(s_progress, PBM_SETRANGE32, 0, 1000);
-	s_play = control(L"BUTTON", L"Play", BS_DEFPUSHBUTTON | WS_TABSTOP, 264, 432, 80, 26, ID_PLAY);
+	HWND window = s_window = CreateWindowW(wc.lpszClassName, L"Jet Set Radio Future", style, (GetSystemMetrics(SM_CXSCREEN) - w) / 2,
+	                                       (GetSystemMetrics(SM_CYSCREEN) - h) / 2, w, h, nullptr, nullptr, instance, nullptr);
+	// the window's picture: a bitmap of its own pixels
+	BITMAPINFO info = { { sizeof(BITMAPINFOHEADER), s_width, -s_height, 1, 32, BI_RGB } };
+	s_memory = CreateCompatibleDC(nullptr);
+	HBITMAP bitmap = CreateDIBSection(s_memory, &info, DIB_RGB_COLORS, (void **)&s_pixels, nullptr, 0);
+	SelectObject(s_memory, bitmap);
+	if (Shoot(bitmap)) return 0;
 	DragAcceptFiles(window, TRUE);
-	ShowReady();
-
-	// the saved size, else the largest that fits in it
-	int pick = 0;
-	for (size_t i = 0; i < s_modes.size(); i++) {
-		wchar_t text[32];
-		swprintf(text, 32, L"%d x %d", s_modes[i].first, s_modes[i].second);
-		SendMessageW(s_resolution, CB_ADDSTRING, 0, (LPARAM)text);
-		if (s_modes[i].first <= o.width && s_modes[i].second <= o.height) pick = (int)i;
-	}
-	SendMessageW(s_resolution, CB_SETCURSEL, pick, 0);
-	SendMessageW(s_fullscreen, BM_SETCHECK, o.fullscreen ? BST_CHECKED : BST_UNCHECKED, 0);
-	SendMessageW(s_renderer, CB_ADDSTRING, 0, (LPARAM)L"D3D11");
-	SendMessageW(s_renderer, CB_ADDSTRING, 0, (LPARAM)L"Vulkan");
-	SendMessageW(s_renderer, CB_SETCURSEL, o.vulkan ? 1 : 0, 0);
-	SendMessageW(s_freeLook, BM_SETCHECK, o.freeLook ? BST_CHECKED : BST_UNCHECKED, 0);
-	SendMessageW(s_noFog, BM_SETCHECK, o.noFog ? BST_CHECKED : BST_UNCHECKED, 0);
-	SendMessageW(s_visibility, BM_SETCHECK, o.visibilityList ? BST_CHECKED : BST_UNCHECKED, 0);
-	SendMessageW(s_inputLog, BM_SETCHECK, o.inputLog ? BST_CHECKED : BST_UNCHECKED, 0);
-	int logic = 0;
-	for (int i = 0; i < (int)(sizeof s_logics / sizeof *s_logics); i++) {
-		wchar_t text[32];
-		swprintf(text, 32, s_logics[i] == 60 ? L"%d Hz (original)" : L"%d Hz", s_logics[i]);
-		SendMessageW(s_logic, CB_ADDSTRING, 0, (LPARAM)text);
-		if (s_logics[i] == o.logic) logic = i;
-	}
-	SendMessageW(s_logic, CB_SETCURSEL, logic, 0);
-	int draw = 0;
-	for (int i = 0; i < DRAWS; i++) if (s_draws[i] == o.draw) draw = i;
-	SendMessageW(s_draw, TBM_SETRANGE, TRUE, MAKELPARAM(0, DRAWS - 1));
-	SendMessageW(s_draw, TBM_SETPOS, TRUE, draw);
-	int objects = 0;
-	for (int i = 0; i < OBJECTS; i++) if (s_objects[i] == o.objects) objects = i;
-	SendMessageW(s_objectSlider, TBM_SETRANGE, TRUE, MAKELPARAM(0, OBJECTS - 1));
-	SendMessageW(s_objectSlider, TBM_SETPOS, TRUE, objects);
-	int anisotropy = 0;
-	for (int i = 0; i < ANISOTROPIES; i++) {
-		wchar_t text[32];
-		swprintf(text, 32, s_anisotropies[i] == 1 ? L"Off (original)" : L"%dx", s_anisotropies[i]);
-		SendMessageW(s_anisotropy, CB_ADDSTRING, 0, (LPARAM)text);
-		if (s_anisotropies[i] <= o.anisotropy) anisotropy = i;
-	}
-	SendMessageW(s_anisotropy, CB_SETCURSEL, anisotropy, 0);
-	ShowDraw();
-	for (const Start & start : s_starts) SendMessageW(s_start, CB_ADDSTRING, 0, (LPARAM)start.name);
-	for (const wchar_t * name : s_characters) SendMessageW(s_character, CB_ADDSTRING, 0, (LPARAM)name);
-	int starts = (int)(sizeof s_starts / sizeof *s_starts), characters = (int)(sizeof s_characters / sizeof *s_characters);
-	SendMessageW(s_start, CB_SETCURSEL, o.start >= 0 && o.start < starts ? o.start : 0, 0);
-	SendMessageW(s_character, CB_SETCURSEL, o.character >= 0 && o.character < characters ? o.character : 0, 0);
-	EnableWindow(s_character, o.start >= START_STAGES);
-	SendMessageW(o.authentic ? s_authentic : s_modern, BM_SETCHECK, BST_CHECKED, 0);
-	ShowAuthentic();
+	GiveIcons(window);
+	pads::Start();
+	SetTimer(window, 1, 33, nullptr);
 
 	ShowWindow(window, show);
 	MSG message;
 	while (GetMessageW(&message, nullptr, 0, 0)) {
-		if (IsDialogMessageW(window, &message)) continue;
 		TranslateMessage(&message);
 		DispatchMessageW(&message);
 	}

@@ -7,6 +7,7 @@
 #include <string.h>
 #include "host.h"
 #include "video.h"
+#include "net.h"
 
 struct CActBase;
 enum eGLOBAL {};
@@ -21,14 +22,35 @@ extern "C" int * HostSequenceMethod(CActBase * sequence);   // CActSequence::m_N
 
 enum {
 	GLOBAL_CHAPTER = 2, GLOBAL_MISSION = 3, GLOBAL_CHARID_P1 = 13, GLOBAL_TITLEMENUSELECTION = 460,
-	SEQUENCE_LOADLOGOS = 6, SEQUENCE_WAITLOGOS = 8, SEQUENCE_HANDLETITLEMENU = 14, SEQUENCE_STORYMISSION = 28,
+	SEQUENCE_LOADLOGOS = 6, SEQUENCE_WAITLOGOS = 8, SEQUENCE_PREPARETITLE = 10, SEQUENCE_HANDLETITLEMENU = 14,
+	SEQUENCE_STORYMISSION = 28, TITLE_VSMENU = 2,
 };
+
+// A network session (host/net.cpp) is the versus mode and nothing else: the logos become the title's VS choice, and
+// when the versus menu is left for the title the session is over. JSRF_NET_VS="mission,p1,p2,..." (a test): straight
+// into a versus mission by its number in the menu's list, with those characters.
+static void NetFlow() {
+	static int step;
+	if (!g_lpActMan) return;
+	CActBase * sequence = g_lpActMan->GetAction((eACTID)0);
+	if (!sequence) return;
+	int & method = *HostSequenceMethod(sequence);
+	if (step == 0 && method == SEQUENCE_LOADLOGOS) {
+		g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_TITLEMENUSELECTION, TITLE_VSMENU);
+		method = SEQUENCE_HANDLETITLEMENU;
+		step = 1;
+	} else if (step == 1 && method == SEQUENCE_PREPARETITLE) {
+		step = 2;
+		net::End(nullptr);
+	}
+}
 
 // Each frame: the logos become New Game from the title, and the mission it is about to create becomes the one asked for;
 // or, without a mission, the logos are taken as shown (waiting for them to end hides the loading mark, then the title).
 void HostSkipToMission() {
 	static const char * value = getenv("JSRF_START");
 	static int step = 0, chapter = 1, mission = 0, character = 6;
+	if (net::Session()) { NetFlow(); return; }
 	if (!value || step == 2 || !g_lpActMan) return;
 	CActBase * sequence = g_lpActMan->GetAction((eACTID)0);
 	if (!sequence) return;
@@ -54,12 +76,32 @@ void HostSkipToMission() {
 	}
 }
 
+// JSRF_GLOBALDUMP=tick: the game's globals after that tick, in globals.txt (to find what differs between two runs)
+void HostDumpGlobals(unsigned long tick) {
+	static const char * at = getenv("JSRF_GLOBALDUMP");
+	if (!at || !g_lpActMan || tick != strtoul(at, nullptr, 10)) return;
+	if (FILE * file = fopen("globals.txt", "w")) {
+		for (int g = 0; g < 461; g++) fprintf(file, "%d %08lX\n", g, g_lpActMan->GetGlobal((eGLOBAL)g));
+		fclose(file);
+	}
+}
+
 // The chapter, mission and first player's character of the game's globals (input logging, host/inputlog.cpp)
 void HostWhere(int * chapter, int * mission, int * character) {
 	if (!g_lpActMan) return;
 	*chapter = (int)g_lpActMan->GetGlobal((eGLOBAL)GLOBAL_CHAPTER);
 	*mission = (int)g_lpActMan->GetGlobal((eGLOBAL)GLOBAL_MISSION);
 	*character = (int)g_lpActMan->GetGlobal((eGLOBAL)GLOBAL_CHARID_P1);
+}
+
+// The state of the game's flow input logging times presses from (host/inputlog.cpp): the main sequence's step, and
+// whether play is up (HostPlaying, below), -1 before there is any
+bool HostPlaying();
+int HostFlowState() {
+	if (!g_lpActMan) return -1;
+	CActBase * sequence = g_lpActMan->GetAction((eACTID)0);
+	int method = sequence ? *HostSequenceMethod(sequence) : -1;
+	return method * 2 + (HostPlaying() ? 1 : 0);
 }
 
 // Whether a menu of the game is up: the garage menu, character select, the save menu, the graffiti and VS menus, the
