@@ -2111,6 +2111,12 @@ void HostNetJoinGame(int n);
 void HostNetGhostSend(const NetGhostState * mine) {
 	s_mine = *mine;
 	double now = Now();
+	static int place = -2;
+	if (mine->place != place) {
+		place = mine->place;
+		if (place < 0) Log("this player is not in play");
+		else Log("this player is in chapter %d mission %d", place / 1000, place % 1000);
+	}
 	static const bool echo = getenv("JSRF_NET_ECHO") != nullptr;   // a test: another character beside this player, half a second behind
 	if (echo) {
 		NetGhostState beside = *mine;
@@ -2241,7 +2247,11 @@ int HostNetFollow(int * chapter, int * mission) {
 	for (Remote & r : s_remotes) {
 		if (r.id != 1 || r.states.empty()) continue;   // the host
 		int place = r.states.back().second.place;
-		if (place < 0 || place / 1000 > 9 || place % 1000 >= 94) return 0;
+		static int told = -2;
+		if (place != told) Log("the host says it is at %d", told = place);
+		// (94, 95 and 97 are a chapter's Garage, where a loaded game begins; 96, 98 and 99 are scenes)
+		int number = place % 1000;
+		if (place < 0 || place / 1000 > 9 || number == 96 || number >= 98) return 0;
 		wchar_t name[40];
 		swprintf(name, 40, L"Media\\Mission\\mssn%02d%02d.bin", place / 1000, place % 1000);
 		if (GetFileAttributesW((HostDataFolder() + name).c_str()) == INVALID_FILE_ATTRIBUTES) return 0;

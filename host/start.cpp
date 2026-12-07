@@ -113,6 +113,13 @@ void HostWhere(int * chapter, int * mission, int * character) {
 	*character = (int)g_lpActMan->GetGlobal((eGLOBAL)GLOBAL_CHARID_P1);
 }
 
+// Whether the game is a story's (New Game, Load Game), not the title and the demo it plays behind its menu: only then
+// is this player somewhere another can be (src/JSRF/Player/NetGhost.cpp)
+extern "C" int HostInStory(void) {
+	CActBase * sequence = g_lpActMan ? g_lpActMan->GetAction((eACTID)0) : nullptr;
+	return sequence && *HostSequenceMethod(sequence) >= SEQUENCE_STORYMISSION;   // (the title's steps are below it)
+}
+
 // The state of the game's flow input logging times presses from (host/inputlog.cpp): the main sequence's step, and
 // whether play is up (HostPlaying, below), -1 before there is any
 bool HostPlaying();

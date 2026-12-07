@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.6.2 (2026-12-07)
+
+- **Fixed:** joining a host who loaded a save sat at "Waiting for the host to start playing..." forever. You now land in the host's game.
+- **Fixed:** joining while the host was still on the title screen could start you in the wrong place. You now wait until the host is in the game.
+- **Update to play online:** multiplayer in this version only connects to other players on v0.6.2.
+
 ## v0.6.1 (2026-12-07)
 
 - **Fixed:** joining a game refused with "The host's game files are another release's." Players now join whatever disc each of them has.

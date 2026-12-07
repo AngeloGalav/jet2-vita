@@ -33,6 +33,7 @@ struct NetGhostState {
 	short rotation[48][3];
 };
 enum { GHOSTS = 28 };
+extern "C" int HostInStory(void);   // host/start.cpp
 extern "C" void HostNetGhostSend(const NetGhostState * mine);         // this game's player, each tick
 extern "C" int  HostNetGhostGet(int index, NetGhostState * theirs);   // another's, as of now; 0: nobody is that one
 
@@ -138,7 +139,8 @@ void NetGhostsTick() {
 	memset(&mine, 0, sizeof mine);
 	mine.place = -1;
 	CActBase * mission = g_lpActMan->GetAction(eACTID_MISSIONMANAGER);
-	CPlayer * me = mission ? PlayerOfState(eACTID_SOMEPLAYERSTATE_MIN) : NULL;
+	// (a story's game only: the title plays a demo behind its menu, and a joiner is put where the host says it is)
+	CPlayer * me = mission && HostInStory() ? PlayerOfState(eACTID_SOMEPLAYERSTATE_MIN) : NULL;
 	if (me) {
 		mine.place = (int)(g_lpActMan->GetGlobal(eGLOBAL_CHAPTER) * 1000 + g_lpActMan->GetGlobal((eGLOBAL)3));
 		mine.character = (int)g_lpActMan->GetGlobal(eGLOBAL_CHARID_P1);
