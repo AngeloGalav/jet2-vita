@@ -12,31 +12,19 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 *The original at 60 fps (left), Jet2PC at 240 fps (right), 1/4 speed.*
 
 
-## What it does
+## Features
 
-**480 Hz.** The game logic runs at 480 ticks a second. No interpolation. No frame generation.
-
-**Online multiplayer.** 8 players skating Tokyo together, drop in, drop out, text chat. No port forwarding.
-
-**The Xbox sound chip, rebuilt.** The game's own reverb and mixing program runs instruction by instruction on a
-DSP56300 interpreter.
-
-**HDR.** Neon, flames and sky go past white to your display's peak.
-
-**DLAA.** DLSS 4 at native resolution. Or 8x MSAA. Or 200% supersampling.
-
-**DirectX 11, DirectX 12, Vulkan.** Three renderers.
-
-**The whole city on screen.** 4x the original's draw distance. Any resolution, real widescreen.
-
-**The UI redrawn.** Font, HUD and menus rebuilt shape by shape from the original pixels. Sharp at 4K.
-
-**Classic mode.** The untouched original code, built with the Xbox's 2002 compiler, with the Xbox's Pentium III
-math reproduced to the bit.
-
-**Every disc.** USA, Europe, Japan, both Sega GT 2002 double packs. Xbox and xemu saves load.
-
-**Start anywhere.** All 174 story missions in the launcher.
+- **480 Hz.** Game logic at 480 ticks a second. No interpolation, no frame generation.
+- **Online multiplayer.** 8 players, free roam, text chat.
+- **The Xbox sound chip, emulated.** The game's own DSP effects program runs on a DSP56300 interpreter.
+- **HDR**
+- **DLAA** (DLSS 4), 8x MSAA, 200% supersampling
+- **DirectX 11, DirectX 12, Vulkan**
+- **4x draw distance**, any resolution, widescreen
+- **HD font, HUD and menus**, redrawn from the original pixels
+- **Classic mode.** The original code, built with the Xbox's 2002 compiler.
+- **Every disc.** USA, Europe, Japan, both Sega GT 2002 double packs.
+- **Mission select.** All 174 story missions.
 
 
 ## Play
