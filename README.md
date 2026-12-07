@@ -24,7 +24,6 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 - **HD font, HUD and menus**, redrawn from the original pixels
 - **Classic mode.** The original code, built with the Xbox's 2002 compiler.
 - **Every disc.** USA, Europe, Japan, both Sega GT 2002 double packs.
-- **Mission select.** All 174 story missions.
 
 
 ## Play
