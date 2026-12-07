@@ -64,7 +64,7 @@ void CPlayer::ChooseHalfpipeAction() {
 			HalfpipeAirTricks();
 		} else {
 			int target = this->downHeading;
-			this->angleY = TurnAngle(this->angleY, target, (int)(this->stats->move[this->invincible].sharpTurnRate / 60 * g_playerStep));
+			this->angleY = TurnAngle(this->angleY, target, PlayerWhole(&PlayerTickOf(this)->turnRest, this->stats->move[this->invincible].sharpTurnRate / 60));
 		}
 		this->halfpipeFrame_MAYBE = 0x77;
 	} else if (this->angleFromUp > this->stats->move[this->invincible].steerAngle) {
@@ -103,8 +103,11 @@ void CPlayer::ContinueHalfpipeSkate() {
 void CPlayer::UpdateHandplant() {
 	int first;
 	int second;
-	TakePickups();
-	FollowTagStamina();
+	// pickups and the tag are met on the 60 Hz frames, and the hold counts in them
+	if (g_playerFrame) {
+		TakePickups();
+		FollowTagStamina();
+	}
 	FindPriorityContact(&first, &second);
 	useItem(0);
 	switch (this->handplantPhase) {
@@ -115,6 +118,9 @@ void CPlayer::UpdateHandplant() {
 		}
 		break;
 	case 1: {
+		if (!g_playerFrame) {
+			break;
+		}
 		UINT frames = this->handplantFrames - 1;
 		this->handplantFrames = frames;
 		if (frames == 0 || (this->handplantHeld == 0 && frames < 174.0)) {

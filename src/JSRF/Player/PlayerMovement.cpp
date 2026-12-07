@@ -378,8 +378,16 @@ int CPlayer::MoveStep(int * angle, D3DVECTOR * from) {
 	// the move of the ground under the player is a frame's: this step takes its share
 	D3DVECTOR carried = this->triangleMove;
 	carried.x *= g_playerStep;
-	carried.y *= g_playerStep;
 	carried.z *= g_playerStep;
+	if (g_playerStep != 1.0f && !PlayerTickOf(this)->surfaceEveryTick) {
+		// an object posed once a 60 Hz frame has moved the whole of its frame's move on the frame's first tick: the
+		// rise or drop is followed whole on that tick, as on the Xbox, or the ground probe below, which reaches no
+		// further than it did there, loses a platform that descends fast (the skater left it for the air); between
+		// frames the object stands still. Along the ground the move is shared by the ticks.
+		carried.y = g_playerFrame ? carried.y : 0.0f;
+	} else {
+		carried.y *= g_playerStep;
+	}
 	PushIdentityMatrix();
 	SetTranslateTransformedCoord(&this->position.x);
 	PushMatrix();
@@ -526,7 +534,10 @@ int CPlayer::MoveAirborne(int * angle, D3DVECTOR * from) {
 	SetTranslateTransformedCoord(&this->stagePushX);
 	RotateY(this->angleY);
 	RotateX(-this->pitch);
-	SetTranslateTransformed(0.0f, this->someSpeed * g_playerStep, this->speedForwards * g_playerStep);
+	// the fall's correction for this move (PlayerFallAdd), left by UpdateAir or ApplyFallStep
+	float fallAdd = PlayerTickOf(this)->fallAdd;
+	PlayerTickOf(this)->fallAdd = 0.0f;
+	SetTranslateTransformed(0.0f, this->movementState == 2 && PlayerTickOf(this)->riseWaits ? 0.0f : (this->someSpeed + fallAdd) * g_playerStep, this->speedForwards * g_playerStep);
 	TransformVertex(&next.x, &this->somePlayerFile1[8].x);
 	PopMatrix();
 	this->triangleMove.x = 0.0f;

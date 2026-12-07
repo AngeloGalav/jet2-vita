@@ -418,7 +418,14 @@ void CPlayerInput::FillComputerInput(InputRecord * input) {
 void CPlayerInput::Exec0Default() {
 	// Between the 60 Hz frames only the pad of a player in play is read again; the cutscenes, the routes, the
 	// recordings and the replays wait for the frame, and the presses of the last one are gone
-	if (!g_tick60 && (this->state != 0 || this->controller == -1 || this->cutsceneActive_MAYBE != 0 || this->inputSkipped_MAYBE != 0)) {
+	// A frame whose input is skipped (inputSkipped_MAYBE, cleared at the end of the 60 Hz tick that obeys it) is skipped
+	// in all its ticks: read again on the ticks between, the stick came and went and came, a flick nobody made
+	CPlayer * skipper = (CPlayer *)g_lpActMan->GetAction(this->childActID);
+	if (g_tick60 && skipper != NULL) {
+		PlayerTickOf(skipper)->inputSkipped = this->inputSkipped_MAYBE;
+	}
+	if (!g_tick60 && (this->state != 0 || this->controller == -1 || this->cutsceneActive_MAYBE != 0 || this->inputSkipped_MAYBE != 0
+		|| (skipper != NULL && PlayerTickOf(skipper)->inputSkipped))) {
 		this->someButtonOrStateMask &= ~0xFF0000;
 		CPlayer * player = (CPlayer *)g_lpActMan->GetAction(this->childActID);
 		if (player != NULL) {

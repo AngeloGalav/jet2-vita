@@ -10,6 +10,44 @@ CPlayer methods (rails, walls, items, spraying).
 #include "../../MUSASHI/MMath.hpp"
 #include "PlayerTick.hpp"
 
+// The move of the ground under the player (triangleMove, triangleTurn) is that between an object's last two poses.
+// The player's code takes it as a 60 Hz frame's, which it is for an object posed on the 60 Hz frames; an object
+// posed every tick gives a tick's, made a frame's here. Which the object is shows in its poses from tick to tick:
+// posed anew on two ticks running it is posed every tick; one that moves but stood since the last tick is not.
+static void SurfaceMove(CPlayer * player, D3DVECTOR * a, D3DVECTOR * b) {
+	if (g_playerStep == 1.0f) {
+		return;
+	}
+	PlayerTickState * tick = PlayerTickOf(player);
+	BOOL same = tick->surfaceId == player->groundObjectId;
+	if (same && memcmp(a, tick->surfaceA, sizeof tick->surfaceA) == 0 && memcmp(b, tick->surfaceB, sizeof tick->surfaceB) == 0) {
+		if (memcmp(a, b, sizeof tick->surfaceA) != 0) {
+			tick->surfaceEveryTick = FALSE;
+		}
+		tick->surfacePosed = FALSE;
+	} else if (same && (memcmp(a, tick->surfaceB, sizeof tick->surfaceB) == 0 || memcmp(b, tick->surfaceA, sizeof tick->surfaceA) == 0)) {
+		if (tick->surfacePosed) {
+			tick->surfaceEveryTick = TRUE;
+		}
+		tick->surfacePosed = TRUE;
+	} else {
+		// another triangle, or another object: nothing to tell by
+		if (!same) {
+			tick->surfaceEveryTick = FALSE;
+		}
+		tick->surfacePosed = FALSE;
+	}
+	tick->surfaceId = player->groundObjectId;
+	memcpy(tick->surfaceA, a, sizeof tick->surfaceA);
+	memcpy(tick->surfaceB, b, sizeof tick->surfaceB);
+	if (tick->surfaceEveryTick) {
+		player->triangleMove.x /= g_playerStep;
+		player->triangleMove.y /= g_playerStep;
+		player->triangleMove.z /= g_playerStep;
+		player->triangleTurn = (int)(player->triangleTurn / g_playerStep);
+	}
+}
+
 #define ABS(x) ((x) < 0 ? -(x) : (x))
 
 float       __fastcall vDist(D3DVECTOR * u, D3DVECTOR * v);
@@ -1014,6 +1052,14 @@ void CPlayer::QueueCylinder() {
 	RotateZ(this->someAngleXY);
 	RotateY(this->someAngleXZ + 0x8000);
 	g_collisionManager.setupCylinderCollider(this->colliderCylinder1, this->colliderCylinderTemplate);
+	// the others read a part's offset as a 60 Hz frame's move (how hard they are hit): a tick's move, in those units
+	if (g_playerStep != 1.0f) {
+		for (UINT i = 0; i < this->colliderCylinder1->partCnt; i++) {
+			this->colliderCylinder1->parts[i].offset.x /= g_playerStep;
+			this->colliderCylinder1->parts[i].offset.y /= g_playerStep;
+			this->colliderCylinder1->parts[i].offset.z /= g_playerStep;
+		}
+	}
 	g_collisionManager.addColliderCylinderQuery(&this->cylinderQuery);
 	PopMatrix();
 }
@@ -1141,13 +1187,11 @@ int CPlayer::TagUnderPlayer(CSysTagManagerChild * tag) {
 
 // Address: 0x00089D10
 // Status: matching
-// Moves the tag on the player's back to 25 above the player.
+// Moves the tag on the player's back to 25 above the player. Every tick: the tag is drawn where it is put, and
+// nothing here counts.
 void CPlayer::PlaceBackTag() {
 	float offset[3];
 	D3DVECTOR point;
-	if (!g_playerFrame) {
-		return;
-	}
 	if (this->hasBackTag && g_lpTagManager.FindTag(this->backTagId) != NULL) {
 		if (!g_lpTagManager.IsTagActive(this->backTagId)) {
 			g_lpTagManager.SetTagActive(this->backTagId, TRUE);
@@ -1426,6 +1470,15 @@ void CPlayer::SetupSphereQuery() {
 	RotateZ(this->someAngleXY);
 	RotateY(this->someAngleXZ);
 	g_collisionManager.setupSphereCollider(this->colliderSphere1, this->colliderSphereTemplate);
+	// the others read a part's offset as a 60 Hz frame's move (a barrel is knocked over above 0.5, a player rammed
+	// above 0.69): a tick's move, in those units
+	if (g_playerStep != 1.0f) {
+		for (UINT i = 0; i < this->colliderSphere1->partCnt; i++) {
+			this->colliderSphere1->parts[i].offset.x /= g_playerStep;
+			this->colliderSphere1->parts[i].offset.y /= g_playerStep;
+			this->colliderSphere1->parts[i].offset.z /= g_playerStep;
+		}
+	}
 	g_collisionManager.addColliderSphereQuery(&this->sphereQuery);
 	PopMatrix();
 }
@@ -2020,6 +2073,7 @@ ground:
 		if (previous != NULL && tri != NULL && moved != NULL) {
 			this->MapBetweenTriangles(&this->triangleMove, previous, tri, moved);
 			this->triangleTurn = this->TriangleTurn(previous, tri, angles);
+			SurfaceMove(this, previous, tri);
 		} else {
 			this->triangleMove.x = 0.0f;
 			this->triangleMove.y = 0.0f;
@@ -2411,6 +2465,7 @@ BOOL CPlayer::LandOnGrindSurface() {
 		if (current != NULL && previous != NULL && moved != NULL) {
 			this->MapBetweenTriangles(&this->triangleMove, current, previous, moved);
 			this->triangleTurn = this->TriangleTurn(current, previous, &this->angleX);
+			SurfaceMove(this, current, previous);
 		} else {
 			this->triangleMove.x = 0.0f;
 			this->triangleMove.y = 0.0f;
@@ -3060,6 +3115,8 @@ int CPlayer::TakeStageContact(int * animation, float * speed, float scale) {
 			contact = contact->next;
 		} while (contact != NULL);
 		if (best != NULL) {
+			// a share of the overlap a frame: over the ticks of a frame that share, not that share each tick
+			scale = PlayerApproach(scale);
 			this->stagePushX = -(dir.x * depth * scale);
 			this->stagePushY = -(dir.y * depth * scale);
 			this->stagePushZ = -(dir.z * depth * scale);

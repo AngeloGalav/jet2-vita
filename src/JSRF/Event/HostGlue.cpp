@@ -58,3 +58,6 @@ extern "C" int HostHudSide(void) { return 0; }
 // the action being drawn, which the port's Action.cpp sets around each draw list (that file is not this build's)
 CActBase * g_hostDrawAction;
 #endif
+
+// The action whose draw list is being drawn, or 0: what tells one draw of a model from another's (host/device.cpp, DLAA)
+extern "C" void * HostDrawActionObject(void) { return g_hostDrawAction; }

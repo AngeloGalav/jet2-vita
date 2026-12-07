@@ -13,16 +13,15 @@ destructor (which waits for the destructor).
 #include "../Files/Files.hpp"
 #include "../../MUSASHI/MMath.hpp"
 
-struct PlayerStats;
-extern PlayerStats defaultStats_MAYBE;
-// Two vertex tables inside the block that the player's default stats open
-// Layout: stand-in (two vertex tables reached at byte offsets into the player's default stats)
-#define g_jumpCurvePoints ((BYTE *)&defaultStats_MAYBE + 0x1E0)
-#define g_spareBlendCurvePoints_MAYBE ((BYTE *)&defaultStats_MAYBE + 0x2B0)
-// The blend curve's points, which MakeCubicCurve needs 16-byte aligned. VC7 ignores __declspec(align) on a variable
-// but keeps it on a type, so the table is the one member of an aligned union.
+// The curves' points, which MakeCubicCurve needs 16-byte aligned (CurveBase::InitKeys refuses a table that is not).
+// VC7 ignores __declspec(align) on a variable but keeps it on a type, so each table is the one member of an aligned
+// union. Jet2's jump curve and spare blend curve (data_00215790.cpp) are float tables of their own, aligned to 4:
+// CreateObjectSets copies each to an aligned table here (they were inside the default stats, aligned by chance).
 union __declspec(align(16)) BlendCurvePoints { float points[11][4]; };
+union __declspec(align(16)) JumpCurvePoints { float points[13][4]; };
 extern BlendCurvePoints g_blendCurvePointsAligned;
+static JumpCurvePoints s_jumpCurvePointsAligned;
+static BlendCurvePoints s_spareBlendCurvePointsAligned;
 
 // Slots 4 to 6 of CFallingStageObjects: not in this object's code; the linker folded
 // the bodies with the identical ones of the other event slots at 0x000AECC0,
@@ -48,9 +47,11 @@ void CFallingStageObjects::DrawListEvent(unsigned phase) {
 // Makes the three curves of the player (13, 11 and 11 points).
 void CPlayer::CreateObjectSets() {
 	this->jumpCurveCount = 13;
-	MakeCubicCurve(g_jumpCurvePoints, 16, 13, &this->jumpCurve);
+	memcpy(s_jumpCurvePointsAligned.points, g_jumpCurvePoints, sizeof(s_jumpCurvePointsAligned.points));
+	MakeCubicCurve(s_jumpCurvePointsAligned.points, 16, 13, &this->jumpCurve);
 	this->spareBlendCurveCount_MAYBE = 11;
-	MakeCubicCurve(g_spareBlendCurvePoints_MAYBE, 16, 11, &this->spareBlendCurve_MAYBE);
+	memcpy(s_spareBlendCurvePointsAligned.points, g_spareBlendCurvePoints_MAYBE, sizeof(s_spareBlendCurvePointsAligned.points));
+	MakeCubicCurve(s_spareBlendCurvePointsAligned.points, 16, 11, &this->spareBlendCurve_MAYBE);
 	this->blendCurveCount = 11;
 	MakeCubicCurve(g_blendCurvePointsAligned.points, 16, 11, &this->blendCurve);
 }

@@ -71,7 +71,7 @@ void CPlayer::SkateMoveResult3(int angle) {
 // Address: 0x000A08B0
 // Status: matching
 int CPlayer::UpdateSkateState(int variant_MAYBE) {
-	this->angleY += (int)(this->triangleTurn * g_playerStep);
+	this->angleY += PlayerWhole(&PlayerTickOf(this)->yawRest, this->triangleTurn);
 	if (this->dead != 0 && this->willPlayVictoryDance == 0) {
 		die(0x16);
 		return 1;
@@ -344,7 +344,7 @@ void CPlayer::UpdateSkate() {
 			target = ATan(local.x, local.z);
 			difference = AngleDiff(target, this->angleY);
 			SmoothStick(difference, (float)ABS(difference) / (float)MOVEROW(this)->angleLimit);
-			this->angleY = TurnAngle(this->angleY, target, (int)(0x71C * g_playerStep));
+			this->angleY = TurnAngle(this->angleY, target, PlayerWhole(&PlayerTickOf(this)->turnRest, 0x71C));
 			if (!IsTurnOverLimit()) {
 				this->turningAround_MAYBE = 0;
 			}
@@ -371,7 +371,7 @@ void CPlayer::UpdateSkate() {
 		target = ATan(local.x, local.z);
 		difference = AngleDiff(target, this->angleY);
 		SmoothStick(difference, (float)ABS(difference) / (float)MOVEROW(this)->angleLimit);
-		this->angleY = TurnAngle(this->angleY, target, (int)(0x71C * g_playerStep));
+		this->angleY = TurnAngle(this->angleY, target, PlayerWhole(&PlayerTickOf(this)->turnRest, 0x71C));
 		ApproachTargetSpeed();
 		if (this->animationLocked == 0) {
 			if (this->surfaceFlags & 0x10) {
@@ -448,7 +448,7 @@ void CPlayer::UpdateSkate() {
 							this->skateLean = -1.0f;
 						}
 					}
-					this->angleY = TurnAngle(this->angleY, target, (int)(0x111 * g_playerStep));
+					this->angleY = TurnAngle(this->angleY, target, PlayerWhole(&PlayerTickOf(this)->turnRest, 0x111));
 					this->stickReleased = 0;
 				} else {
 					if (LeanToStick()) {
@@ -467,7 +467,7 @@ void CPlayer::UpdateSkate() {
 							}
 						}
 					}
-					this->angleY += (int)(this->skateLean * -182.0f * g_playerStep);
+					this->angleY += PlayerWhole(&PlayerTickOf(this)->turnRest, this->skateLean * -182.0f);
 				}
 				if (this->speedForwards <= 0.23148148f) {
 					this->sliding = 0;
@@ -493,7 +493,7 @@ void CPlayer::UpdateSkate() {
 			}
 			difference = AngleDiff(target, this->angleY);
 			SmoothStick(difference, (float)ABS(difference) / (float)MOVEROW(this)->angleLimit);
-			this->angleY = TurnAngle(this->angleY, target, (int)(turn * 1820.0f * g_playerStep));
+			this->angleY = TurnAngle(this->angleY, target, PlayerWhole(&PlayerTickOf(this)->turnRest, turn * 1820.0f));
 			if (!IsTurnOverLimit()) {
 				this->turningAround_MAYBE = 0;
 			}
@@ -533,7 +533,7 @@ void CPlayer::UpdateSkate() {
 					this->skateLean = -1.0f;
 				}
 			}
-			this->angleY = TurnAngle(this->angleY, target, (int)(0x111 * g_playerStep));
+			this->angleY = TurnAngle(this->angleY, target, PlayerWhole(&PlayerTickOf(this)->turnRest, 0x111));
 		} else {
 			if (this->skateLean > 0.0f) {
 				this->skateLean = this->skateLean - 0.1f * g_playerStep;
@@ -547,7 +547,7 @@ void CPlayer::UpdateSkate() {
 					this->skateLean = 0.0f;
 				}
 			}
-			this->angleY += (int)(this->skateLean * -182.0f * g_playerStep);
+			this->angleY += PlayerWhole(&PlayerTickOf(this)->turnRest, this->skateLean * -182.0f);
 		}
 		if (this->speedForwards <= 0.23148148f || IsActionButtonHeld_MAYBE() != 0 || this->autoskateNoTag_MAYBE != 0) {
 			this->sliding = 0;

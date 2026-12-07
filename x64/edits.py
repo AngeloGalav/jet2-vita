@@ -4,6 +4,17 @@ them to build/src. Changes of a function written in assembly are whole functions
 changes that fit every file are X64_REWRITES of build.py."""
 
 EDITS = {
+    # The sun's glare through walls (an original bug, Modern fixes it): the line from the camera to the sun is cut into
+    # pieces, each kept as its box, and the test then ran from the box's smallest corner to its largest: the piece
+    # itself only when the sun is ahead on all three axes, else its mirror image, which can miss a wall the real line
+    # crosses. The piece is the box's diagonal toward the sun.
+    'JSRF/Effect/CLensFlare.cpp': [(
+        '			if (g_collisionManager.TraceSegment(&query->results, &query->bounds.min, &query->bounds.max, &out, 0xFFFF, -1)) {',
+        '''			D3DVECTOR from = query->bounds.min, to = query->bounds.max;
+			if (this->sunPosition.x < this->cameraPosition.x) from.x = query->bounds.max.x, to.x = query->bounds.min.x;
+			if (this->sunPosition.y < this->cameraPosition.y) from.y = query->bounds.max.y, to.y = query->bounds.min.y;
+			if (this->sunPosition.z < this->cameraPosition.z) from.z = query->bounds.max.z, to.z = query->bounds.min.z;
+			if (g_collisionManager.TraceSegment(&query->results, &from, &to, &out, 0xFFFF, -1)) {''')],
     # Getters the Xbox's linker folded into one body of another class, which build.py's x64_aliases would link to that
     # body again: it reads a member of CCarriedBall (or CSaveData), whose vtable pointer is eight bytes on x64, so it
     # reads four bytes further on than the other class has its member. Each has a body of its own here.
@@ -16,7 +27,13 @@ EDITS = {
                                           '	StageRails * GetRails() { return this->fileRails; }')],
     # the second DWORD of g_Language (videoMode): Language has no vtable, so it does not move on x64
     'JSRF/Files/Language.hpp': [("	UINT GetId_MAYBE(); // the body is CCarriedBall::GetFirstDWORDMember's, folded with it",
-                                 '	UINT GetId_MAYBE() { return ((UINT *)this)[1]; }')],
+                                 '	UINT GetId_MAYBE() { return ((UINT *)this)[1]; }'),
+                                # the language chosen in the launcher (host/window.cpp HostLanguage), English when none is:
+                                # the USA's code takes English whatever the console's language
+                                ('extern const int g_videoModeByStandard[4]; // by video standard: 2 for PAL, else 0',
+                                 'extern const int g_videoModeByStandard[4]; // by video standard: 2 for PAL, else 0\nextern "C" int HostLanguage(void);'),
+                                ('	Language() : id(eLANGUAGE_EN), reserved_MAYBE(0) {',
+                                 '	Language() : id((eLANGUAGE)HostLanguage()), reserved_MAYBE(0) {')],
     # A 32-bit pointer to a base cast straight to the class that has the base further on than its start
     # (CActBase, CPathNode): the current compiler drops the assignment in a loop (the members' walk drew the first
     # one forever, mission 6,15) or fails outright. Through a native pointer first, it is a plain cast.
@@ -60,6 +77,19 @@ EDITS = {
     ],
     # the entries compared are 32-bit pointers
     'JSRF/Stage/CSysColiManager.cpp': [
+        # the update rate: registration and collider offsets for classes that run every tick
+        ('void CSysColiManager::registerStageCollisions(CollisionsEntry * ent) {\n',
+         'void CSysColiManager::registerStageCollisions(CollisionsEntry * ent) {\n\tif (!g_tick60) return;   // registered on the 60 Hz frames, kept between them (Core/TickRate.hpp)\n'),
+        ('void CSysColiManager::registerStageGrindPath(GrindPathEntry * ent) {\n',
+         'void CSysColiManager::registerStageGrindPath(GrindPathEntry * ent) {\n\tif (!g_tick60) return;   // registered on the 60 Hz frames, kept between them (Core/TickRate.hpp)\n'),
+        ('void CSysColiManager::registerObjectCollisions(ObjectCollisionEntry * ent) {\n',
+         'void CSysColiManager::registerObjectCollisions(ObjectCollisionEntry * ent) {\n\tif (!g_tick60) return;   // registered on the 60 Hz frames, kept between them (Core/TickRate.hpp)\n'),
+        ('#include "CSysColiManager.hpp"\n',
+         '#include "CSysColiManager.hpp"\n#include "../Core/TickRate.hpp"\n'),
+        ('\t\tvDiff(&u->offset, (D3DVECTOR *)u, &previous);\n',
+         '\t\tvDiff(&u->offset, (D3DVECTOR *)u, &previous);\n\t\tif (g_colliderStep != 1.0f) u->offset.x /= g_colliderStep, u->offset.y /= g_colliderStep, u->offset.z /= g_colliderStep;   // frame units (Core/TickRate.hpp)\n'),
+        ('\t\tvDiff(&u->offset, &u->from, &previous);\n',
+         '\t\tvDiff(&u->offset, &u->from, &previous);\n\t\tif (g_colliderStep != 1.0f) u->offset.x /= g_colliderStep, u->offset.y /= g_colliderStep, u->offset.z /= g_colliderStep;   // frame units (Core/TickRate.hpp)\n'),
         ('inline BOOL SameEntries(GrindPath * * a, GrindPath * * b, UINT count) {',
          'inline BOOL SameEntries(GrindPath * __ptr32 * a, GrindPath * __ptr32 * b, UINT count) {'),
     ],
@@ -155,6 +185,9 @@ EDITS = {
     ],
     # particles: faded from 800 to 1200
     'JSRF/Effect/CParticleSystem.cpp': [
+        # the start delay counts 60 Hz frames in the draw too (g_draw60, Core/TickRate.hpp)
+        ('\tint angles[4];\n\tif (this->startDelay > 0) {\n\t\tthis->startDelay--;',
+         '\tint angles[4];\n\tif (this->startDelay > 0) {\n\t\t{ extern BOOL g_draw60; if (g_draw60) this->startDelay--; }'),
         ('#include "../Musashi.hpp"\n', '#include "../Musashi.hpp"\n#include "../Core/DrawDistance.hpp"\n'),
         ('	this->fadeNear = 800.0f;\n	this->fadeFar = 1200.0f;', '	this->fadeNear = 800.0f * DrawScale();\n	this->fadeFar = 1200.0f * DrawScale();'),
     ],
@@ -202,6 +235,79 @@ EDITS = {
     'JSRF/Sound/TrtSoundXbox.cpp': [
         ('\twsprintf(g_soundEffectFilepathBuf, "%s%s", g_soundEffectDir, g_pczSoundEffectFilenames[language][id]);',
          '\twsprintf(g_soundEffectFilepathBuf, "%s%s", g_soundEffectDir, id == 57 ? "pv_yoyob.dat" : g_pczSoundEffectFilenames[language][id]);'),
+    ],
+    # The update rate (docs/tickrate-audit, finding 5): what these advance in their draw, once a drawn frame on the Xbox,
+    # is drawn every tick here. An animation's frame takes the share of a 60 Hz frame since the last draw (g_drawStep),
+    # a count or a pulse of whole steps moves on the first draw of each 60 Hz frame alone (g_draw60); Core/TickRate.hpp.
+    'JSRF/Graffiti/GraffitiListModels.cpp': [
+        ('g_listMotion2Frame += 1.0f;',
+         '{ extern float g_drawStep; g_listMotion2Frame += g_drawStep; }'),
+        ('g_firstPointerFrame += 1.0f;',
+         '{ extern float g_drawStep; g_firstPointerFrame += g_drawStep; }'),
+        ('g_secondPointerFrame += 1.0f;',
+         '{ extern float g_drawStep; g_secondPointerFrame += g_drawStep; }'),
+        ('\tif (g_cursorPulseFalling == FALSE) {',
+         '\textern BOOL g_draw60;\n\tif (!g_draw60) {\n\t} else if (g_cursorPulseFalling == FALSE) {'),
+    ],
+    'JSRF/Graffiti/GraffitiMenu.cpp': [
+        ('g_wallMotionFrame += 1.0f;',
+         '{ extern float g_drawStep; g_wallMotionFrame += g_drawStep; }'),
+    ],
+    'JSRF/Graffiti/GraffitiMenuTypes.cpp': [
+        ('g_cursorMotionFrame_MAYBE += 1.0f;',
+         '{ extern float g_drawStep; g_cursorMotionFrame_MAYBE += g_drawStep; }'),
+        ('menu->scroll += 1.0f;',
+         '{ extern float g_drawStep; menu->scroll += g_drawStep; }'),
+        ('\tif (g_pulseRising == 0) {',
+         '\textern BOOL g_draw60;\n\tif (!g_draw60) {\n\t} else if (g_pulseRising == 0) {'),
+    ],
+    'JSRF/Graffiti/GraffitiTagEdit.cpp': [
+        ('\tif (g_cursorBlinkFalling == 0) {',
+         '\textern BOOL g_draw60;\n\tif (!g_draw60) {\n\t} else if (g_cursorBlinkFalling == 0) {'),
+        ('\tg_cursorBlinkFrame = (g_cursorBlinkFrame + 1) & 0x3F;',
+         '\tg_cursorBlinkFrame = (g_cursorBlinkFrame + (g_draw60 ? 1 : 0)) & 0x3F;'),
+    ],
+    'JSRF/Graffiti/GraffitiMenuEditor.cpp': [
+        ('\tUINT t = (this->blink + 1) & 0x1F;\n\tthis->blink = t;\n\tif (t == 0x10) {',
+         '\textern BOOL g_draw60;\n\tUINT t = (this->blink + (g_draw60 ? 1 : 0)) & 0x1F;\n\tthis->blink = t;\n\tif (t == 0x10 && g_draw60) {'),
+    ],
+    'JSRF/Graffiti/ColourPicker.cpp': [
+        ('\tif (++this->pickerBlink > 0x24) {',
+         '\textern BOOL g_draw60;\n\tif (g_draw60 && ++this->pickerBlink > 0x24) {'),
+    ],
+    'JSRF/Menu/VersusModeSelect.cpp': [
+        ('\t\tthis->frame += 0.5f;',
+         '\t\t{ extern float g_drawStep; this->frame += 0.5f * g_drawStep; }'),
+        ('\t\tif (this->fadingOut != 0) {\n\t\t\tif (this->fadeAlpha > 8) {',
+         '\t\textern BOOL g_draw60;\n\t\tif (!g_draw60) {\n\t\t} else if (this->fadingOut != 0) {\n\t\t\tif (this->fadeAlpha > 8) {'),
+    ],
+    'JSRF/Mission/CGizaProgress_MAYBE.cpp': [
+        ('\t\tthis->frame++;\n\t\tif (this->frame >= 3) {',
+         '\t\t{ extern BOOL g_draw60; if (g_draw60) this->frame++; }\n\t\tif (this->frame >= 3) {'),
+    ],
+    'JSRF/Effect/CRibbon.cpp': [
+        ('\t\t\tg_pMGameGLInterface->SetBlendFunc(0x302, 0x303);\n\t\t\taddModOrClamp(this->animation, &this->frame, 0.5f, FALSE);',
+         '\t\t\tg_pMGameGLInterface->SetBlendFunc(0x302, 0x303);\n\t\t\t{ extern float g_drawStep; addModOrClamp(this->animation, &this->frame, 0.5f * g_drawStep, FALSE); }'),
+    ],
+    'JSRF/Effect/CPlacedEffect.cpp': [
+        ('\tcase 0xD:\n\t\taddModOrClamp(this->animation, &this->frame, 0.5f, FALSE);',
+         '\tcase 0xD:\n\t\t{ extern float g_drawStep; addModOrClamp(this->animation, &this->frame, 0.5f * g_drawStep, FALSE); }'),
+    ],
+    'JSRF/Stage/CPlacedModel.cpp': [
+        ('\tthis->model->Draw(this->animation, this->frame);\n\taddModOrClamp(this->animation, &this->frame, 0.5f, FALSE);',
+         '\tthis->model->Draw(this->animation, this->frame);\n\t{ extern float g_drawStep; addModOrClamp(this->animation, &this->frame, 0.5f * g_drawStep, FALSE); }'),
+    ],
+    'JSRF/Actor/CPathEnemy.cpp': [
+        ('addModOrClamp(this->file->entries[15], &this->frame, 0.5f, FALSE);',
+         '{ extern float g_drawStep; addModOrClamp(this->file->entries[15], &this->frame, 0.5f * g_drawStep, FALSE); }'),
+    ],
+    'JSRF/Actor/HoverMember_MAYBE.cpp': [
+        ('addModOrClamp(this->file->entries[15], &this->frame, 0.5f, FALSE);',
+         '{ extern float g_drawStep; addModOrClamp(this->file->entries[15], &this->frame, 0.5f * g_drawStep, FALSE); }'),
+    ],
+    'JSRF/Player/RailModel.cpp': [
+        ('addModOrClamp(this->animation, &this->frame, 0.5f, FALSE);',
+         '{ extern float g_drawStep; addModOrClamp(this->animation, &this->frame, 0.5f * g_drawStep, FALSE); }'),
     ],
 }
 
@@ -252,6 +358,16 @@ HOOKS = {
     'MUSASHI/LinearCurve.cpp': [
         ('\t\tCopyVector16((float *)out, (const float *)this->keys);',
          '\t\tstatic const __declspec(align(16)) float origin[4] = { 0 };\n\t\tCopyVector16((float *)out, origin);'),
+    ],
+    # The European discs (and the Sega GT 2002 double pack's) have a sixth language in an event's dialogue, Italian:
+    # read as Jet2's five, the subtitles of the first event with words crashed the game. Such a section is made the
+    # five's first, where it is (host/files.cpp HostEventDialogue); the USA's and Japan's are left as they are.
+    'JSRF/Files/EventFiles.cpp': [
+        ('#include "../Core/CTextureSlots.hpp"\n',
+         '#include "../Core/CTextureSlots.hpp"\nextern "C" void __cdecl HostEventDialogue(void * section, unsigned size);   // host/files.cpp\n'),
+        ('				if (entry->size != 0) parseEventDatDialogue_LTCG(info, (UINT *)(entry + 1), this->eventState.language);',
+         '				if (entry->size != 0) HostEventDialogue(entry + 1, entry->size);\n'
+         '				if (entry->size != 0) parseEventDatDialogue_LTCG(info, (UINT *)(entry + 1), this->eventState.language);'),
     ],
     # Suspend stops the thread where it is, which can be inside the heap (host/threads.cpp HostSuspendThread)
     'MUSASHI/CAlertableThread.hpp': [
@@ -409,6 +525,14 @@ HOOKS = {
          '	UINT charId = g_lpActMan->GetGlobal(eGLOBAL_CHARID_P1);\n'
          '	this->character = charId < 24 ? someCharIdMapping[charId] : (ePLAYERCHARID)0x29;'),
     ],
+    # The versus stages' effects (effect file 5) are read with the player effects of entry 25 of g_effectPaths, which has
+    # 25: on the Xbox the word after the table, g_effectPathPtcl00_MAYBE's one path. Here the two are wherever the
+    # linker puts them, and the versus mode crashed loading its first stage. The same path, by its name.
+    'JSRF/Effect/EffectView.cpp': [
+        ('	strcpy(g_effectPathBuffer, g_effectPaths[id]);',
+         '	extern char * g_effectPathPtcl00_MAYBE[1];\n'
+         '	strcpy(g_effectPathBuffer, id == 25 ? g_effectPathPtcl00_MAYBE[0] : g_effectPaths[id]);'),
+    ],
     # The test trace (JSRF_TRACE, host/device.cpp): the first player's state once a 60 Hz frame, to compare the builds
     # and the update rates with each other: the position, the two speeds, the three angles, the movement state and the
     # game's random number. 0 while there is no player.
@@ -421,6 +545,37 @@ extern "C" int HostPlayerState(float * f, int * i) {
 	f[3] = p->speedForwards; f[4] = p->someSpeed;
 	i[0] = p->angleX; i[1] = (int)p->angleY; i[2] = p->angleZ; i[3] = (int)p->movementState; i[4] = (int)g_dwRandom;
 	return 1;
+}
+// The game's state as a hash (host/device.cpp StateHash): what a network session compares between its machines, and
+// its parts: the two random numbers, the globals, every player (position, speeds, angles, movement state, cans), the
+// count of actions
+#include "../Core/FRNG.hpp"
+static unsigned HashWords(unsigned hash, const void * data, unsigned bytes) {
+	const unsigned char * p = (const unsigned char *)data;
+	for (unsigned i = 0; i < bytes; i++) hash = (hash ^ p[i]) * 16777619u;
+	return hash;
+}
+extern "C" unsigned HostStateHash(unsigned * parts) {
+	parts[0] = parts[1] = parts[2] = parts[3] = 0;
+	if (!g_lpActMan) return 0;
+	unsigned random[2] = { g_dwRandom, g_fRng.state };
+	parts[0] = HashWords(2166136261u, random, sizeof random);
+	parts[1] = 2166136261u;
+	for (int g = 0; g < GLOBAL_CNT; g++) {
+		if (g >= eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER && g < eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + 4) continue;   // addresses
+		DWORD value = g_lpActMan->GetGlobal((eGLOBAL)g);
+		parts[1] = HashWords(parts[1], &value, sizeof value);
+	}
+	parts[2] = 2166136261u;
+	for (int id = eACTID_PLAYER_MIN; id <= eACTID_PLAYER_MAX; id++) {
+		CPlayer * p = (CPlayer *)g_lpActMan->GetAction((eACTID)id);
+		if (!p) continue;
+		float f[5] = { p->position.x, p->position.y, p->position.z, p->speedForwards, p->someSpeed };
+		int i[6] = { id, (int)p->angleX, (int)p->angleY, (int)p->angleZ, (int)p->movementState, (int)p->cans };
+		parts[2] = HashWords(HashWords(parts[2], f, sizeof f), i, sizeof i);
+	}
+	parts[3] = g_lpActMan->m_dwActCount;
+	return HashWords(2166136261u, parts, 4 * sizeof *parts);
 }
 // JSRF_CANS=n (host/device.cpp): the first player starts with n cans, so that a test can boost; 0 while there is no
 // player yet

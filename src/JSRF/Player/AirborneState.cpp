@@ -300,9 +300,16 @@ void CPlayer::UpdateAir() {
 	}
 	// The rise follows the jump curve frame by frame (the steps of a frame are shared by its ticks, MoveAirborne);
 	// the fall gains its speed tick by tick
+	PlayerTickOf(this)->riseWaits = FALSE;
+	BOOL falls = FALSE;
 	switch (this->airPhase) {
 	case 0:
 		if (!g_playerFrame) {
+			// the jump began on a tick between frames: the rise's first step is the next frame's, as on the Xbox, where
+			// the speed SetJumpCurve leaves is replaced before anything moves by it (a jump was up to 5% higher)
+			if (this->phaseFrame == 0) {
+				PlayerTickOf(this)->riseWaits = TRUE;
+			}
 			break;
 		}
 		this->airFrames++;
@@ -330,10 +337,16 @@ void CPlayer::UpdateAir() {
 	case 1:
 		this->airPhase = 2;
 		this->pitch = 0;
+		// the step of the rise's last frame is the whole frame's: the fall begins with the next frame, not the next tick
+		PlayerTickOf(this)->fallWaitFrame = this->frameCounter + 1;
 		break;
 	case 2:
-		this->someSpeed = this->someSpeed - this->fallStep * g_playerStep;
 		this->pitch = 0;
+		if (!g_playerFrame && PlayerTickOf(this)->fallWaitFrame == this->frameCounter) {
+			break;
+		}
+		this->someSpeed = this->someSpeed - this->fallStep * g_playerStep;
+		falls = TRUE;
 		break;
 	}
 	switch (this->airState) {
@@ -417,6 +430,9 @@ void CPlayer::UpdateAir() {
 	float limit = -this->stats->maxFallSpeed;
 	if (this->someSpeed < limit) {
 		this->someSpeed = limit;
+	} else if (falls) {
+		// the speed changes before the move here: this tick's move takes the correction
+		PlayerTickOf(this)->fallAdd = PlayerFallAdd(this->fallStep, -1.0f);
 	}
 	if (this->position.y > this->airTop) {
 		this->airTop = this->position.y;
@@ -445,7 +461,7 @@ void CPlayer::UpdateAir() {
 			TransformNormal(&local.x, &to.x);
 			PopMatrix();
 			int angle = ATan(local.x, local.z);
-			this->angleY = TurnAngle(this->angleY, angle, (int)(this->stats->move[this->invincible].cornering * g_playerStep));
+			this->angleY = TurnAngle(this->angleY, angle, PlayerWhole(&PlayerTickOf(this)->turnRest, this->stats->move[this->invincible].cornering));
 		} else if (StickMagnitude() > 0.5f) {
 			UINT direction = StickAngle();
 			if (this->tagOutline) {
@@ -463,10 +479,10 @@ void CPlayer::UpdateAir() {
 					}
 				}
 				if (diff < -s->move[this->invincible].turnDeadZone) {
-					this->angleY += (int)(s->move[this->invincible].cornering * g_playerStep);
+					this->angleY += PlayerWhole(&PlayerTickOf(this)->turnRest, s->move[this->invincible].cornering);
 				}
 				if (diff > s->move[this->invincible].turnDeadZone) {
-					this->angleY -= (int)(s->move[this->invincible].cornering * g_playerStep);
+					this->angleY -= PlayerWhole(&PlayerTickOf(this)->turnRest, s->move[this->invincible].cornering);
 				}
 			} else {
 				this->speedForwards = this->speedForwards - s->airBrake * g_playerStep;

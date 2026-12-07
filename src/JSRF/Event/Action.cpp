@@ -103,8 +103,10 @@ void CActBase::recursiveExec1Default() {
 		CActBase* lpSibling = lpAct->m_lpSiblingNext;
 		
 		if (lpAct->m_ActFlag & eACTFLAG_DELETE) {
-			deleteActionChild(lpAct->m_lpChild);
-			delete lpAct;
+			if (g_tick60) {   // see deleteActionChild
+				deleteActionChild(lpAct->m_lpChild);
+				delete lpAct;
+			}
 		}
 
 		else {
@@ -116,8 +118,10 @@ void CActBase::recursiveExec1Default() {
 
 			CActBase* lpChild = lpAct->m_lpChild;
 			if (lpAct->m_ActFlag & eACTFLAG_DELETE) {
-				deleteActionChild(lpChild);
-				delete lpAct;
+				if (g_tick60) {   // see deleteActionChild
+					deleteActionChild(lpChild);
+					delete lpAct;
+				}
 			}
 			
 			else if (lpChild) {
@@ -272,8 +276,10 @@ void CActBase::recursiveExec1Event() {
 		CActBase* lpSibling = lpAct->m_lpSiblingNext;
 		
 		if (lpAct->m_ActFlag & eACTFLAG_DELETE) {
-			deleteActionChild(lpAct->m_lpChild);
-			delete lpAct;
+			if (g_tick60) {   // see deleteActionChild
+				deleteActionChild(lpAct->m_lpChild);
+				delete lpAct;
+			}
 		}
 
 		else {
@@ -282,8 +288,10 @@ void CActBase::recursiveExec1Event() {
 
 			CActBase* lpChild = lpAct->m_lpChild;
 			if (lpAct->m_ActFlag & eACTFLAG_DELETE) {
-				deleteActionChild(lpChild);
-				delete lpAct;
+				if (g_tick60) {   // see deleteActionChild
+					deleteActionChild(lpChild);
+					delete lpAct;
+				}
 			}
 			
 			else if (lpChild) {
@@ -432,8 +440,10 @@ void CActBase::recursiveExec1CoveredPause() {
 		CActBase* lpSibling = lpAct->m_lpSiblingNext;
 		
 		if (lpAct->m_ActFlag & eACTFLAG_DELETE) {
-			deleteActionChild(lpAct->m_lpChild);
-			delete lpAct;
+			if (g_tick60) {   // see deleteActionChild
+				deleteActionChild(lpAct->m_lpChild);
+				delete lpAct;
+			}
 		}
 
 		else {
@@ -442,8 +452,10 @@ void CActBase::recursiveExec1CoveredPause() {
 
 			CActBase* lpChild = lpAct->m_lpChild;
 			if (lpAct->m_ActFlag & eACTFLAG_DELETE) {
-				deleteActionChild(lpChild);
-				delete lpAct;
+				if (g_tick60) {   // see deleteActionChild
+					deleteActionChild(lpChild);
+					delete lpAct;
+				}
 			}
 			
 			else if (lpChild) {
@@ -592,8 +604,10 @@ void CActBase::recursiveExec1FreezeCam() {
 		CActBase* lpSibling = lpAct->m_lpSiblingNext;
 		
 		if (lpAct->m_ActFlag & eACTFLAG_DELETE) {
-			deleteActionChild(lpAct->m_lpChild);
-			delete lpAct;
+			if (g_tick60) {   // see deleteActionChild
+				deleteActionChild(lpAct->m_lpChild);
+				delete lpAct;
+			}
 		}
 
 		else {
@@ -602,8 +616,10 @@ void CActBase::recursiveExec1FreezeCam() {
 
 			CActBase* lpChild = lpAct->m_lpChild;
 			if (lpAct->m_ActFlag & eACTFLAG_DELETE) {
-				deleteActionChild(lpChild);
-				delete lpAct;
+				if (g_tick60) {   // see deleteActionChild
+					deleteActionChild(lpChild);
+					delete lpAct;
+				}
 			}
 			
 			else if (lpChild) {
@@ -752,8 +768,10 @@ void CActBase::recursiveExec1UncoveredPause() {
 		CActBase* lpSibling = lpAct->m_lpSiblingNext;
 		
 		if (lpAct->m_ActFlag & eACTFLAG_DELETE) {
-			deleteActionChild(lpAct->m_lpChild);
-			delete lpAct;
+			if (g_tick60) {   // see deleteActionChild
+				deleteActionChild(lpAct->m_lpChild);
+				delete lpAct;
+			}
 		}
 
 		else {
@@ -762,8 +780,10 @@ void CActBase::recursiveExec1UncoveredPause() {
 
 			CActBase* lpChild = lpAct->m_lpChild;
 			if (lpAct->m_ActFlag & eACTFLAG_DELETE) {
-				deleteActionChild(lpChild);
-				delete lpAct;
+				if (g_tick60) {   // see deleteActionChild
+					deleteActionChild(lpChild);
+					delete lpAct;
+				}
 			}
 			
 			else if (lpChild) {
@@ -950,6 +970,10 @@ void CActBase::insertActionTreeSub(CActBase * lpSibling, CActBase * lpParent) {
 
 // Address: 0x00011B90
 // Status: matching
+// Port: an action flagged for deletion is freed on the 60 Hz frames alone (the g_tick60 tests in the recursiveExec1s),
+// when the collision manager has just forgotten what it registered. Freed on a tick between, by a player's pickup or
+// its own end, it stayed in the lists the collision manager walks on the ticks left of the frame. Until then it is
+// skipped with its children, as it is in the Exec0s.
 inline void CActBase::deleteActionChild(CActBase * lpChild) {
 	while (lpChild) {
 		// save pointer before deletion

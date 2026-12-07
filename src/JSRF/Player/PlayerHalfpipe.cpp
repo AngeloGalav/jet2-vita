@@ -11,7 +11,7 @@ The object after PlayerGrindView: the order the compiler emits PlayerGrindView i
 // Status: matching
 void CPlayer::SteerTowardsPipe(int turnRate) {
 	int target = this->downHeading;
-	this->angleY = TurnAngle(this->angleY, target, (int)(turnRate / 60 * g_playerStep));
+	this->angleY = TurnAngle(this->angleY, target, PlayerWhole(&PlayerTickOf(this)->turnRest, turnRate / 60));
 }
 
 // Address: 0x000987A0
@@ -130,7 +130,7 @@ void CPlayer::HalfpipeAirTricks() {
 		PopMatrix();
 		if (vNorm(&heading) > 0.1f) {
 			int target = ATan(heading.x, heading.z);
-			this->angleY = TurnAngle(this->angleY, target, (int)(turn * 1820.0f * g_playerStep));
+			this->angleY = TurnAngle(this->angleY, target, PlayerWhole(&PlayerTickOf(this)->turnRest, turn * 1820.0f));
 		}
 		int diff = AngleDiff(this->angleY, this->downHeading);
 		if (diff < 0) {
@@ -352,6 +352,9 @@ void CPlayer::UpdateAirTricks() {
 	float fastest = -this->stats->maxFallSpeed;
 	if (this->someSpeed < fastest) {
 		this->someSpeed = fastest;
+	} else {
+		// the speed changes before the move here: this tick's move (MovePipeAir) takes the correction
+		PlayerTickOf(this)->fallAdd = PlayerFallAdd(this->fallStep, -1.0f);
 	}
 	if ((this->someSpeed < 0.0f ? -this->someSpeed : this->someSpeed) < this->halfpipeMinSpeed_MAYBE) {
 		int turn = AngleDiff(this->halfpipeAirYaws[0], this->halfpipeAirYaws[1]);

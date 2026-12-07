@@ -23,12 +23,15 @@ extern "C" unsigned long HostFrameNumber(void);   // host/device.cpp
 
 // The settings by number: vibration, music volume, effect volume, music shuffle, resolution, fullscreen, then the
 // launcher's graphics settings (GRAPHICS on, host/window.cpp's numbers after it): update rate, draw distance, object
-// draw distance, visibility list, fog, anisotropic filtering. They are shown in s_order: the original's three and the
-// music shuffle, then the display and graphics ones (the rows from SEE_THROUGH on, which show the game behind them).
-static const int ITEMS = 12, GRAPHICS = 6, SEE_THROUGH = 4;
-static const int s_order[ITEMS] = { 0, 1, 2, 3, 5, 4, 6, 11, 7, 8, 9, 10 };
+// draw distance, visibility list, fog, anisotropic filtering, anti-aliasing, render scale, vsync, HDR and how bright its
+// white is. They are shown in
+// s_order: the original's three and the music shuffle, then the display and graphics ones (the rows from SEE_THROUGH
+// on, which show the game behind them).
+static const int ITEMS = 17, GRAPHICS = 6, SEE_THROUGH = 4, HDR_WHITE = GRAPHICS + 10;
+static const int s_order[ITEMS] = { 0, 1, 2, 3, 5, 4, 14, 15, HDR_WHITE, 6, 12, 13, 11, 7, 8, 9, 10 };
 static const char * s_graphicsNames[ITEMS - GRAPHICS] = {
-	"Update Rate", "Draw Distance", "Object Draw Distance", "Visibility List", "Fog", "Anisotropic Filtering"
+	"Update Rate", "Draw Distance", "Object Draw Distance", "Visibility List", "Fog", "Anisotropic Filtering",
+	"Anti-aliasing", "Render Scale", "VSync", "HDR", "HDR Brightness"
 };
 static BOOL s_open;
 static int s_selected;   // a row of s_order
@@ -42,7 +45,11 @@ BOOL PauseSettingsOpen() { return s_open; }
 // that what it changes can be seen.
 BOOL PauseSettingsSeeThrough() { return s_open && s_selected >= SEE_THROUGH; }
 
+extern "C" int HostNetSession(void);   // host/net.cpp
+
 void PauseSettingsShow() {
+	// not in a network session: the settings would open on every machine, and change each one's
+	if (HostNetSession()) return;
 	s_open = TRUE;
 	s_selected = 0;
 	s_heldFor = 0;
@@ -111,8 +118,8 @@ BOOL PauseSettingsInput() {
 	if (vertical) {
 		s_selected = (s_selected + vertical + ITEMS) % ITEMS;
 		playSound(eSFXFILE_SYS, 1, NULL);
-	} else if (horizontal && (s_heldFor == 1 || s_order[s_selected] == 1 || s_order[s_selected] == 2)) {
-		Change(horizontal);   // only the volumes repeat
+	} else if (horizontal && (s_heldFor == 1 || s_order[s_selected] == 1 || s_order[s_selected] == 2 || s_order[s_selected] == HDR_WHITE)) {
+		Change(horizontal);   // only the volumes and HDR's brightness repeat
 	}
 	return TRUE;
 }
@@ -180,7 +187,7 @@ void PauseSettingsOverlay() {
 	Text(90.0f, 90.0f, 0xFFFFFFFF, 0.9f, "Settings");
 	for (int row = 0; row < ITEMS; row++) {
 		int i = s_order[row];
-		float y = 130.0f + row * 23.0f + (row >= SEE_THROUGH ? 12.0f : 0.0f);
+		float y = 122.0f + row * 17.0f + (row >= SEE_THROUGH ? 10.0f : 0.0f);
 		DWORD colour = row == s_selected ? 0xFFFFA000 : 0xFFFFFFFF;
 		const char * name = i < GRAPHICS ? g_optionsPageNames[g_Language.Get()][i] : s_graphicsNames[i - GRAPHICS];
 		char * value = i < GRAPHICS ? values[i] : nullptr;
@@ -188,9 +195,9 @@ void PauseSettingsOverlay() {
 			HostGraphicsText(i - GRAPHICS, graphics[i - GRAPHICS], sizeof graphics[0]);
 			value = graphics[i - GRAPHICS];
 		}
-		if (row == s_selected) Text(68.0f, y, colour, 0.6f, ">");
-		Text(90.0f, y, colour, 0.6f, (char *)name);
-		Text(340.0f, y, colour, 0.6f, value);
+		if (row == s_selected) Text(68.0f, y, colour, 0.52f, ">");
+		Text(90.0f, y, colour, 0.52f, (char *)name);
+		Text(340.0f, y, colour, 0.52f, value);
 	}
 	Text(90.0f, 430.0f, 0xFFFFFFFF, 0.5f, "UP/DOWN Select    LEFT/RIGHT Change    Y/B Close");
 }

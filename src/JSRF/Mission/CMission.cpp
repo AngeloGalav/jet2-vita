@@ -103,6 +103,7 @@ int  __cdecl IsWindowClearScreenGone(UINT ActID);
 #include "../Core/CTextureSlots.hpp"
 #include "../Files/Files.hpp"
 #include "../Core/KeyframeAnimation.hpp"
+void SampleCameraAnimSmooth(const CameraBlock * in, CameraAnim * anim, float frame, CameraBlock * out);   // CEventCamera.cpp
 #include "../Files/Language.hpp"
 #include "../Input/PadHost.hpp"
 void  freeCurrentFile();
@@ -7330,7 +7331,9 @@ CCharacterSelect_child::~CCharacterSelect_child() {
 // The preview camera of the character select's own child: as
 // CharPreviewTexture::Exec0Default, but the camera path is the one of the
 // linked object (+0xE28) and is advanced by 1.0 with the clamp set.
+// Every tick: the camera's path runs a frame's keys in a 60 Hz frame.
 void CCharacterSelect_child::Exec0Default() {
+	TICK_EVERY(this);
 	CCharacterSelect * select = (CCharacterSelect *)g_lpActMan->GetAction(eACTID_CHARACTERSELECT);
 	DWORD charId = g_lpActMan->GetGlobal(eGLOBAL_SOMECHARID);
 	cameraActive = 0;
@@ -7368,8 +7371,8 @@ void CCharacterSelect_child::Exec0Default() {
 		in.roll    = 0x3555;
 		in.fov    = 0;
 		if (path != NULL) {
-			SampleCameraAnim(&in, (CameraAnim *)path, cameraFrame, &out);
-			AdvanceFrame((CameraAnim *)path, &cameraFrame, 1.0f, 1);
+			SampleCameraAnimSmooth(&in, (CameraAnim *)path, cameraFrame, &out);
+			AdvanceFrame((CameraAnim *)path, &cameraFrame, 1.0f * g_step, 1);
 		} else {
 			out = in;
 		}
@@ -7499,9 +7502,13 @@ CMissionChild1Child1::~CMissionChild1Child1() {
 
 // Address: 0x00050CA0
 // Status: matching
+// Every tick, by the tick's share of a frame's move and spin (the spin's parts of a unit are carried over).
 void CMissionChild1Child1::Exec0Event() {
-	vAdd(&position, (D3DVECTOR *)direction);
-	spin[0] += 0xE38;
+	TICK_EVERY(this);
+	position.x += direction[0] * g_step;
+	position.y += direction[1] * g_step;
+	position.z += direction[2] * g_step;
+	spin[0] += TickWhole(TickRest(this, 0), 0xE38);
 }
 
 // Address: 0x00050CC0
@@ -7610,10 +7617,12 @@ CMissionChild2::~CMissionChild2() {
 // Status: matching
 // The effect rises by height, which grows by the vertical speed; the speed
 // falls by a constant each frame and the effect spins.
+// Every tick, by the tick's share of each.
 void CMissionChild2::Exec0Event() {
-	spin[0] += 0xE38;
-	height += speed;
-	speed -= 0.0038580247f;
+	TICK_EVERY(this);
+	spin[0] += TickWhole(TickRest(this, 0), 0xE38);
+	height += speed * g_step;
+	speed -= 0.0038580247f * g_step;
 }
 
 // Address: 0x00050F00
@@ -7649,7 +7658,9 @@ CMissionChild2Child::~CMissionChild2Child() {
 // The camera follows the effect of the parent: the camera path of the misc
 // file at the current frame, looking at where the parent's transform puts the
 // origin (the camera is left at the path's own direction when there is no file).
+// Every tick, as the effect it looks at moves; its path runs a frame's keys in a 60 Hz frame.
 void CMissionChild2Child::Exec1Event() {
+	TICK_EVERY(this);
 	CMissionChild2 * parent = (CMissionChild2 *)getParentAction();
 	PushIdentityMatrix();
 	SetTranslateTransformedCoord((float *)&parent->position);
@@ -7670,8 +7681,8 @@ void CMissionChild2Child::Exec1Event() {
 	in.roll    = 0x3555;
 	in.fov    = 0;
 	if (miscFile != NULL) {
-		SampleCameraAnim(&in, (CameraAnim *)miscFile, frame, &out);
-		AdvanceFrame((CameraAnim *)miscFile, &frame, 1.0f, 0);
+		SampleCameraAnimSmooth(&in, (CameraAnim *)miscFile, frame, &out);
+		AdvanceFrame((CameraAnim *)miscFile, &frame, 1.0f * g_step, 0);
 		out.direction.x = lookAt[0];
 		out.direction.y = lookAt[1];
 		out.direction.z = lookAt[2];
@@ -7796,7 +7807,10 @@ CMissionChild3Child1::~CMissionChild3Child1() {
 // object is found), reaching it after duration frames; deletes itself then.
 // The position terms are spelled t * (...) because VC7 multiplies the memory
 // operand first for (...) * inverse * t, the opposite of the original.
+// Every tick the effect is placed and t goes on by the tick's share of a frame; it ends on the 60 Hz frame it ended
+// on (the frame that takes t to the duration), so the mission's wait for it is as long at every rate.
 void CMissionChild3Child1::Exec0Event() {
+	TICK_EVERY(this);
 	CMissionChild3 * parent = (CMissionChild3 *)getParentAction();
 	D3DVECTOR goal = target;
 	CActBase * player = g_lpActMan->GetAction(parent->standIn->stateID);
@@ -7812,12 +7826,13 @@ void CMissionChild3Child1::Exec0Event() {
 		}
 	}
 	float inverse = 1.0f / duration;
-	spin[0] += 0xE38;
+	spin[0] += TickWhole(TickRest(this, 0), 0xE38);
 	position.x = t * ((goal.x - start.x) * inverse) + start.x;
 	position.y = t * ((goal.y - start.y) * inverse) + start.y;
 	position.z = t * ((goal.z - start.z) * inverse) + start.z;
-	t += 1.0f;
-	if (t >= duration) {
+	float frameEnd = t + 1.0f;
+	t += g_step;
+	if (g_frame && frameEnd >= duration) {
 		SetDelete(this);
 		SetDeleteChild(m_lpChild);
 	}
@@ -7851,7 +7866,9 @@ CMissionChild3Child2::~CMissionChild3Child2() {
 // Status: matching
 // As CMissionChild1Child2::DrawListEvent, but the camera is placed in the
 // execute pass and looks at the child 1 effect's current position.
+// Every tick, as the effect it looks at moves.
 void CMissionChild3Child2::Exec1Event() {
+	TICK_EVERY(this);
 	cameraActive = 0;
 	CMissionChild3 * parent = (CMissionChild3 *)getParentAction();
 	CActBase * player = g_lpActMan->GetAction(parent->standIn->stateID);

@@ -74,6 +74,25 @@ static void SkipPromptText() {
 	HostForceHudSide(0);
 }
 
+// port: the chat of a network game (host/net.cpp), up the left edge of the picture from above the bottom: the line
+// being typed, then the lines said, newest lowest
+extern "C" int HostNetChatLine(int line, char * text, int size, float * alpha);
+static void NetChatText() {
+	char text[128];
+	float alpha, y = 404.0f;
+	HostForceHudSide(-1);
+	for (int line = 0; line < 8; line++) {
+		if (!HostNetChatLine(line, text, sizeof text, &alpha)) {
+			if (line == 0) continue;
+			break;
+		}
+		DWORD colour = ((DWORD)(alpha * 255.0f) << 24) | (line == 0 ? 0xFFA000 : 0xFFFFFF);
+		drawText(24.0f, y, 1.1f, colour, 0.5f, 0.5f, text);
+		y -= 17.0f;
+	}
+	HostForceHudSide(0);
+}
+
 // An arc of the ring from `from` to `to` (0 to 1 round from the top, clockwise), drawn both ways round so neither
 // winding is culled
 static void SkipArc(float from, float to, D3DCOLOR colour) {
@@ -198,7 +217,7 @@ void CActMan::ActionExec() {
 		else if (this->m_bFreezeCam) this->m_lpActExecRoot->recursiveExec0FreezeCam();
 		else if (this->m_bUncoveredPause) this->m_lpActExecRoot->recursiveExec0UncoveredPause();
 		else this->m_lpActExecRoot->recursiveExec0Default();
-		g_collisionManager.calledDuringExec();
+		TickRateQueryObjects();
 		if (this->m_bCoveredPause) this->m_lpActExecRoot->recursiveExec1CoveredPause();
 		else if (this->m_bEvent) this->m_lpActExecRoot->recursiveExec1Event();
 		else if (this->m_bFreezeCam) this->m_lpActExecRoot->recursiveExec1FreezeCam();
@@ -232,6 +251,7 @@ void CActMan::ActionExec() {
 	}
 
 	g_collisionManager.calledDuringExec();
+	TickRateTraceHits();
 	g_lpTagManager.calledDuringExec();
 	g_talkRegistry.calledDuringExec();
 	g_pointRegistry.calledDuringExec();
@@ -800,6 +820,8 @@ CActRoot::~CActRoot() {
 //  4. cameras flagged eACTFLAG_NODRAWPHASE2, sorted by m_dwZSort, fog off;
 // then the plain draw list. Some camera draws call drawOne/drawTree1, others
 // the helpers behind them.
+extern "C" void HostEndScene(void);   // host/device.cpp
+
 void CActMan::drawSub() {
 	BOOL bDrewFirst = FALSE;
 	CDrawBase * lpCam;
@@ -908,6 +930,9 @@ void CActMan::drawSub() {
 	}
 	sortDrawListInline(g_lpActMan);
 
+	// port: the scene is drawn, and what is laid over it follows (host/device.cpp: DLAA smooths the scene alone)
+	HostEndScene();
+
 	// Phase 4: the sorted cameras, with fog off
 	if (nSorted > 0) {
 		g_pMGameGLInterface->clear(3);
@@ -979,6 +1004,7 @@ void CActMan::draw() {
 
 	if (!this->m_bSkipDraw) {
 		SkipPromptText();
+		NetChatText();
 		this->drawSub();
 		SkipPromptRing();
 	}
@@ -989,6 +1015,8 @@ void CActMan::draw() {
 }
 
 extern "C" int HostSkipDraw(void);   // host/device.cpp
+extern "C" void HostNetTick(void);   // host/input.cpp: a network session waits here for every player's pad of the tick
+void NetGhostsTick();                // Player/NetGhost.cpp: the other players of a network game
 
 // Address: 0x00013A80
 // Status: matching
@@ -1018,11 +1046,20 @@ void CActMan::IdleSub() {
 		m_bNoUncoveredPauseNextFrame = FALSE;
 	}
 
+	HostNetTick();
+	NetGhostsTick();
 	readInput();
 	TickRateInputRead();
 	// above the frame rate the GPU keeps up with, ticks are run without drawing them, so the game keeps its speed
-	this->m_bSkipDraw = HostSkipDraw() ? TRUE : FALSE;
+	// DrawSkip (the mission hides the frame it moves the players and the camera in) hides a 60 Hz frame: all its ticks
+	static BOOL s_hidden;
+	BOOL skip = HostSkipDraw() ? TRUE : FALSE;
+	if (g_tick60) s_hidden = FALSE;
+	this->m_bSkipDraw = FALSE;
 	this->ActionExec();
+	if (this->m_bSkipDraw) s_hidden = TRUE;
+	this->m_bSkipDraw = skip || s_hidden;
+	TickRateDraw(!this->m_bSkipDraw && this->m_DrawMode == eDRAWMODE_YES);
 	TickRateInputFrameEnd();
 
 	if (this->m_DrawMode == eDRAWMODE_YES) {

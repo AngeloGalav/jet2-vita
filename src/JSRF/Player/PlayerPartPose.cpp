@@ -8,6 +8,187 @@ The object after PlayerPartSettings: the order the compiler emits PlayerPartSett
 #include "../Files/Files.hpp"
 #include "../Core/KeyframeAnimation.hpp"
 #include "PlayerTick.hpp"
+#include "../Effect/ClothGrid_MAYBE.hpp"
+
+// The random part of a cloth's wobble is drawn once a 60 Hz frame and held for the frame's ticks: each node's swing
+// and, for a cloth of one row, the turn of its side
+struct ClothHeld {
+	const CClothGrid_MAYBE * owner;
+	float wobble[64];
+	int angle[64];
+};
+static ClothHeld s_clothHeld[48];
+static UINT s_clothNext;
+
+static ClothHeld * ClothHeldOf(const CClothGrid_MAYBE * cloth) {
+	for (UINT i = 0; i < sizeof s_clothHeld / sizeof *s_clothHeld; i++)
+		if (s_clothHeld[i].owner == cloth) return &s_clothHeld[i];
+	ClothHeld * held = &s_clothHeld[s_clothNext++ % (sizeof s_clothHeld / sizeof *s_clothHeld)];
+	memset(held, 0, sizeof *held);
+	held->owner = cloth;
+	return held;
+}
+
+// CClothGrid_MAYBE::StepNodes for a tick that is a part of a 60 Hz frame (the player's cloth and hair). The step is
+// the same in the same order; what it moves by takes the tick's share. A node's velocity stays the move of a whole
+// frame (the move since the last tick over the step), so the wobble and the winds, which go by the speed, are as
+// strong as at 60 Hz. The velocity kept from step to step (velocityScale a frame) is the share that compounds to it,
+// with the gravity that gives the same speed of fall; the anchor's pull is its share that compounds. The links,
+// the rows' spacing and the spheres are put right every tick, as they are every frame at 60 Hz.
+static void StepClothTick(CClothGrid_MAYBE * cloth) {
+	D3DVECTOR4 winds[2];
+	MGLROTATE rotation;
+	D3DVECTOR4 delta;
+	D3DVECTOR4 side;
+	ClothGridNode_MAYBE * node;
+	UINT row;
+	UINT i;
+	UINT k;
+	float step = g_playerStep;
+	ClothHeld * held = ClothHeldOf(cloth);
+	StoreMatrix(cloth->matrix);
+	for (i = 0; i < cloth->model->matrixCount; i++) {
+		PushMatrix();
+		SetTranslateTransformedCoord(&cloth->model->meshes[i].nodeMatrix.m[0]);
+		TransformVertex(&cloth->nodes[i].anchor.x, NULL);
+		TransformNormal(&cloth->nodes[i].up.x, &cloth->nodes[i].alongDir.x);
+		TransformNormal(&winds[0].x, &cloth->winds[0].x);
+		TransformNormal(&winds[1].x, &cloth->winds[1].x);
+		PopMatrix();
+		if (cloth->flags & 1) {
+			cloth->nodes[i].position = cloth->nodes[i].anchor;
+			cloth->nodes[i].previous = cloth->nodes[i].anchor;
+		}
+	}
+	if ((cloth->flags & 1) == 0) {
+		float kept = cloth->velocityScale;
+		float gravity = cloth->gravity * step;
+		if (kept > 0.0f && kept < 1.0f) {
+			float keptTick = (float)pow((double)kept, (double)step);
+			gravity = cloth->gravity * (kept / (1.0f - kept)) * (1.0f - keptTick) / keptTick;
+			kept = keptTick;
+		}
+		float pull = PlayerApproach(cloth->anchorPull);
+		node = cloth->nodes;
+		node->position = node->anchor;
+		node++;
+		if (g_playerFrame) {
+			cloth->wobblePhase += 0x800;
+		}
+		int phase = cloth->wobblePhase;
+		UINT free = 0;
+		for (row = 0; row < cloth->rows; row++) {
+			node->position = node->anchor;
+			node++;
+			for (UINT column = 1; column < cloth->columns; column++, free++) {
+				float * wobble = &held->wobble[free & 63];
+				int * angle = &held->angle[free & 63];
+				node->velocity.y -= gravity;
+				vAddProd(&node->position, &node->velocity, kept * step);
+				float speed = vNorm(&node->velocity);
+				if (g_playerFrame) {
+					phase += rint(FRandom() * 16384.0f);
+					*wobble = Sin(phase);
+				}
+				float swing = (float)column * *wobble;
+				float amount = (float)(swing * cloth->wobbleStrength) * speed * speed * step;
+				if (cloth->rows > 1) {
+					TransformNormal(&side.x, &node->normal.x);
+				} else {
+					D3DVECTOR up = node->up;
+					if (up.z != 0.0f) {
+						side.x = 1.0f;
+						side.y = 1.0f;
+						side.z = -((up.x + up.y) / up.z);
+					} else if (up.y != 0.0f) {
+						side.x = 1.0f;
+						side.z = 1.0f;
+						side.y = -((up.z + up.x) / up.y);
+					} else {
+						side.y = 1.0f;
+						side.z = 1.0f;
+						side.x = -((up.z + up.y) / up.x);
+					}
+					vNormalized((D3DVECTOR *)&side, (D3DVECTOR *)&side);
+					rotation.axis[0] = up.x;
+					rotation.axis[1] = up.y;
+					rotation.axis[2] = up.z;
+					if (g_playerFrame) {
+						*angle = rint(FRandom() * 32768.0f);
+					}
+					rotation.angle = *angle;
+					PushIdentityMatrix();
+					Rotate(&rotation);
+					TransformNormal(&side.x, &side.x);
+					PopMatrix();
+				}
+				vAddProd(&node->position, (D3DVECTOR *)&side, amount);
+				vDiff((D3DVECTOR *)&delta, &node->anchor, &node->position);
+				vAddProd(&node->position, (D3DVECTOR *)&delta, pull);
+				if (row == 0) {
+					vAddProd(&node->position, (D3DVECTOR *)&winds[0], speed * cloth->windStrength * step);
+				} else if (row == cloth->rows - 1) {
+					vAddProd(&node->position, (D3DVECTOR *)&winds[1], speed * cloth->windStrength * step);
+				}
+				node++;
+			}
+		}
+		node = cloth->nodes + 1;
+		for (row = 0; row < cloth->rows; row++) {
+			for (UINT column = 0; column < cloth->columns - 1; column++) {
+				vDiff((D3DVECTOR *)&delta, &node[1].position, &node->position);
+				float length = node[1].alongLength;
+				vMultNorm((D3DVECTOR *)&delta, (D3DVECTOR *)&delta, length);
+				vSum(&node[1].position, &node->position, (D3DVECTOR *)&delta);
+				node++;
+			}
+			node++;
+		}
+		node = cloth->nodes + 1;
+		for (row = 0; row < cloth->rows - 1; row++) {
+			node++;
+			for (UINT column = 1; column < cloth->columns; column++) {
+				vDiff((D3DVECTOR *)&delta, &node[cloth->columns].position, &node->position);
+				float length = vNormalizedEx((D3DVECTOR *)&delta, (D3DVECTOR *)&delta);
+				if (length != 0.0f) {
+					length = (length - node->downLength) * 0.5f;
+					vAddProd(&node->position, (D3DVECTOR *)&delta, length);
+					vAddProd(&node[cloth->columns].position, (D3DVECTOR *)&delta, -length);
+				}
+				node++;
+			}
+		}
+		for (k = 0; k < cloth->vectorCount; k++) {
+			ProgressMesh * mesh = cloth->model->meshes + 1;
+			node = cloth->nodes + 1;
+			for (row = 0; row < cloth->rows; row++) {
+				node++;
+				mesh++;
+				for (UINT column = 1; column < cloth->columns; column++) {
+					float radius = mesh->sphere.w + cloth->vectors[k].w;
+					if (vDist(&node->position, (D3DVECTOR *)&cloth->vectors[k]) < radius) {
+						vDiff((D3DVECTOR *)&delta, &node->position, (D3DVECTOR *)&cloth->vectors[k]);
+						vMultNorm((D3DVECTOR *)&delta, (D3DVECTOR *)&delta, radius);
+						vSum(&node->position, (D3DVECTOR *)&cloth->vectors[k], (D3DVECTOR *)&delta);
+					}
+					node++;
+					mesh++;
+				}
+			}
+		}
+		node = cloth->nodes;
+		for (i = 0; i < cloth->model->matrixCount; i++) {
+			node->velocity.x = (node->position.x - node->previous.x) / step;
+			node->velocity.y = (node->position.y - node->previous.y) / step;
+			node->velocity.z = (node->position.z - node->previous.z) / step;
+			node->previous = node->position;
+			node++;
+		}
+	} else {
+		cloth->flags &= ~1;
+	}
+	cloth->vectorCount = 0;
+}
 
 #define ABS(x) ((x) < 0 ? -(x) : (x))
 void __stdcall DrawPointForAction(int point);
@@ -40,13 +221,10 @@ void PointDrawAction::DrawListDefault(unsigned phase) {
 // 0xD8 (0xDA when the character has none) that the skating states play
 // (pose, currentPose, previousPose and the scratch poses up to 0x9BC) and puts the first of
 // them on the model.
-#define PART_AT(offset) ((PlayerPart *)((BYTE *)this->parts + (offset)))
-// Each field reads the part through this->parts again: stores through *slot can alias
-// the player's part pointer, so the original reloads parts after each store.
-// Caching that pointer changes both those loads and register allocation throughout.
 // Address: 0x0009CC40
 // Status: matching
-// Quality: stand-in (the parts stepped by their size through a byte offset cast)
+// Each field reads the part through this->parts again: the stores into the grid can alias
+// the player's part pointer, so parts is reloaded after each store.
 void CPlayer::attachCurrentPlayerFiles_MAYBE(UINT charId) {
 	UINT i = 0;
 	PlayerModel * __ptr32 * file = this->currentPlayerFiles;   // port: 32-bit pointers (x64)
@@ -56,41 +234,35 @@ void CPlayer::attachCurrentPlayerFiles_MAYBE(UINT charId) {
 		file++;
 	} while (i < 13);
 	this->shadowModel = (PlayerModel *)FileGet(eFILETYPE_CURRENT_PLAYER, charId, 2, 0);
-	i = 0;
 	this->overlayModel_MAYBE = (PlayerModel *)FileGet(eFILETYPE_CURRENT_PLAYER, charId, 1, 0);
-	int part = 0;
-	CClothGrid_MAYBE * __ptr32 * slot = &this->partObjects[0];   // port: 32-bit pointers (x64)
-	do {
+	for (UINT part = 0; part < 10; part++) {
 		Progress * model = (Progress *)FileGet(eFILETYPE_CURRENT_PLAYER, charId, 3, part);
 		if (model != NULL) {
-			*slot = new CClothGrid_MAYBE(model);
-			if (*slot != NULL) {
-				(*slot)->MakeGrid();
-				if (PART_AT(i)->shown != 0) {
-					(*slot)->gravity = PART_AT(i)->gravity;
-					(*slot)->velocityScale = PART_AT(i)->velocityScale;
-					(*slot)->anchorPull = PART_AT(i)->anchorPull;
-					(*slot)->windStrength = PART_AT(i)->windStrength;
-					(*slot)->winds[0].x = PART_AT(i)->firstWindX;
-					(*slot)->winds[0].y = PART_AT(i)->firstWindY;
-					(*slot)->winds[0].z = PART_AT(i)->firstWindZ;
-					(*slot)->winds[0].w = 0.0f;
-					(*slot)->winds[1].x = PART_AT(i)->lastWindX;
-					(*slot)->winds[1].y = PART_AT(i)->lastWindY;
-					(*slot)->winds[1].z = PART_AT(i)->lastWindZ;
-					(*slot)->winds[1].w = 0.0f;
-					(*slot)->wobbleStrength = PART_AT(i)->wobbleStrength;
-					model->height = PART_AT(i)->modelHeight;
-					(*slot)->PlaceNodesOnMeshes();
+			this->partObjects[part] = new CClothGrid_MAYBE(model);
+			if (this->partObjects[part] != NULL) {
+				this->partObjects[part]->MakeGrid();
+				if (this->parts[part].shown != 0) {
+					this->partObjects[part]->gravity = this->parts[part].gravity;
+					this->partObjects[part]->velocityScale = this->parts[part].velocityScale;
+					this->partObjects[part]->anchorPull = this->parts[part].anchorPull;
+					this->partObjects[part]->windStrength = this->parts[part].windStrength;
+					this->partObjects[part]->winds[0].x = this->parts[part].firstWindX;
+					this->partObjects[part]->winds[0].y = this->parts[part].firstWindY;
+					this->partObjects[part]->winds[0].z = this->parts[part].firstWindZ;
+					this->partObjects[part]->winds[0].w = 0.0f;
+					this->partObjects[part]->winds[1].x = this->parts[part].lastWindX;
+					this->partObjects[part]->winds[1].y = this->parts[part].lastWindY;
+					this->partObjects[part]->winds[1].z = this->parts[part].lastWindZ;
+					this->partObjects[part]->winds[1].w = 0.0f;
+					this->partObjects[part]->wobbleStrength = this->parts[part].wobbleStrength;
+					model->height = this->parts[part].modelHeight;
+					this->partObjects[part]->PlaceNodesOnMeshes();
 				}
 			}
 		} else {
-			*slot = NULL;
+			this->partObjects[part] = NULL;
 		}
-		part++;
-		i += sizeof(PlayerPart);
-		slot++;
-	} while (i < 10 * sizeof(PlayerPart));
+	}
 	i = 0;
 	Motion * __ptr32 * many = this->animationFiles;   // port: 32-bit pointers (x64)
 	do {
@@ -126,6 +298,7 @@ void CPlayer::attachCurrentPlayerFiles_MAYBE(UINT charId) {
 #undef PART_AT
 
 // Frees the poses that attachCurrentPlayerFiles_MAYBE made.
+
 // Address: 0x0009CF70
 // Status: matching
 void CPlayer::FreePoses() {
@@ -472,7 +645,7 @@ void CPlayer::AnimateMovement() {
 		} else if (addModOrClamp(EntryAnimation(anim, 0), frame, STATE_ENTRY(this)->firstStep * g_playerStep, TRUE)) {
 			if (next >= 0) {
 				this->blendFromFrame = *frame;
-				this->blendProgress = STATE_ENTRY(this)->followBlendStep;
+				this->blendProgress = STATE_ENTRY(this)->followBlendStep * g_playerStep;
 				this->blendPhase = 1;
 				*frame = 0.0f;
 			} else {
@@ -512,7 +685,7 @@ void CPlayer::AnimateMovementLean() {
 		} else if (addModOrClamp(EntryAnimation(anim, 0), &this->animationFrame, STATE_ENTRY(this)->firstStep * g_playerStep, TRUE)) {
 			if (next >= 0) {
 				this->blendFromFrame = this->animationFrame;
-				this->blendProgress = STATE_ENTRY(this)->followBlendStep;
+				this->blendProgress = STATE_ENTRY(this)->followBlendStep * g_playerStep;
 				this->blendPhase = 1;
 				this->animationFrame = 0.0f;
 			} else {
@@ -716,7 +889,7 @@ void CPlayer::UpdatePose() {
 		BOOL keepFrame = (STATE_AT(this, this->currentAnimation)->flags & 1) && this->requestedAnimation == 0x11;
 		if ((STATE_AT(this, this->currentAnimation)->flags & 2) && !keepFrame && STATE_AT(this, this->requestedAnimation)->poseKind != 8) {
 			if (this->mirrored != 0) {
-				short * bone = (short *)this->previousPose->keys->rotation;
+				short * bone = (short *)this->previousPose->keys->arrays.rotation;
 				if (bone != 0) {
 					UINT angle = bone[1] + 0x8000 + this->angleY;
 					this->angleY = angle;
@@ -724,7 +897,7 @@ void CPlayer::UpdatePose() {
 					bone[1] = (short)0x8000;
 				}
 			} else {
-				short * bone = (short *)this->previousPose->keys->rotation;
+				short * bone = (short *)this->previousPose->keys->arrays.rotation;
 				if (bone != 0) {
 					UINT angle = bone[1] + this->angleY;
 					this->angleY = angle;
@@ -734,7 +907,7 @@ void CPlayer::UpdatePose() {
 			}
 		}
 		if (STATE_AT(this, this->requestedAnimation)->flags & 0x40) {
-			short * bone = (short *)this->previousPose->keys->rotation;
+			short * bone = (short *)this->previousPose->keys->arrays.rotation;
 			if (bone != 0) {
 				UINT angle = bone[1] + this->angleY;
 				this->angleY = angle;
@@ -744,7 +917,8 @@ void CPlayer::UpdatePose() {
 			this->speedForwards = this->speedForwards * -1.0f;
 			this->deceleration = this->deceleration * -1.0f;
 		}
-		this->blendWeight = STATE_AT(this, this->requestedAnimation)->blendStep;
+		// the blend's first step is this tick's share, as its later ones are
+		this->blendWeight = STATE_AT(this, this->requestedAnimation)->blendStep * g_playerStep;
 		int previous = this->currentAnimation;
 		if ((this->currentAnimation == 6 && this->requestedAnimation == 7) || (this->currentAnimation == 7 && this->requestedAnimation == 6)) {
 			this->blendWeight = 1.0f;
@@ -1150,9 +1324,9 @@ void CPlayer::UpdatePose() {
 	}
 
 	// The angles follow their targets
-	this->someAngleYZ = TurnAngle(this->someAngleYZ, this->angleX, PlayerShare(ABS(AngleDiff(this->someAngleYZ, this->angleX)), 5));
-	this->someAngleXZ = TurnAngle(this->someAngleXZ, this->angleY, (int)(0x71C * g_playerStep));
-	this->someAngleXY = TurnAngle(this->someAngleXY, this->angleZ, PlayerShare(ABS(AngleDiff(this->someAngleXY, this->angleZ)), 5));
+	this->someAngleYZ = TurnAngle(this->someAngleYZ, this->angleX, PlayerShare(&PlayerTickOf(this)->shareRestX, ABS(AngleDiff(this->someAngleYZ, this->angleX)), 5));
+	this->someAngleXZ = TurnAngle(this->someAngleXZ, this->angleY, PlayerWhole(&PlayerTickOf(this)->leanRest, 0x71C));
+	this->someAngleXY = TurnAngle(this->someAngleXY, this->angleZ, PlayerShare(&PlayerTickOf(this)->shareRestZ, ABS(AngleDiff(this->someAngleXY, this->angleZ)), 5));
 
 	// The sounds of the movement flags
 	if (this->animationFlags & 3) {
@@ -1279,10 +1453,10 @@ void CPlayer::UpdatePose() {
 		}
 	}
 
-	// Places the parts of parts on their owners (eight points, then the node of the part); their cloth steps once a
-	// 60 Hz frame
+	// Places the parts of parts on their owners (eight points, then the node of the part); their cloth steps every
+	// tick by the tick's share of a frame
 	PushMatrix();
-	for (UINT part = 0; part < 10 && g_playerFrame; part++) {
+	for (UINT part = 0; part < 10; part++) {
 		if (this->partObjects[part] != 0 && this->parts[part].shown != 0) {
 			for (UINT bone = 0; bone < 8; bone++) {
 				if (this->parts[part].bones[bone].enabled != 0) {
@@ -1294,7 +1468,11 @@ void CPlayer::UpdatePose() {
 				}
 			}
 			this->currentPlayerFiles[this->modelIndex]->LoadMeshMatrix(this->parts[part].node);
-			this->partObjects[part]->StepNodes();
+			if (g_playerStep == 1.0f) {
+				this->partObjects[part]->StepNodes();
+			} else {
+				StepClothTick(this->partObjects[part]);
+			}
 		}
 	}
 	PopMatrix();

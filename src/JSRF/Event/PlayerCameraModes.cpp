@@ -456,18 +456,18 @@ static int FreeLookTurn(PlayerCamera * camera, const D3DVECTOR * centre) {
 		float dx = camera->pos.x - centre->x, dz = camera->pos.z - centre->z;
 		float length = (float)sqrt(dx * dx + dz * dz);
 		if (length > 0.001f) {
-			int angle = ATan(dx, dz) + (int)(x * FREE_LOOK_YAW_RATE * g_tickStep);
+			int angle = ATan(dx, dz) + TickWhole(&g_cameraRest[camera->viewportIndex & 3][3], x * FREE_LOOK_YAW_RATE);
 			camera->pos.x = Sin(angle) * length + centre->x;
 			camera->pos.z = Cos(angle) * length + centre->z;
 		}
 	}
 	if (y != 0.0f) {
-		look.pitch += (int)(y * FREE_LOOK_PITCH_RATE * g_tickStep);
+		look.pitch += TickWhole(&g_cameraRest[camera->viewportIndex & 3][4], y * FREE_LOOK_PITCH_RATE);
 		if (look.pitch < FREE_LOOK_PITCH_UP) look.pitch = FREE_LOOK_PITCH_UP;
 		if (look.pitch > FREE_LOOK_PITCH_DOWN) look.pitch = FREE_LOOK_PITCH_DOWN;
 		look.idle = 0.0f;
 	} else if ((look.idle += g_tickStep) > 60.0f) {
-		look.pitch = TurnAngle(look.pitch, 0, (int)(0x80 * g_tickStep));
+		look.pitch = TurnAngle(look.pitch, 0, TickWhole(&g_cameraRest[camera->viewportIndex & 3][5], 0x80));
 	}
 	return look.pitch;
 }
@@ -546,8 +546,16 @@ void PlayerCamera::ChaseCameraKeepDistance(D3DVECTOR * eye, D3DVECTOR * target) 
 	target->x = newTarget.x;
 	target->y = out.y;
 	target->z = newTarget.z;
-	this->fov = TurnAngle(this->fov, 0x3555, (int)(0xB6 * g_tickStep));
-	this->roll = TurnAngle(this->roll, 0, (int)(0xB6 * g_tickStep));
+	this->fov = TurnAngle(this->fov, 0x3555, TickWhole(&g_cameraRest[this->viewportIndex & 3][1], 0xB6));
+	this->roll = TurnAngle(this->roll, 0, TickWhole(&g_cameraRest[this->viewportIndex & 3][2], 0xB6));
+}
+
+// The step the wall camera and the chase camera (below) lead the eye by. They measure it from where the camera is, and
+// the camera then comes a fifth of the way to the eye (ApproachVector): a step and a share at once. Over a tick the
+// share is TickApproach(0.2), so the lead that moves the camera a tick's part of the 60 Hz frame's 0.2 steps is this
+// much of a step; 1 at 60 Hz.
+static inline float CameraLead() {
+	return 0.2f * g_tickStep / TickApproach(0.2f);
 }
 
 // Eye and target of the camera of the player on a wall run or hanging (verticalGrind set) or
@@ -574,9 +582,9 @@ void PlayerCamera::WallCamera(D3DVECTOR * eye, D3DVECTOR * target) {
 		angle = ATan(this->pos.x - target->x, this->pos.z - target->z);
 		to = ATan(behind.x - target->x, behind.z - target->z);
 		if (ABS(AngleDiff(angle, to)) > 0x1555) {
-			angle = TurnAngle(angle, to, (int)(0x555 * g_tickStep));
+			angle = TurnAngle(angle, to, (int)(0x555 * CameraLead()));
 		} else {
-			angle = TurnAngle(angle, to, (int)(0x222 * g_tickStep));
+			angle = TurnAngle(angle, to, (int)(0x222 * CameraLead()));
 		}
 	} else {
 		RotateX(player->angleX);
@@ -586,12 +594,12 @@ void PlayerCamera::WallCamera(D3DVECTOR * eye, D3DVECTOR * target) {
 		TransformVertex(&target->x, &g_playerTargetOffset.x);
 		angle = ATan(this->pos.x - target->x, this->pos.z - target->z);
 		to = ATan(behind.x - target->x, behind.z - target->z);
-		angle = TurnAngle(angle, to, (int)(0x111 * g_tickStep));
+		angle = TurnAngle(angle, to, (int)(0x111 * CameraLead()));
 	}
 	PopMatrix();
 	DistanceXZ(&this->pos.x, &target->x);
 	float dist = DistanceXZ(&behind.x, &target->x);
-	dist = Approach(this->eyeDistanceXZ, dist, 0.462962955f * g_tickStep);
+	dist = Approach(this->eyeDistanceXZ, dist, 0.462962955f * CameraLead());
 	if (dist < 33.0f) {
 		dist = 33.0f;
 	} else if (dist > 38.0f) {
@@ -600,8 +608,8 @@ void PlayerCamera::WallCamera(D3DVECTOR * eye, D3DVECTOR * target) {
 	eye->x = Sin(angle) * dist + target->x;
 	eye->y = behind.y;
 	eye->z = Cos(angle) * dist + target->z;
-	this->fov = TurnAngle(this->fov, fov, (int)(0xB6 * g_tickStep));
-	this->roll = TurnAngle(this->roll, 0, (int)(0xB6 * g_tickStep));
+	this->fov = TurnAngle(this->fov, fov, TickWhole(&g_cameraRest[this->viewportIndex & 3][1], 0xB6));
+	this->roll = TurnAngle(this->roll, 0, TickWhole(&g_cameraRest[this->viewportIndex & 3][2], 0xB6));
 }
 
 // The target of MUSASHI at 0x570, read again at each use.
@@ -627,10 +635,10 @@ void PlayerCamera::ChaseCamera(D3DVECTOR * eye, D3DVECTOR * target) {
 	PopMatrix();
 	int angle = ATan(this->pos.x - target->x, this->pos.z - target->z);
 	int to = ATan(behind.x - target->x, behind.z - target->z);
-	angle = TurnAngle(angle, to, (int)(0x111 * g_tickStep));
+	angle = TurnAngle(angle, to, (int)(0x111 * CameraLead()));
 	DistanceXZ(&this->pos.x, &target->x);
 	float dist = DistanceXZ(&behind.x, &target->x);
-	dist = Approach(this->eyeDistanceXZ, dist, 0.462962955f * g_tickStep);
+	dist = Approach(this->eyeDistanceXZ, dist, 0.462962955f * CameraLead());
 	if (dist < 33.0f) {
 		dist = 33.0f;
 	} else if (dist > 38.0f) {
@@ -639,11 +647,11 @@ void PlayerCamera::ChaseCamera(D3DVECTOR * eye, D3DVECTOR * target) {
 	eye->x = Sin(angle) * dist + target->x;
 	eye->y = behind.y;
 	eye->z = Cos(angle) * dist + target->z;
-	this->fov = TurnAngle(this->fov, fov, (int)(0xB6 * g_tickStep));
+	this->fov = TurnAngle(this->fov, fov, TickWhole(&g_cameraRest[this->viewportIndex & 3][1], 0xB6));
 	if (player->wallOnNegativeX != 0) {
-		this->roll = TurnAngle(this->roll, 0x4000, (int)(0xB6 * g_tickStep));
+		this->roll = TurnAngle(this->roll, 0x4000, TickWhole(&g_cameraRest[this->viewportIndex & 3][2], 0xB6));
 	} else {
-		this->roll = TurnAngle(this->roll, -0x4000, (int)(0xB6 * g_tickStep));
+		this->roll = TurnAngle(this->roll, -0x4000, TickWhole(&g_cameraRest[this->viewportIndex & 3][2], 0xB6));
 	}
 }
 
@@ -651,6 +659,7 @@ void PlayerCamera::ChaseCamera(D3DVECTOR * eye, D3DVECTOR * target) {
 // Status: matching
 // Exec0Default of modes 0: the camera animation alsoCurrentPlayerFiles[2 +
 // animationIndex] played around the player; mode 3 follows when it ends.
+void SampleCameraAnimSmooth(const CameraBlock * in, CameraAnim * anim, float frame, CameraBlock * out);
 void PlayerCamera::ExecMode0() {
 	CPlayer * player = (CPlayer *)this->getParentAction();
 	CameraBlock in;
@@ -670,7 +679,13 @@ void PlayerCamera::ExecMode0() {
 	in.fov    = 0;
 	void * file = player->alsoCurrentPlayerFiles[this->animationIndex + 2];
 	if (file != NULL) {
-		SampleCameraAnim(&in, (CameraAnim *)file, (float)floor(this->animationFrame), &out);
+		// At 60 Hz the animation is shown key by key (it goes 1.2 keys a frame and the frame is rounded down). Above,
+		// the camera is taken between the keys, but not through a cut in them (SampleCameraAnimSmooth, CEventCamera.cpp).
+		if (g_tickStep == 1.0f) {
+			SampleCameraAnim(&in, (CameraAnim *)file, (float)floor(this->animationFrame), &out);
+		} else {
+			SampleCameraAnimSmooth(&in, (CameraAnim *)file, this->animationFrame, &out);
+		}
 		if (AdvanceFrame((CameraAnim *)file, &this->animationFrame, 1.2f * g_tickStep, 1)) {
 			player->cameraMode = 3;
 		}
@@ -1061,8 +1076,9 @@ void PlayerCamera::UpdateFirstPerson() {
 		}
 		break;
 	case 1:
-		this->fpPitchInput = (int)(state->rightStickY * -318.566681f * g_tickStep);
-		if (this->fpPitchInput != 0) {
+		// the stick is held when a 60 Hz frame of it turns the camera, whatever this tick's whole part of the turn
+		this->fpPitchInput = TickWhole(&g_cameraRest[this->viewportIndex & 3][6], state->rightStickY * -318.566681f);
+		if ((int)(state->rightStickY * -318.566681f) != 0) {
 			this->fpCamPitch += this->fpPitchInput;
 			if (this->fpCamPitch < -0x2AAA) {
 				this->fpCamPitch = -0x2AAA;
@@ -1072,19 +1088,19 @@ void PlayerCamera::UpdateFirstPerson() {
 			}
 		} else {
 			if (this->fpCamPitch > 0) {
-				this->fpCamPitch -= (int)(0x13E * g_tickStep);
+				this->fpCamPitch -= TickWhole(&g_cameraRest[this->viewportIndex & 3][5], 0x13E);
 				if (this->fpCamPitch < 0) {
 					this->fpCamPitch = 0;
 				}
 			}
 			if (this->fpCamPitch < 0) {
-				this->fpCamPitch += (int)(0x13E * g_tickStep);
+				this->fpCamPitch += TickWhole(&g_cameraRest[this->viewportIndex & 3][5], 0x13E);
 				if (this->fpCamPitch > 0) {
 					this->fpCamPitch = 0;
 				}
 			}
 		}
-		this->fpYawInput = (int)(state->rightStickX * 318.566681f * g_tickStep);
+		this->fpYawInput = TickWhole(&g_cameraRest[this->viewportIndex & 3][7], state->rightStickX * 318.566681f);
 		this->fpCamYaw += this->fpYawInput;
 		break;
 	}

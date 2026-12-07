@@ -171,6 +171,9 @@ int CPlayer::MovePipeAir(int * heading, int railMode_MAYBE) {
 	D3DVECTOR moved[5];
 	CollisionContact contacts[20];
 	D3DVECTOR carried;
+	// the fall's correction for this move (PlayerFallAdd), left by UpdateAirTricks
+	float fallAdd = PlayerTickOf(this)->fallAdd;
+	PlayerTickOf(this)->fallAdd = 0.0f;
 	if (this->wallQueryOn != 0) {
 		this->wallHeading = this->MoveAlongWall(&ground);
 		if (this->position.y >= ground.y) {
@@ -178,7 +181,7 @@ int CPlayer::MovePipeAir(int * heading, int railMode_MAYBE) {
 			PushIdentityMatrix();
 			SetTranslateTransformedCoord(&ground.x);
 			RotateY(this->wallHeading);
-			SetTranslateTransformed(0.0f, this->someSpeed * g_playerStep, 0.0f);
+			SetTranslateTransformed(0.0f, (this->someSpeed + fallAdd) * g_playerStep, 0.0f);
 			TransformVertex(&step.x, NULL);
 			PopMatrix();
 			PushIdentityMatrix();
@@ -202,7 +205,7 @@ int CPlayer::MovePipeAir(int * heading, int railMode_MAYBE) {
 	SetTranslateTransformedCoord(&carried.x);
 	SetTranslateTransformedCoord(&this->stagePushX);
 	RotateY(this->wallHeading);
-	SetTranslateTransformed(0.0f, this->someSpeed * g_playerStep, this->speedForwards * g_playerStep);
+	SetTranslateTransformed(0.0f, (this->someSpeed + fallAdd) * g_playerStep, this->speedForwards * g_playerStep);
 	TransformVertex(&step.x, NULL);
 	PopMatrix();
 	PushIdentityMatrix();
@@ -385,7 +388,9 @@ int CPlayer::FindPriorityContact(int * animation, int * speed) {
 void CPlayer::UpdateLightHit() {
 	int first;
 	int second;
-	FollowTagStamina();
+	if (g_playerFrame) {
+		FollowTagStamina();
+	}
 	int kind = FindPriorityContact(&first, &second);
 	int angle = 0;
 	int turn = MoveStep(&angle, NULL);
@@ -438,9 +443,9 @@ void CPlayer::GroundCoast() {
 		}
 	} else if (IsOnHalfpipe()) {
 		if (this->speedForwards >= 0.0f) {
-			this->angleY = TurnAngle(this->angleY, this->downHeading, 0x38E);
+			this->angleY = TurnAngle(this->angleY, this->downHeading, PlayerWhole(&PlayerTickOf(this)->turnRest, 0x38E));
 		} else {
-			this->angleY = TurnAngle(this->angleY, this->downHeading + 0x8000, 0x38E);
+			this->angleY = TurnAngle(this->angleY, this->downHeading + 0x8000, PlayerWhole(&PlayerTickOf(this)->turnRest, 0x38E));
 		}
 	} else {
 		ApplyDeceleration();
@@ -465,9 +470,9 @@ void CPlayer::GroundStop() {
 		}
 	} else if (IsOnHalfpipe()) {
 		if (this->speedForwards >= 0.0f) {
-			this->angleY = TurnAngle(this->angleY, this->downHeading, 0x38E);
+			this->angleY = TurnAngle(this->angleY, this->downHeading, PlayerWhole(&PlayerTickOf(this)->turnRest, 0x38E));
 		} else {
-			this->angleY = TurnAngle(this->angleY, this->downHeading + 0x8000, 0x38E);
+			this->angleY = TurnAngle(this->angleY, this->downHeading + 0x8000, PlayerWhole(&PlayerTickOf(this)->turnRest, 0x38E));
 		}
 	} else {
 		this->speedForwards = 0.0f;
@@ -488,7 +493,9 @@ void CPlayer::UpdateQueryFrame() {
 void CPlayer::UpdateAirborne() {
 	int first;
 	int second;
-	FollowTagStamina();
+	if (g_playerFrame) {
+		FollowTagStamina();
+	}
 	int kind = FindPriorityContact(&first, &second);
 	int angle = 0;
 	int turn = MoveAirborne(&angle, NULL);
@@ -530,6 +537,9 @@ void CPlayer::ApplyFallStep() {
 	float limit = -this->stats->fallLimit;
 	if (this->someSpeed < limit) {
 		this->someSpeed = limit;
+	} else {
+		// the speed changes after the move here: the next tick's move takes the correction
+		PlayerTickOf(this)->fallAdd = PlayerFallAdd(this->fallStep, 1.0f);
 	}
 }
 
@@ -621,12 +631,14 @@ void CPlayer::UpdateTagFrame() {
 // Address: 0x00091AC0
 // Status: matching
 void CPlayer::UpdateDrown() {
-	this->position.x += this->respawnStepX;
-	this->position.y += this->respawnStepY;
-	this->position.z += this->respawnStepZ;
-	FollowTagStamina();
+	this->position.x += this->respawnStepX * g_playerStep;
+	this->position.y += this->respawnStepY * g_playerStep;
+	this->position.z += this->respawnStepZ * g_playerStep;
+	if (g_playerFrame) {
+		FollowTagStamina();
+	}
 	ClearOverlayState();
-	if (--this->respawnTimer == 0) {
+	if (g_playerFrame && --this->respawnTimer == 0) {
 		CPlayerInput * state = (CPlayerInput *)getParentAction();
 		state->playerMember->startSpeed = 0.0f;
 		state->playerMember->startPosMaybe.x = this->deathWarpPosition.x;
@@ -651,7 +663,9 @@ void CPlayer::UpdateDrown() {
 // Address: 0x00091C00
 // Status: matching
 void CPlayer::WaitForNextState() {
-	FollowTagStamina();
+	if (g_playerFrame) {
+		FollowTagStamina();
+	}
 	ClearOverlayState();
 	if (this->animationDone) {
 		NextState(1);
@@ -661,12 +675,14 @@ void CPlayer::WaitForNextState() {
 // Address: 0x00091C30
 // Status: matching
 void CPlayer::UpdatePitRespawn() {
-	this->position.x += this->respawnStepX;
-	this->position.y += this->respawnStepY;
-	this->position.z += this->respawnStepZ;
-	FollowTagStamina();
+	this->position.x += this->respawnStepX * g_playerStep;
+	this->position.y += this->respawnStepY * g_playerStep;
+	this->position.z += this->respawnStepZ * g_playerStep;
+	if (g_playerFrame) {
+		FollowTagStamina();
+	}
 	ClearOverlayState();
-	if (--this->respawnTimer == 0) {
+	if (g_playerFrame && --this->respawnTimer == 0) {
 		CPlayerInput * state = (CPlayerInput *)getParentAction();
 		state->playerMember->startSpeed = 0.0f;
 		state->playerMember->startPosMaybe.x = this->startPosition.x;
@@ -691,12 +707,14 @@ void CPlayer::UpdatePitRespawn() {
 // Address: 0x00091D70
 // Status: matching
 void CPlayer::UpdatePit() {
-	this->position.x += this->respawnStepX;
-	this->position.y += this->respawnStepY;
-	this->position.z += this->respawnStepZ;
-	FollowTagStamina();
+	this->position.x += this->respawnStepX * g_playerStep;
+	this->position.y += this->respawnStepY * g_playerStep;
+	this->position.z += this->respawnStepZ * g_playerStep;
+	if (g_playerFrame) {
+		FollowTagStamina();
+	}
 	ClearOverlayState();
-	if (--this->respawnTimer == 0) {
+	if (g_playerFrame && --this->respawnTimer == 0) {
 		CPlayerInput * state = (CPlayerInput *)getParentAction();
 		state->playerMember->startSpeed = 0.0f;
 		state->playerMember->startPosMaybe.x = this->deathWarpPosition.x;

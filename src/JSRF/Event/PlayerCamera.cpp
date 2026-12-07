@@ -96,7 +96,7 @@ void PlayerCamera::LockOnCamera(D3DVECTOR * eye, D3DVECTOR * target) {
 	int yaw = ATan(lockon->lockonCamPos.x - lockon->position.x, lockon->lockonCamPos.z - lockon->position.z);
 	int diff = AngleDiff(this->lockOnYaw, yaw);
 	if (diff < -0x71C) {
-		int step = this->lockOnYaw - (int)(0x222 * g_tickStep);
+		int step = this->lockOnYaw - TickWhole(&g_cameraRest[this->viewportIndex & 3][0], 0x222);
 		int left = AngleDiff(step, yaw);
 		if (left < -0x71C) {
 			this->lockOnYaw = step;
@@ -105,7 +105,7 @@ void PlayerCamera::LockOnCamera(D3DVECTOR * eye, D3DVECTOR * target) {
 		}
 	}
 	if (diff > 0x71C) {
-		int step = this->lockOnYaw + (int)(0x222 * g_tickStep);
+		int step = this->lockOnYaw + TickWhole(&g_cameraRest[this->viewportIndex & 3][0], 0x222);
 		int left = AngleDiff(step, yaw);
 		if (left > 0x71C) {
 			this->lockOnYaw = step;
@@ -156,8 +156,8 @@ void PlayerCamera::LockOnCamera(D3DVECTOR * eye, D3DVECTOR * target) {
 	PopMatrix();
 	eye->y = e.y;
 	target->y = t.y;
-	this->fov = TurnAngle(this->fov, fov, (int)(0xB6 * g_tickStep));
-	this->roll = TurnAngle(this->roll, 0, (int)(0xB6 * g_tickStep));
+	this->fov = TurnAngle(this->fov, fov, TickWhole(&g_cameraRest[this->viewportIndex & 3][1], 0xB6));
+	this->roll = TurnAngle(this->roll, 0, TickWhole(&g_cameraRest[this->viewportIndex & 3][2], 0xB6));
 }
 
 // Address: 0x000A5620
@@ -172,7 +172,7 @@ void PlayerCamera::GraffitiCamera(D3DVECTOR * eye, D3DVECTOR * target) {
 	int yaw = ATan(graffiti->graffitiCamPos.x - graffiti->position.x, graffiti->graffitiCamPos.z - graffiti->position.z);
 	int diff = AngleDiff(this->graffitiYaw, yaw);
 	if (diff < -0x71C) {
-		int step = this->graffitiYaw - (int)(0x222 * g_tickStep);
+		int step = this->graffitiYaw - TickWhole(&g_cameraRest[this->viewportIndex & 3][0], 0x222);
 		int left = AngleDiff(step, yaw);
 		if (left < -0x71C) {
 			this->graffitiYaw = step;
@@ -181,7 +181,7 @@ void PlayerCamera::GraffitiCamera(D3DVECTOR * eye, D3DVECTOR * target) {
 		}
 	}
 	if (diff > 0x71C) {
-		int step = this->graffitiYaw + (int)(0x222 * g_tickStep);
+		int step = this->graffitiYaw + TickWhole(&g_cameraRest[this->viewportIndex & 3][0], 0x222);
 		int left = AngleDiff(step, yaw);
 		if (left > 0x71C) {
 			this->graffitiYaw = step;
@@ -232,8 +232,8 @@ void PlayerCamera::GraffitiCamera(D3DVECTOR * eye, D3DVECTOR * target) {
 	PopMatrix();
 	eye->y = e.y;
 	target->y = t.y;
-	this->fov = TurnAngle(this->fov, fov, (int)(0xB6 * g_tickStep));
-	this->roll = TurnAngle(this->roll, 0, (int)(0xB6 * g_tickStep));
+	this->fov = TurnAngle(this->fov, fov, TickWhole(&g_cameraRest[this->viewportIndex & 3][1], 0xB6));
+	this->roll = TurnAngle(this->roll, 0, TickWhole(&g_cameraRest[this->viewportIndex & 3][2], 0xB6));
 }
 
 // Address: 0x000A58B0
@@ -446,9 +446,9 @@ void PlayerCamera::UpdateMoving() {
 	if (this->eyePushedIn != 0) {
 		if (g_collisionManager.TraceSegment(&this->stageQuery.results, &this->fpCameraPos, &this->trackingCameraPos, &hit, 0x33B7, -1)) {
 			if (g_collisionManager.NearestContact(&hit, &found)) {
-				this->trackingCameraPos = ((ObjectHitPoint *)found)->point;
+				this->trackingCameraPos = ((SegmentObjectHit *)found)->point;
 			} else {
-				this->trackingCameraPos = ((StageHitPoint *)found)->point;
+				this->trackingCameraPos = ((SegmentStageHit *)found)->point;
 			}
 		} else {
 			this->eyePushedIn = 0;
@@ -458,10 +458,10 @@ void PlayerCamera::UpdateMoving() {
 		this->eyePushedIn = 1;
 		if (g_collisionManager.NearestContact(&hit, &found)) {
 			if (found != NULL) {
-				this->trackingCameraPos = ((ObjectHitPoint *)found)->point;
+				this->trackingCameraPos = ((SegmentObjectHit *)found)->point;
 			}
 		} else if (found != NULL) {
-			this->trackingCameraPos = ((StageHitPoint *)found)->point;
+			this->trackingCameraPos = ((SegmentStageHit *)found)->point;
 		}
 	}
 	this->eyeDistanceXZ = DistanceXZ(&this->pos.x, &this->target.x);

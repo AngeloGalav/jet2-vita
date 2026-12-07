@@ -11,27 +11,24 @@ BOOL  g_playerEveryTick = TRUE;
 
 static PlayerTickState s_states[16];
 static UINT s_next;
+float g_cameraRest[4][8];
 
-// Skating, the air, the grind, the wall ride, the halfpipe and its air
-static BOOL Converted(UINT movementState) {
-	return movementState <= 6;
-}
-
-BOOL PlayerTickBegin(UINT movementState) {
-	if (Converted(movementState)) {
-		g_playerStep = g_tickStep;
-		g_playerFrame = g_tick60;
-		g_playerEveryTick = TRUE;
-		return TRUE;
-	}
-	PlayerTickFrame();
-	return g_tick60;
+void PlayerTickBegin() {
+	g_playerStep = g_tickStep;
+	g_playerFrame = g_tick60;
+	g_playerEveryTick = TRUE;
+	g_colliderStep = 1.0f;   // the player's colliders are put in frame units by the player (g_playerStep)
+	g_step = g_playerStep;   // for the shared code the player calls (Core/TickRate.hpp)
+	g_frame = g_playerFrame;
 }
 
 void PlayerTickFrame() {
 	g_playerStep = 1.0f;
 	g_playerFrame = TRUE;
 	g_playerEveryTick = FALSE;
+	g_colliderStep = 1.0f;
+	g_step = 1.0f;
+	g_frame = TRUE;
 }
 
 PlayerTickState * PlayerTickOf(const CPlayer * player) {
@@ -58,7 +55,7 @@ void PlayerTickPresses(const CPlayer * player, UINT mask) {
 	if (g_tick60) s->pendingTaken = TRUE;
 }
 
-// Presses (0xFF0000) last one tick; code that runs on the 60 Hz frames alone gets all of them since the last one
+// Presses (0xFF0000) last one tick; the bookkeeping of a 60 Hz frame gets all of them since the last one
 UINT PlayerTickMask(const CPlayer * player, UINT mask) {
 	if (g_playerEveryTick) return mask;
 	return mask | PlayerTickOf(player)->pending;

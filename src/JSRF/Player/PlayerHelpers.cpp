@@ -27,6 +27,8 @@ expand them, and the object still holds each one for its callers elsewhere.
 #include "PlayerTick.hpp"
 
 extern "C" int HostFreeLook(void);   // host/window.cpp
+BOOL NetGhostIs(const CPlayer * player);   // NetGhost.cpp: another player of a network game, shown by this one
+void NetGhostPose(CPlayer * player);
 
 #define ABS(x) ((x) < 0 ? -(x) : (x))
 
@@ -389,9 +391,9 @@ void CPlayer::Exec0Default() {
 	PlayerCamera * cam;
 	int i;
 	UINT n;
+	if (NetGhostIs(this)) return;
 	// The bookkeeping counts in 60 Hz frames: the boost, the portals and regions (over the frame's whole move), the
-	// stick history and the timers
-	BOOL runs = PlayerTickBegin(this->movementState);
+	// stick history and the timers. The state itself runs every tick, whatever the state.
 	if (g_tick60) {
 		PlayerTickFrame();
 		if (this->movementStateInSomeRange()) {
@@ -554,15 +556,16 @@ void CPlayer::Exec0Default() {
 		if (this->itemDelay > 0) {
 			this->itemDelay--;
 		}
-		runs = PlayerTickBegin(this->movementState);
-	} else if (runs) {
+	} else {
 		// the stick as it is this tick
 		this->stickMagnitudeHistory[0] = this->StickMagnitude();
 		this->stickAngleHistory[0] = this->StickAngle();
 	}
+	PlayerTickBegin();
 	PlayerTickOf(this)->tickFrom = this->position;
-	if (!runs) {
-		return;
+	// the heavy hit leaves the correction of its fall for the next tick's move; no other state's reaches this tick
+	if (this->movementState != 10) {
+		PlayerTickOf(this)->fallAdd = 0.0f;
 	}
 
 	this->drawOffset.x = 0.0f;
@@ -605,21 +608,22 @@ void CPlayer::Exec0Default() {
 void CPlayer::Exec1Default() {
 	PlayerCamera * cam;
 	CRibbonTrail * effect;
-	// The state, the pose and what follows the bones run every tick the state does; the rest counts in 60 Hz frames
-	BOOL runs = PlayerTickBegin(this->movementState);
-	if (runs) {
-		this->grindBraking = 0;
-		this->onGround = 0;
-		if (g_movementStateFuncs2[this->movementState] != NULL) {
-			(this->*g_movementStateFuncs2[this->movementState])();
-		}
-		runs = PlayerTickBegin(this->movementState);
+	if (NetGhostIs(this)) {
+		NetGhostPose(this);
+		return;
+	}
+	// The state, the pose and what follows the bones run every tick; the rest counts in 60 Hz frames
+	PlayerTickBegin();
+	this->grindBraking = 0;
+	this->onGround = 0;
+	if (g_movementStateFuncs2[this->movementState] != NULL) {
+		(this->*g_movementStateFuncs2[this->movementState])();
 	}
 	float step = g_playerStep;
 	if (PlayerTickOf(this)->skated != 0) {
 		PlayerTickOf(this)->skated--;
 	}
-	if (runs) {
+	{
 		this->TakeLockOn();
 		this->UpdatePose();
 		this->Blink();
@@ -925,7 +929,7 @@ void CPlayer::Exec1Default() {
 		this->modelColour = -1;
 	}
 opacity:
-	if (runs) {
+	{
 		if (this->invisible) {
 			this->opacity -= (1.0f / 30.0f) * step;
 			if (this->opacity < 0.25f) {
@@ -1309,7 +1313,7 @@ void CPlayer::DrawPlayer(unsigned phase) {
 // Address: 0x00082770
 // Status: matching
 void CPlayer::DrawListDefault(unsigned phase) {
-	if (this->movementState != MOVESTATE_EVENT) {
+	if (this->movementState != MOVESTATE_EVENT || NetGhostIs(this)) {
 		this->DrawPlayer(phase);
 	}
 }
@@ -1317,7 +1321,7 @@ void CPlayer::DrawListDefault(unsigned phase) {
 // Address: 0x00082790
 // Status: matching
 void CPlayer::DrawListEvent(unsigned phase) {
-	if (this->movementState == MOVESTATE_EVENT) {
+	if (this->movementState == MOVESTATE_EVENT && !NetGhostIs(this)) {
 		this->DrawPlayer(phase);
 	}
 }
@@ -2110,15 +2114,29 @@ void CPlayer::PlaceAt(D3DVECTOR * position, int * angles, float speed, float sti
 // Address: 0x0007EA00
 // Status: matching
 void CPlayer::Exec1Event() {
-	// CPlayer runs every tick, but a cutscene's pose, blinks and frame count step on the 60 Hz frames, as the cutscene
-	// moving it does: every tick, its animations ran at the tick rate's multiple of their speed
-	if (!PlayerTickBegin(this->movementState)) {
-		return;
-	}
-	if (this->movementState == MOVESTATE_EVENT) {
+	// A cutscene's character is posed every tick by the step of the tick: the pose the scene gives (SetEventPose, at
+	// the scene's own frame each time the scene runs) or the animation it asks for; the frame count is the 60 Hz frames'
+	PlayerTickBegin();
+	if (this->movementState == MOVESTATE_EVENT && !NetGhostIs(this)) {
 		this->requestedAnimation = this->eventAnimation;
+		// UpdatePose takes the move from where the tick started (Exec0Default does not run in a scene). The scene may
+		// place the character once a 60 Hz frame or every tick: the move is taken over the whole frame, which is right
+		// for both, and every tick of the frame is given its share of it
+		PlayerTickState * tick = PlayerTickOf(this);
+		if (g_playerStep == 1.0f) {
+			tick->tickFrom = this->lastPosition;
+		} else {
+			if (g_playerFrame) {
+				vDiff(&tick->eventMove, &this->position, &this->lastPosition);
+			}
+			tick->tickFrom.x = this->position.x - tick->eventMove.x * g_playerStep;
+			tick->tickFrom.y = this->position.y - tick->eventMove.y * g_playerStep;
+			tick->tickFrom.z = this->position.z - tick->eventMove.z * g_playerStep;
+		}
 		this->UpdatePose();
-		this->lastPosition = this->position;
+		if (g_playerFrame) {
+			this->lastPosition = this->position;
+		}
 		if (this->eventModel0 != -1) {
 			this->partModels[0] = this->eventModel0;
 		}
@@ -2129,7 +2147,9 @@ void CPlayer::Exec1Event() {
 			this->partModels[2] = this->eventModel2;
 		}
 		this->Blink();
-		this->frameCounter++;
+		if (g_playerFrame) {
+			this->frameCounter++;
+		}
 	}
 }
 
