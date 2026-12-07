@@ -440,7 +440,11 @@ void CLensFlare::ComputeFlareColours(D3DCOLOR * out1, D3DCOLOR * out2) {
 	float k;
 	switch (this->state) {
 		case 3:
+			// A fade in begun the frame after a fade out (the timer still 30) has a timer of 0, which never counts down:
+			// the state stays 3, fully faded in. The part of a frame gone since must not be taken off that 0: the
+			// alpha went past 255 and wrapped to nothing, so the glare showed on the frame's tick alone.
 			k = ((float)this->timer - *TickRest(this, 0)) * (1.0f / 6.0f);
+			if (k < 0.0f) k = 0.0f;
 			a = Interpolate(t, k, 1.0f);
 			b = Interpolate(t, 1.0f - k, 1.0f);
 			break;
