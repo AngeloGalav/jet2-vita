@@ -7,6 +7,8 @@ struct HostOptions {
 	bool fullscreen = true;
 	int logic = 240;            // ticks of the game's logic a second: 60 as on the Xbox, 120, 240 or 480 (JSRF/Core/TickRate)
 	bool freeLook = true;       // the right stick turns the camera about the player (JSRF/Event/PlayerCameraModes)
+	bool mouseLook = true;      // the mouse turns the camera as the right stick does (host/input.cpp); needs freeLook
+	int mouseSens = 100;        // its sensitivity, percent
 	int drawDistance = 22000;   // the far plane, past which nothing is drawn: 5000 as on the Xbox, up to 22000 (HostFarScale)
 	int objectDistance = 5000;  //the distance objects are drawn to: 500 as on the Xbox, up to 22000 (HostDrawDistance)
 	bool visibilityList = false; // the stage's lists of what can be seen from where decide which of it is drawn

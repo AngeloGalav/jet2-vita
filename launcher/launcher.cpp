@@ -90,19 +90,20 @@ static const int s_anisotropies[] = { 1, 2, 4, 8, 16 };
 // the resolution drawn, then scaled down: supersampling)
 static const int s_samples[] = { 1, 2, 4, 8 };
 static const int s_scales[] = { 100, 150, 200 };
+static const int s_mouseSenses[] = { 25, 50, 75, 100, 125, 150, 200, 300, 400 };   // mouse look's sensitivity, percent
 static const int ANISOTROPIES = (int)(sizeof s_anisotropies / sizeof *s_anisotropies);
 
 struct Options {
 	// as a new player has them (and host/video.h): the desktop's size in fullscreen, D3D12 (Vulkan under Wine, on
 	// Linux), 240 Hz, everything drawn to the farthest, 4x MSAA
 	int width = 0, height = 0;
-	bool fullscreen = true, freeLook = true, noFog = false, visibilityList = false;
+	bool fullscreen = true, freeLook = true, mouseLook = true, noFog = false, visibilityList = false;
 	int renderer = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") ? 2 : 1;   // 0 D3D11, 1 D3D12, 2 Vulkan
 	bool dlaa = false;        // anti-aliasing by DLAA (NVIDIA's DLSS; the D3D12 renderer, an RTX card) in place of MSAA
 	int logic = 240, start = START_INTROS, character = 0, draw = 22000, objects = 5000, anisotropy = 16;
 	bool inputLog = false;    // logs\*.jsrfinput: the session's input, to play it again (host/inputlog.cpp)
 	bool authentic = false;   // Classic, the game as the Xbox ran it: jsrf_x86.exe, 640x480, 4:3, 60 Hz (host/video.h)
-	int msaa = 4, scale = 100, language = 1;
+	int msaa = 4, scale = 100, language = 1, mouseSens = 100;
 	bool vsync = false, hdr = false;
 	int missionChapter = -1, missionNumber = 0;   // start: the mission chosen from the list of them all (start = STARTS)
 	std::string pad, keys;    // the Controls window's (host/input.cpp), empty the usual ones
@@ -146,6 +147,8 @@ static Options Read() {
 		else if (!strcmp(line, "character")) o.character = value;
 		else if (!strcmp(line, "nointro")) noIntro = value != 0;
 		else if (!strcmp(line, "freelook")) o.freeLook = value != 0;
+		else if (!strcmp(line, "mouselook")) o.mouseLook = value != 0;
+		else if (!strcmp(line, "mousesens")) o.mouseSens = value;
 		else if (!strcmp(line, "nofog")) o.noFog = value != 0;
 		else if (!strcmp(line, "anisotropy")) o.anisotropy = value;
 		else if (!strcmp(line, "authentic") || !strcmp(line, "classic")) o.authentic = value != 0;
@@ -188,9 +191,9 @@ static bool Write(const Options & o) {
 	if (!file) return false;
 	fprintf(file, "width=%d\nheight=%d\nfullscreen=%d\nlogic=%d\nfarplane=%d\nobjectdistance=%d\nvisibilitylist=%d\nstart=%d\n"
 	              "character=%d\nfreelook=%d\nnofog=%d\nanisotropy=%d\nclassic=%d\nrenderer=%s\ninputlog=%d\n"
-	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\n", o.width, o.height, o.fullscreen,
+	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\nmouselook=%d\nmousesens=%d\n", o.width, o.height, o.fullscreen,
 	        o.logic, o.draw, o.objects, o.visibilityList, o.start, o.character, o.freeLook, o.noFog, o.anisotropy, o.authentic,
-	        o.renderer == 2 ? "vulkan" : o.renderer == 1 ? "d3d12" : "d3d11", o.inputLog, o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language);
+	        o.renderer == 2 ? "vulkan" : o.renderer == 1 ? "d3d12" : "d3d11", o.inputLog, o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens);
 	if (o.missionChapter >= 0) fprintf(file, "mission=%d,%d\n", o.missionChapter, o.missionNumber);
 	if (!o.pad.empty()) fprintf(file, "pad=%s\n", o.pad.c_str());
 	if (!o.keys.empty()) fprintf(file, "keys=%s\n", o.keys.c_str());
@@ -660,7 +663,7 @@ static const float BOX_X = 40, BOX_Y = 84, BOX_W = 720, BOX_H = 318, EDGE = 7;  
 // What the window shows, each an index into its list (s_modes, s_logics, ...) or 0 and 1
 static struct Settings {
 	int classic, resolution, fullscreen, logic, vsync, hdr, msaa, scale, anisotropy, draw, objects, fog, renderer, visibility,
-	    inputLog, freeLook, start, character, language;
+	    inputLog, freeLook, mouseLook, mouseSens, start, character, language;
 } s_set;
 static const int DLAA = (int)std::size(s_samples);   // the anti-aliasing list's last entry, after the MSAA ones
 
@@ -715,6 +718,7 @@ static std::wstring ResolutionText(int i) {
 }
 static std::wstring LogicText(int i) { return Number(s_logics[i] == 60 ? L"%d Hz  (original)" : L"%d Hz", s_logics[i]); }
 static std::wstring MsaaText(int i) { return i == DLAA ? L"DLAA" : i == 0 ? L"Off" : Number(L"%dx MSAA", s_samples[i]); }
+static std::wstring MouseSensText(int i) { return Number(L"%d%%", s_mouseSenses[i]); }
 static std::wstring ScaleText(int i) { return Number(i == 0 ? L"%d%%  (native)" : L"%d%%", s_scales[i]); }
 static std::wstring AnisotropyText(int i) { return i == 0 ? L"Off" : Number(L"%dx", s_anisotropies[i]); }
 // A distance as so many times the original's: 1x (original), 2x, ... 4.4x
@@ -761,6 +765,8 @@ static void BuildPages() {
 	};
 	s_pages[PAGE_CONTROLS] = {
 		{ L"Freelook", &s_set.freeLook, 2, OnOff, 0 },
+		{ L"Mouse Look", &s_set.mouseLook, 2, OnOff, 0 },
+		{ L"Mouse Sensitivity", &s_set.mouseSens, (int)std::size(s_mouseSenses), MouseSensText, 3 },
 		{ L"Reset Controls", nullptr, 0, nullptr, -1, IT_RESET },
 	};
 }
@@ -1334,6 +1340,9 @@ static void LoadSettings(const Options & o) {
 	s.visibility = o.visibilityList;
 	s.inputLog = o.inputLog;
 	s.freeLook = o.freeLook;
+	s.mouseLook = o.mouseLook;
+	s.mouseSens = 3;
+	for (int i = 0; i < (int)std::size(s_mouseSenses); i++) if (s_mouseSenses[i] <= o.mouseSens) s.mouseSens = i;
 	s.start = o.start >= 0 && o.start < STARTS ? o.start : 0;
 	for (size_t i = 0; i < s_missions.size(); i++)
 		if (o.start >= STARTS && s_missions[i].chapter == o.missionChapter && s_missions[i].mission == o.missionNumber) s.start = STARTS + (int)i;
@@ -1373,6 +1382,8 @@ static bool Save(Options & o, int & start) {
 	o.draw = s_draws[s.draw];
 	o.objects = s_objects[s.objects];
 	o.freeLook = s.freeLook != 0;
+	o.mouseLook = s.mouseLook != 0;
+	o.mouseSens = s_mouseSenses[s.mouseSens];
 	o.noFog = !s.fog;
 	o.visibilityList = s.visibility != 0;
 	o.anisotropy = s_anisotropies[s.anisotropy];
@@ -1447,7 +1458,14 @@ static void Play(HWND window) {
 	STARTUPINFOW si = { sizeof si };
 	PROCESS_INFORMATION pi;
 	if (!CreateProcessW(exe.c_str(), nullptr, nullptr, nullptr, FALSE, 0, nullptr, s_folder.c_str(), &si, &pi)) {
-		MessageBoxW(window, (L"Could not start " + name + L".").c_str(), L"Jet Set Radio Future", MB_ICONERROR);
+		// with Windows' reason: an antivirus that took the file, a blocked download, a bad copy all look alike without it
+		DWORD error = GetLastError();
+		wchar_t reason[300] = L"";
+		FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, error, 0, reason, 300, nullptr);
+		std::wstring text = L"Could not start " + name + L".\n\n" + reason + L"(error " + std::to_wstring(error) + L")";
+		if (error == ERROR_FILE_NOT_FOUND)
+			text += L"\n\n" + name + L" is not beside the launcher. If it was there, your antivirus may have removed it.";
+		MessageBoxW(window, text.c_str(), L"Jet Set Radio Future", MB_ICONERROR);
 		return;
 	}
 	CloseHandle(pi.hThread);

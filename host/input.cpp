@@ -125,6 +125,77 @@ static void Keyboard(XPad & pad) {
 	if (Held(RT)) pad.analog[7] = 255;
 }
 
+// Mouse look (Modern, jsrf.ini "mouselook", "mousesens"): the mouse turns the camera by as much as it moves. Its turn
+// of a tick goes in the pad the tick reads, so that an input log and a network session's players have it: the right
+// stick's two numbers are the turn in the game's angles (65536 a circle; right and down positive) and the bit
+// MOUSE_TURN of the buttons, which the Xbox's pad does not have, says so. PadState takes it out again before the game
+// sees the pad, and the cameras ask for it (HostMouseTurn; src/JSRF/Event/PlayerCameraModes.cpp). A tick the mouse
+// did not move in has the stick as it is. While the window is in front the pointer is hidden and held in it (Alt+Tab
+// lets it go). JSRF_MOUSE="x,y" moves a mouse that many counts a second, for tests.
+static const WORD MOUSE_TURN = 0x8000;
+bool HostMouseLook();                        // host/window.cpp
+void HostMouseTake(long * x, long * y);
+static void Mouse(XPad & pad) {
+	if (!HostMouseLook()) return;
+	static const char * test = getenv("JSRF_MOUSE");
+	static bool held;
+	static int polls;
+	static double restX, restY;   // the part of an angle not yet turned
+	long dx, dy;
+	HostMouseTake(&dx, &dy);
+	bool active = GetForegroundWindow() == g_window && !HostNetTyping();
+	if (test) {
+		double x = 0, y = 0;
+		static double partX, partY;
+		sscanf(test, "%lf,%lf", &x, &y);
+		partX += x / g_options.logic, partY += y / g_options.logic;
+		dx = (long)partX, dy = (long)partY;
+		partX -= dx, partY -= dy;
+		active = true;
+	} else if (active) {
+		// held in the picture once the pointer is in it (the window's edge and title stay within reach until then)
+		RECT client;
+		POINT corner = { 0, 0 }, pointer;
+		GetClientRect(g_window, &client);
+		ClientToScreen(g_window, &corner);
+		OffsetRect(&client, corner.x, corner.y);
+		if (!held && GetCursorPos(&pointer) && PtInRect(&client, pointer) && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) held = true;
+		if (!held) active = false;
+		else if (polls++ % 16 == 0) ClipCursor(&client);
+	} else if (held) {
+		held = false;
+		polls = 0;
+		ClipCursor(nullptr);
+	}
+	if (!active) {
+		restX = restY = 0;
+		return;
+	}
+	const double perCount = 10.0 * g_options.mouseSens / 100;   // some 0.055 degrees a count
+	restX += dx * perCount, restY += dy * perCount;
+	int x = (int)restX, y = (int)restY;
+	if (x > 32767) x = 32767;
+	if (x < -32767) x = -32767;
+	if (y > 32767) y = 32767;
+	if (y < -32767) y = -32767;
+	restX -= x, restY -= y;
+	if (!x && !y) return;
+	pad.rx = (SHORT)x;
+	pad.ry = (SHORT)y;
+	pad.buttons |= MOUSE_TURN;
+}
+
+// The mouse's turn in the pad each port's tick read, until a camera takes it
+static int s_mouseTurn[4][2];
+
+extern "C" int HostMouseTurn(int pad, int * yaw, int * pitch) {
+	if (pad < 0 || pad > 3) return 0;
+	*yaw = s_mouseTurn[pad][0];
+	*pitch = s_mouseTurn[pad][1];
+	s_mouseTurn[pad][0] = s_mouseTurn[pad][1] = 0;
+	return *yaw || *pitch;
+}
+
 extern "C" {
 
 void __stdcall XInitDevices(DWORD, void *) { s_known = Mask(); }
@@ -235,6 +306,7 @@ static void Record(const XPad & pad) {
 	down[10] = pad.buttons & 1, down[11] = pad.buttons & 2, down[12] = pad.buttons & 4, down[13] = pad.buttons & 8;
 	down[14] = pad.ly > 16000, down[15] = pad.ly < -16000, down[16] = pad.lx < -16000, down[17] = pad.lx > 16000;
 	down[18] = pad.rx < -16000, down[19] = pad.rx > 16000, down[20] = pad.ry > 16000, down[21] = pad.ry < -16000;
+	if (pad.buttons & MOUSE_TURN) down[18] = down[19] = down[20] = down[21] = false;   // a mouse's turn, not the stick
 	static double since[count];
 	static bool was[count];
 	double now = HostGameSeconds();
@@ -343,6 +415,7 @@ static XPad LocalPad(DWORD port) {
 	}
 	if (port == 0 && !InputReplaying()) {
 		Keyboard(pad);
+		Mouse(pad);
 		Scripted(pad);
 		PadPlay(pad);
 		Record(pad);
@@ -372,6 +445,14 @@ static DWORD PadState(HANDLE device, XPadState * out) {
 	} else {
 		pad = LocalPad(port);
 		InputLogPad((int)port, *(LogPad *)&pad);   // input logging, or the replay's pad (host/inputlog.cpp)
+	}
+	// a mouse's turn is not the stick's: the cameras take it (Mouse)
+	s_mouseTurn[port][0] = s_mouseTurn[port][1] = 0;
+	if (pad.buttons & MOUSE_TURN) {
+		s_mouseTurn[port][0] = pad.rx;
+		s_mouseTurn[port][1] = pad.ry;
+		pad.rx = pad.ry = 0;
+		pad.buttons &= ~MOUSE_TURN;
 	}
 	static XPad last[4];
 	static DWORD packet[4];

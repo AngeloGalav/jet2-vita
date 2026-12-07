@@ -405,6 +405,9 @@ void PlayerCamera::PlaceBehindPlayer(D3DVECTOR * eye, D3DVECTOR * target) {
 }
 
 extern "C" int HostFreeLook(void);   // host/window.cpp
+// host/input.cpp: mouse look. How far the mouse of a pad's player turned the view this tick, in angles (right and
+// down positive), taken once; 0 when there was none.
+extern "C" int HostMouseTurn(int pad, int * yaw, int * pitch);
 
 // Port: free look. The right stick turns the chase camera about the player and tilts it up and down. The turn moves
 // the eye itself, not the point it eases towards (it closes only a part of the way a tick, which turned the camera at
@@ -419,19 +422,34 @@ static const int FREE_LOOK_PITCH_DOWN = 0x2000;  // above it, looking down: 45 d
 struct FreeLook {
 	int pitch;      // added to the eye's elevation; positive raises it
 	float idle;     // 60 Hz frames since the stick last tilted it
+	bool mouse;     // the mouse tilted it last: it stays where the mouse left it
+	bool fpMouse;   // and the same of the first person view's pitch
 };
 static FreeLook s_freeLook[4];
+
+// The pad of the camera's player, 4 and more when it has none
+static UINT CameraPad(PlayerCamera * camera) {
+	CPlayerInput * state = (CPlayerInput *)camera->getParentAction()->m_lpParent;
+	if (state == NULL || state->controller < 0 || state->controller >= 8) return 4;
+	UINT pad = someControllerMapping[state->controller];
+	// Controller 4 means "active controller"; its mapping is resolved this way by rumble too.
+	if (pad == 4) pad = g_activeController_MAYBE;
+	return pad;
+}
+
+// The mouse's turn of this tick for the camera's player; false when it did not move
+static bool CameraMouse(PlayerCamera * camera, int * yaw, int * pitch) {
+	*yaw = *pitch = 0;
+	UINT pad = CameraPad(camera);
+	return pad < 4 && HostMouseTurn((int)pad, yaw, pitch);
+}
 
 // The right stick of the camera's player: its own dead zone, round, and a curve that leaves small tilts fine. Angles
 // grow turning right (the left stick's xyToAngle), so x turns the view the way it points; MUSASHI gives y with down
 // positive, which raises the eye to look down.
 static void FreeLookStick(PlayerCamera * camera, float * x, float * y) {
 	*x = *y = 0.0f;
-	CPlayerInput * state = (CPlayerInput *)camera->getParentAction()->m_lpParent;
-	if (state == NULL || state->controller < 0 || state->controller >= 8) return;
-	UINT pad = someControllerMapping[state->controller];
-	// Controller 4 means "active controller"; its mapping is resolved this way by rumble too.
-	if (pad == 4) pad = g_activeController_MAYBE;
+	UINT pad = CameraPad(camera);
 	if (pad >= 4) return;
 	float sx = g_inputs[pad].rStickX2, sy = g_inputs[pad].rStickY1;
 	float m = (float)sqrt(sx * sx + sy * sy);
@@ -452,21 +470,27 @@ static int FreeLookTurn(PlayerCamera * camera, const D3DVECTOR * centre) {
 	}
 	float x, y;
 	FreeLookStick(camera, &x, &y);
-	if (x != 0.0f) {
+	// the mouse turns the view by as much as it moved: no dead zone, no curve, no fastest turn
+	int mouseYaw, mousePitch;
+	CameraMouse(camera, &mouseYaw, &mousePitch);
+	if (x != 0.0f || mouseYaw != 0) {
 		float dx = camera->pos.x - centre->x, dz = camera->pos.z - centre->z;
 		float length = (float)sqrt(dx * dx + dz * dz);
 		if (length > 0.001f) {
-			int angle = ATan(dx, dz) + TickWhole(&g_cameraRest[camera->viewportIndex & 3][3], x * FREE_LOOK_YAW_RATE);
+			int angle = ATan(dx, dz) + mouseYaw;
+			if (x != 0.0f) angle += TickWhole(&g_cameraRest[camera->viewportIndex & 3][3], x * FREE_LOOK_YAW_RATE);
 			camera->pos.x = Sin(angle) * length + centre->x;
 			camera->pos.z = Cos(angle) * length + centre->z;
 		}
 	}
-	if (y != 0.0f) {
-		look.pitch += TickWhole(&g_cameraRest[camera->viewportIndex & 3][4], y * FREE_LOOK_PITCH_RATE);
+	if (y != 0.0f || mousePitch != 0) {
+		look.pitch += mousePitch;
+		if (y != 0.0f) look.pitch += TickWhole(&g_cameraRest[camera->viewportIndex & 3][4], y * FREE_LOOK_PITCH_RATE);
 		if (look.pitch < FREE_LOOK_PITCH_UP) look.pitch = FREE_LOOK_PITCH_UP;
 		if (look.pitch > FREE_LOOK_PITCH_DOWN) look.pitch = FREE_LOOK_PITCH_DOWN;
 		look.idle = 0.0f;
-	} else if ((look.idle += g_tickStep) > 60.0f) {
+		look.mouse = y == 0.0f;
+	} else if (!look.mouse && (look.idle += g_tickStep) > 60.0f) {
 		look.pitch = TurnAngle(look.pitch, 0, TickWhole(&g_cameraRest[camera->viewportIndex & 3][5], 0x80));
 	}
 	return look.pitch;
@@ -1078,7 +1102,18 @@ void PlayerCamera::UpdateFirstPerson() {
 	case 1:
 		// the stick is held when a 60 Hz frame of it turns the camera, whatever this tick's whole part of the turn
 		this->fpPitchInput = TickWhole(&g_cameraRest[this->viewportIndex & 3][6], state->rightStickY * -318.566681f);
+		// Port: mouse look turns this view too, by as much as the mouse moved, and its pitch stays
+		int mouseYaw, mousePitch;
+		bool & fpMouse = s_freeLook[this->viewportIndex & 3].fpMouse;
+		if (CameraMouse(this, &mouseYaw, &mousePitch)) {
+			this->fpCamYaw += mouseYaw;
+			this->fpCamPitch -= mousePitch;
+			if (this->fpCamPitch < -0x2AAA) this->fpCamPitch = -0x2AAA;
+			if (this->fpCamPitch > 0x2AAA) this->fpCamPitch = 0x2AAA;
+			if (mousePitch != 0) fpMouse = true;
+		}
 		if ((int)(state->rightStickY * -318.566681f) != 0) {
+			fpMouse = false;
 			this->fpCamPitch += this->fpPitchInput;
 			if (this->fpCamPitch < -0x2AAA) {
 				this->fpCamPitch = -0x2AAA;
@@ -1086,7 +1121,7 @@ void PlayerCamera::UpdateFirstPerson() {
 			if (this->fpCamPitch > 0x2AAA) {
 				this->fpCamPitch = 0x2AAA;
 			}
-		} else {
+		} else if (!fpMouse) {
 			if (this->fpCamPitch > 0) {
 				this->fpCamPitch -= TickWhole(&g_cameraRest[this->viewportIndex & 3][5], 0x13E);
 				if (this->fpCamPitch < 0) {

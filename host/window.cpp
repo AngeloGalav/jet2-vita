@@ -58,14 +58,33 @@ static void FitWindowedResolution() {
 }
 
 extern "C" int HostNetKey(unsigned message, unsigned long long key);   // host/net.cpp: the chat's keys
+
+// Mouse look (Modern, with freelook): how far the mouse has moved since host/input.cpp last took it, in its counts
+static volatile LONG s_mouseX, s_mouseY;
+bool HostMouseLook() { return g_options.mouseLook && g_options.freeLook && !g_options.authentic; }
+void HostMouseTake(long * x, long * y) {
+	*x = InterlockedExchange(&s_mouseX, 0);
+	*y = InterlockedExchange(&s_mouseY, 0);
+}
 static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
 	if ((message == WM_KEYDOWN || message == WM_CHAR) && HostNetKey(message, wparam)) return 0;
 	switch (message) {
 	case WM_CLOSE:
 	case WM_DESTROY:
 		ExitProcess(0);
+	case WM_INPUT: {
+		// the mouse's own motion (not the pointer's, which stops at the screen's edge), for mouse look
+		RAWINPUT raw;
+		UINT size = sizeof raw;
+		if (GetRawInputData((HRAWINPUT)lparam, RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
+		    raw.header.dwType == RIM_TYPEMOUSE && !(raw.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+			InterlockedExchangeAdd(&s_mouseX, raw.data.mouse.lLastX);
+			InterlockedExchangeAdd(&s_mouseY, raw.data.mouse.lLastY);
+		}
+		break;
+	}
 	case WM_SETCURSOR:
-		if (g_options.fullscreen && LOWORD(lparam) == HTCLIENT) {
+		if ((g_options.fullscreen || HostMouseLook()) && LOWORD(lparam) == HTCLIENT) {
 			SetCursor(nullptr);
 			return TRUE;
 		}
@@ -123,6 +142,8 @@ static void ReadOptions() {
 		else if (!strcmp(line, "fullscreen")) g_options.fullscreen = value != 0;
 		else if (!strcmp(line, "logic")) g_options.logic = value == 120 || value == 240 || value == 480 ? value : 60;
 		else if (!strcmp(line, "freelook")) g_options.freeLook = value != 0;
+		else if (!strcmp(line, "mouselook")) g_options.mouseLook = value != 0;
+		else if (!strcmp(line, "mousesens")) g_options.mouseSens = std::clamp(value, 10, 1000);
 		else if (!strcmp(line, "farplane")) g_options.drawDistance = value;
 		else if (!strcmp(line, "objectdistance")) g_options.objectDistance = value;
 		else if (!strcmp(line, "visibilitylist")) g_options.visibilityList = value != 0;
@@ -177,6 +198,7 @@ static void ReadOptions() {
 		g_options.widescreen = false;
 		g_options.logic = 60;
 		g_options.freeLook = false;
+		g_options.mouseLook = false;
 		g_options.drawDistance = 5000;
 		g_options.objectDistance = 500;
 		g_options.visibilityList = true;
@@ -258,6 +280,10 @@ void HostCreateWindow() {
 	if (!wc.hIcon && ReadTitleImage(HostDataFolder() + L"default.xbe")) {
 		SendMessageA(g_window, WM_SETICON, ICON_BIG, (LPARAM)TitleIcon(GetSystemMetrics(SM_CXICON)));
 		SendMessageA(g_window, WM_SETICON, ICON_SMALL, (LPARAM)TitleIcon(GetSystemMetrics(SM_CXSMICON)));
+	}
+	if (HostMouseLook()) {
+		RAWINPUTDEVICE mouse = { 1, 2, 0, g_window };   // the generic desktop page's mouse
+		RegisterRawInputDevices(&mouse, 1, sizeof mouse);
 	}
 	HostResizeWindow();
 	ShowWindow(g_window, SW_SHOW);

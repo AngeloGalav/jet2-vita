@@ -518,9 +518,10 @@ def main():
     # The game keeps pointers in 32-bit fields: the image is low, and everything the game is handed is allocated
     # below 2 GB by the host (host/lowmem.cpp), which holds that space for it. The rest of the process (the graphics
     # driver, Windows' libraries) has the 64-bit address space above. The game has no console (/subsystem:windows):
-    # its log is jsrf.log and redirected output
+    # its log is jsrf.log and redirected output. d3d12.dll is loaded when the D3D12 renderer first calls it
+    # (/delayload): a Windows without it (before 10, Wine with no vkd3d) still starts the game, on another renderer
     args = ['/nologo', '/machine:x64', '/subsystem:windows', '/entry:mainCRTStartup', '/incremental:no', '/force:multiple',
-            '/largeaddressaware', '/highentropyva:no', '/dynamicbase:no', '/base:0x400000', '/debug', *[f'/nodefaultlib:{n}' for n in ('libc.lib', 'libcp.lib', 'xapilib.lib', 'xboxkrnl.lib',
+            '/largeaddressaware', '/delayload:d3d12.dll', 'delayimp.lib', '/highentropyva:no', '/dynamicbase:no', '/base:0x400000', '/debug', *[f'/nodefaultlib:{n}' for n in ('libc.lib', 'libcp.lib', 'xapilib.lib', 'xboxkrnl.lib',
             'd3d8.lib', 'd3dx8.lib', 'dsound.lib', 'xgraphics.lib', 'xbdm.lib', 'uuid.lib', 'oldnames.lib')], '/ignore:4006,4088,4075,4099,4217,4286', '/nxcompat:no',
             f'/out:{PORT / "jsrf.exe"}', f'/pdb:{PORT / "jsrf.pdb"}', f'/map:{BUILD / "jsrf.map"}', *hosts, *objs, *libs]
 

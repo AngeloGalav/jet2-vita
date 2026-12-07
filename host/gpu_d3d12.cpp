@@ -682,6 +682,8 @@ class D3D12 : public Device {
 	}
 
 	bool CreateDevice(IDXGIFactory4 * factory) {
+		// d3d12.dll is delay-loaded (build.py): calling into it where Windows has none would end the game
+		if (!LoadLibraryW(L"d3d12.dll")) return Fail("this Windows has no d3d12.dll");
 		if (getenv("JSRF_D3DDEBUG") && atoi(getenv("JSRF_D3DDEBUG"))) {
 			ID3D12Debug * debug = nullptr;
 			if (SUCCEEDED(D3D12GetDebugInterface(__uuidof(ID3D12Debug), (void **)&debug))) {
