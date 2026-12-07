@@ -514,7 +514,7 @@ def main():
     libs = ['libcmt.lib', 'libcpmt.lib', 'libvcruntime.lib', 'libucrt.lib', 'legacy_stdio_definitions.lib',
             'kernel32.lib', 'user32.lib', 'gdi32.lib', 'ole32.lib', 'winmm.lib', 'd3d11.lib', 'dxgi.lib',
             'd3dcompiler.lib', 'ntdll.lib', 'xaudio2.lib', 'dbghelp.lib', 'advapi32.lib', 'windowscodecs.lib',
-            'd3d12.lib', 'ws2_32.lib', 'bcrypt.lib', 'winhttp.lib', str(DLSS / 'lib/Windows_x86_64/x64/nvsdk_ngx_s.lib')]
+            'd3d12.lib', 'ws2_32.lib', 'bcrypt.lib', 'winhttp.lib', 'iphlpapi.lib', str(DLSS / 'lib/Windows_x86_64/x64/nvsdk_ngx_s.lib')]
     # The game keeps pointers in 32-bit fields: the image is low, and everything the game is handed is allocated
     # below 2 GB by the host (host/lowmem.cpp), which holds that space for it. The rest of the process (the graphics
     # driver, Windows' libraries) has the 64-bit address space above. The game has no console (/subsystem:windows):

@@ -16,8 +16,9 @@
 // Finding each other, with no server of ours: the host's game shows a code (its public address, asked of a public STUN
 // server, its address on the local network, and the key) and puts it on the clipboard; the host sends it to the others
 // (a chat message) and they join with it on their clipboard. That works at once on one network, or when the host's
-// port is open. Else the routers of both sides have to be shown the way: the joiner's game puts a reply code on the
-// clipboard, the host pastes it, and both then send to each other until one gets through ("hole punching").
+// port is open, and the host's game asks its router to open it (host/portmap.cpp). Where the router will not, a
+// public game still lets players in: the list hands the host each joiner's address (a knock), and both then send to
+// each other until one gets through ("hole punching").
 //
 // The machines are a star: everyone talks to the host, which passes the pads on.
 #include <winsock2.h>
@@ -42,6 +43,7 @@
 #include "video.h"
 #include "net.h"
 #include "words.h"
+#include "portmap.h"
 
 #ifndef JET2_VERSION
 #define JET2_VERSION "?"
@@ -456,6 +458,7 @@ bool OpenSocket(int port) {
 }
 
 void CloseSocket() {
+	PortMapClose(false);   // the host's port in its router
 	if (s_socket != INVALID_SOCKET) closesocket(s_socket);
 	s_socket = INVALID_SOCKET;
 }
@@ -565,6 +568,7 @@ void RemoveFolder(const std::wstring & folder) {
 		CloseHandle(pi.hThread);
 		CloseHandle(pi.hProcess);
 	}
+	PortMapClose(true);
 	TerminateProcess(GetCurrentProcess(), 0);
 	for (;;) {}
 }
@@ -1001,11 +1005,11 @@ void AddCandidate(const sockaddr_in & a) {
 int s_joinedSlot, s_joinedPlayers;
 bool s_followed;                            // the joiner's: its game has begun where the host is
 double s_lobbySent, s_lobbyHeard, s_lobbyBegan, s_startAt;
-bool s_replyShown;
 
 // -- addresses: this machine's on its network, and the public one a STUN server sees --
 sockaddr_in s_lan, s_public;
 bool s_publicKnown;
+int s_mappedPort;                // the host's: the port its router sends on to it (host/portmap.cpp), its public one then
 struct StunServer { const char * name; int port; sockaddr_in address; volatile LONG resolved; };
 StunServer s_stun[] = { { "stun.l.google.com", 19302 }, { "stun.cloudflare.com", 3478 } };
 uint8_t s_stunId[12];
@@ -1030,6 +1034,7 @@ DWORD WINAPI ResolveStun(void *) {
 void FindAddresses() {
 	s_publicKnown = false;
 	s_public = {};
+	s_mappedPort = 0;
 	s_stunTries = 0;
 	s_stunSent = 0;
 	BCryptGenRandom(nullptr, s_stunId, sizeof s_stunId, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
@@ -1086,6 +1091,7 @@ bool StunAnswer(const uint8_t * data, int size, const sockaddr_in & from) {
 			}
 			memcpy(&s_public.sin_addr, ip, 4);
 			memcpy(&s_public.sin_port, port, 2);
+			if (s_mappedPort) s_public.sin_port = htons((u_short)s_mappedPort);
 			s_public.sin_family = AF_INET;
 			if (!s_publicKnown) Log("public address %s", Text(s_public).c_str());
 			s_publicKnown = true;
@@ -1234,10 +1240,10 @@ bool s_codeFinal;
 
 // -- a code in words: what a player reads out, types or pastes --
 // An address, eleven bits a word (host/words.h). Three words: an internet address whose port is the usual one (most
-// hosts'). Five: any address and port, and whether it is a host's or a reply's. Nothing else is in it: the packets'
+// hosts'). Five: any address and port. Nothing else is in it: the packets'
 // key is made from the address, so the words are all a friend needs, and all that anyone who knows the host's
 // address needs too. What a player who is let in can do is the same as in a public game.
-enum { WORDS_HOST, WORDS_REPLY };
+enum { WORDS_HOST };
 
 std::string WordsOf(int kind, const sockaddr_in & a) {
 	uint64_t ip = ntohl(a.sin_addr.s_addr), port = ntohs(a.sin_port), bits;
@@ -1294,7 +1300,7 @@ bool WordsRead(const std::string & text, int & kind, sockaddr_in & a) {
 		port = (int)(bits >> 6 & 0xFFFF);
 		kind = (int)(bits & 63);
 	} else return false;
-	if (!ip || !port || kind > WORDS_REPLY) return false;
+	if (!ip || !port || kind != WORDS_HOST) return false;
 	a = Address(htonl(ip), htons((u_short)port));
 	return true;
 }
@@ -1597,10 +1603,23 @@ void JoinPoll(double now);
 void Roam(double now) {
 	if (s_lobby == HOSTING) {
 		HostPoll(now);
-		if (!s_codeFinal && (s_publicKnown || now - s_lobbyBegan > 4 || getenv("JSRF_NET_NOSTUN"))) {
-			// the code, once the public address is known (or is not to be had: a code for the local network). The
-			// packets' key is of it, so nobody is heard before
+		PortMapKeep();
+		int mappedPort = 0;
+		uint32_t mappedIp = 0;
+		int mapped = PortMapState(&mappedPort, &mappedIp);
+		if (!s_codeFinal && ((s_publicKnown && mapped) || now - s_lobbyBegan > 5 || getenv("JSRF_NET_NOSTUN"))) {
+			// the code, once the public address is known (or is not to be had: a code for the local network) and the
+			// router has said whether it sends a port on to this machine: that port is the public one then, whatever
+			// port the STUN server saw, unless the router's own internet address is not the one the internet sees (a
+			// second router beyond it, the provider's: its port leads nowhere). The packets' key is of the address, so
+			// nobody is heard before
 			s_codeFinal = true;
+			if (mapped == 1 && s_publicKnown && (!mappedIp || mappedIp == s_public.sin_addr.s_addr)) {
+				s_mappedPort = mappedPort;
+				s_public.sin_port = htons((u_short)mappedPort);
+			} else if (mapped == 1) {
+				Log("the router's port is not the internet's (the router's address is not the public one)");
+			}
 			sockaddr_in address = s_publicKnown ? s_public : s_lan;
 			uint8_t secret[8];
 			WordsSecret(address, secret);
@@ -1759,7 +1778,7 @@ void HostPoll(double now) {
 				w.u32(Milliseconds());
 				Send(s_members[i].address, LOBBY, 0, w);
 			}
-			// towards the joiners whose reply was pasted, so that this side's router lets them in
+			// towards the joiners who knocked (the list of public games), so that this side's router lets them in
 			if (now >= s_candidatesUntil) s_candidates.clear();
 			if (now < s_candidatesUntil) {
 				Writer w;
@@ -1889,13 +1908,7 @@ void JoinPoll(double now) {
 			w.bytes(s_ownPublic, 64);
 			for (auto & c : s_candidates) Send(c, JOIN, 0, w);
 		}
-		// no answer: the host's router is in the way. The reply code tells the host where we are, and it sends this way.
-		if (!s_replyShown && now - s_lobbyBegan > 3 && (s_publicKnown || now - s_lobbyBegan > 6)) {
-			s_replyShown = true;
-			s_words = WordsOf(WORDS_REPLY, s_publicKnown ? s_public : s_lan);
-			SetClipboard(s_words);
-		}
-		if (now - s_lobbyBegan > 180) Fail("No answer from the host.");
+		if (now - s_lobbyBegan > 30) Fail("No answer from the host.");
 	} else if (s_lobby == JOINED && now - s_lobbyHeard > 15) {
 		Fail("The connection to the host was lost.");
 	}
@@ -1932,6 +1945,7 @@ void HostNetHost(void) {
 	s_members.clear();
 	s_candidates.clear();
 	FindAddresses();
+	if (!getenv("JSRF_NET_NOSTUN")) PortMapOpen(s_lan.sin_addr.s_addr, LocalPort());
 	s_lobby = HOSTING;
 	s_lobbyBegan = Now();
 	s_code.clear();
@@ -1976,7 +1990,6 @@ static void JoinCode(const std::string & code, bool listed) {
 	s_lobby = JOINING;
 	s_lobbyBegan = Now();
 	s_lobbySent = 0;
-	s_replyShown = false;
 	s_followed = false;
 	s_code.clear();
 	s_words.clear();
@@ -2014,20 +2027,6 @@ void HostNetJoinGame(int n) {
 	if (n >= 0 && n < (int)s_games.size()) JoinCode(s_games[n].code, true);
 }
 
-// The host's: a joiner's reply code is on the clipboard
-int HostNetPaste(void) {
-	if (s_lobby != HOSTING) return 0;
-	std::vector<uint8_t> b;
-	std::string text = GetClipboard();
-	int kind;
-	sockaddr_in said;
-	if (WordsRead(WordsTyped(text), kind, said) && kind == WORDS_REPLY) AddCandidate(said);
-	else if (Decode(text, REPLY, b) && b[0] == 'R' && Sum(b, REPLY - 1) == b[REPLY - 1]) GetAddresses(b, s_candidates);
-	else return 0;
-	s_candidatesUntil = Now() + 60;
-	return 1;
-}
-
 void HostNetCopy(void) {
 	if (!s_words.empty()) SetClipboard(s_words);
 }
@@ -2063,14 +2062,11 @@ int HostNetLobby(char * text, int size) {
 	case HOSTING:
 		if (s_words.empty()) t = "Finding this computer's address...\n";
 		else if (!s_publicKnown) t = "(No internet address found: this code works on your own network.)\n";
+		else if (!s_mappedPort) t = "(Your router did not open a port: players outside\nyour network may not get in.)\n";
 		t += "Players: " + std::to_string(s_members.size() + 1) + " of " + std::to_string(ROAMERS) + "\n";
-		if (now < s_candidatesUntil) t += "Reply code taken: connecting to them...\n";
 		break;
 	case JOINING:
 		t = "Connecting to the host...\n";
-		if (s_replyShown)
-			t += "\nNo answer yet: the host's router may be in the way.\nA reply code is on your clipboard. Send it to the host,\n"
-			     "who pastes it in their Online menu:\n" + s_words + "\n";
 		break;
 	case JOINED:
 		t = "Connected. Players: " + std::to_string(s_joinedPlayers) + " of " + std::to_string(ROAMERS) + "\n";

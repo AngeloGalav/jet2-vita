@@ -23,6 +23,7 @@
 #include <wrl/client.h>
 #include "gpu.h"
 #include "host.h"
+#include "portmap.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -866,6 +867,7 @@ static void TestFrame() {
 			return;
 		}
 		HostLog("exit at %.2f s (JSRF_EXIT)", HostGameSeconds());
+		PortMapClose(true);
 		fflush(nullptr);
 		TerminateProcess(GetCurrentProcess(), 0);
 	}

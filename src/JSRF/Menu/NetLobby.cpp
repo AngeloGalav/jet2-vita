@@ -18,7 +18,6 @@ extern "C" {
 int  HostNetAvailable(void);                 // host/net.cpp: not in Classic
 void HostNetHost(void);
 void HostNetJoin(void);
-int  HostNetPaste(void);
 void HostNetCopy(void);
 void HostNetCancel(void);
 int  HostNetListed(void);                    // whether there is a list of public games (jsrf.ini lobby=)
@@ -81,7 +80,7 @@ void NetLobbyShow(BOOL canLoad) {
 }
 
 // The rows of each state, and what A does on them
-enum { ROW_HOST, ROW_JOIN, ROW_PUBLIC, ROW_FIND, ROW_NEW, ROW_LOAD, ROW_COPY, ROW_PASTE, ROW_LEAVE, ROW_REFRESH,
+enum { ROW_HOST, ROW_JOIN, ROW_PUBLIC, ROW_FIND, ROW_NEW, ROW_LOAD, ROW_COPY, ROW_LEAVE, ROW_REFRESH,
        ROW_GAME, ROW_KICK = ROW_GAME + 10 };
 static char s_kick[7][24];
 static int Rows(int state, const char ** rows, int * what) {
@@ -91,7 +90,6 @@ static int Rows(int state, const char ** rows, int * what) {
 		rows[count] = "New Game", what[count++] = ROW_NEW;
 		if (s_canLoad) rows[count] = "Load Game", what[count++] = ROW_LOAD;
 		rows[count] = "Copy the code", what[count++] = ROW_COPY;
-		rows[count] = "Paste a reply code", what[count++] = ROW_PASTE;
 		for (int n = 0; n < 7 && HostNetMember(n) >= 0; n++) {
 			sprintf(s_kick[n], "Remove Player %d", HostNetMember(n) + 1);
 			rows[count] = s_kick[n], what[count++] = ROW_KICK + n;
@@ -129,11 +127,10 @@ static void Choose(int what) {
 	else if (what == ROW_NEW) s_begin = 0;
 	else if (what == ROW_LOAD) s_begin = 1;
 	else if (what == ROW_COPY) { HostNetCopy(); strcpy(s_note, "Copied."); }
-	else if (what == ROW_PASTE) strcpy(s_note, HostNetPaste() ? "Reply code taken." : "No reply code on the clipboard.");
 	else if (what == ROW_LEAVE) HostNetCancel();
 	else if (what >= ROW_KICK) HostNetKick(HostNetMember(what - ROW_KICK));
 	else if (what >= ROW_GAME) { HostNetJoinGame(what - ROW_GAME); s_browse = FALSE; }
-	if (what != ROW_COPY && what != ROW_PASTE) s_selected = 0;
+	if (what != ROW_COPY) s_selected = 0;
 	playSound(eSFXFILE_SYS, 0, NULL);
 }
 
@@ -224,7 +221,8 @@ void NetLobbyOverlay() {
 	if (HostNetCode(code, sizeof code)) {
 		Text(70.0f, y, 0xFFFFFFFF, 0.5f, "LOBBY CODE:");
 		Text(70.0f, y + 26.0f, 0xFFFFA000, 0.8f, code);
-		y += 70.0f;
+		Text(70.0f, y + 62.0f, 0xFFFFFFFF, 0.5f, "Start your game first, then send the code.");
+		y += 92.0f;
 	}
 	if (s_browse && (state == 0 || state == 5)) {
 		char row[48];
