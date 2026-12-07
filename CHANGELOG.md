@@ -6,7 +6,7 @@
 - **You join on the host's map:** joining puts you at the entrance of the stage the host is in right now. If the host has not started yet, you start in the Garage straight away instead of waiting.
 - **No cutscenes online:** story scenes are skipped while you host or are joined.
 - **Return to Title:** press X on the pause screen in a story mission.
-- **HRTF setting:** sound effects sounded muffled, as they do on the Xbox, whose 3D sound filter dulls them. Turn **HRTF** off in Settings or the launcher for clear effects that still come from the right direction.
+- **Clear sound effects:** effects sounded muffled, as they do on the Xbox, whose 3D sound filter (HRTF) dulls them. The filter is now off by default: effects are clear and still come from the right direction. **HRTF** in Settings or the launcher turns it back on; Classic mode always uses it.
 - **Fixed:** the effect volume did nothing.
 - **Fixed:** joining a host who had picked a character and gone to a stage put you in the Garage.
 - **Fixed:** mystery tapes and graffiti souls showing as a black box.

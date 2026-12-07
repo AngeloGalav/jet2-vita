@@ -106,7 +106,7 @@ struct Options {
 	bool authentic = false;   // Classic, the game as the Xbox ran it: jsrf_x86.exe, 640x480, 4:3, 60 Hz (host/video.h)
 	int msaa = 4, scale = 100, language = 1, mouseSens = 100;
 	bool vsync = false, hdr = false;
-	bool hrtf = true;         // 3D sounds through the Xbox's HRTF filters (host/sound.cpp)
+	bool hrtf = false;        // 3D sounds through the Xbox's HRTF filters (host/sound.cpp): off, on in Classic
 	int missionChapter = -1, missionNumber = 0;   // start: the mission chosen from the list of them all (start = STARTS)
 	std::string pad, keys;    // the Controls window's (host/input.cpp), empty the usual ones
 	std::vector<std::string> others;   // the lines of jsrf.ini the launcher does not set (freelook, ...), kept as they are

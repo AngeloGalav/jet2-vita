@@ -831,7 +831,7 @@ float FilterLevel(const HrtfFilter & f) {
 }
 
 // CMcpxVoiceClient::LoadHrtfFilter: the pair to the voice's other filter, which the mixer fades over to. The ear
-// away from the source hears it later, by its filter's delay. With the HRTF off (jsrf.ini's hrtf=0) each ear has its
+// away from the source hears it later, by its filter's delay. With the HRTF off (as it is unless jsrf.ini has hrtf=1 or the mode is Classic) each ear has its
 // filter's level and delay and none of its colour: the sound is as loud and from the same side, and not muffled.
 void LoadHrtfFilter(Buffer & b, bool snap) {
 	HrtfPair pair = b.filterPair;
