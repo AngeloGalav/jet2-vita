@@ -211,6 +211,7 @@ void CPlayer::grind(int startKind_MAYBE) {
 			this->cameraMode = CAMMODE_GRIND;
 		}
 		this->lastWallPlane = 0;
+		PlayerTickOf(this)->grindMoveStep = 0.0f;   // no move of this grind yet (AdvanceGrind)
 		this->grindTrickFrames_MAYBE = 12;
 		this->speedForwards = this->stats->grindWallrideStartSpeedMultiplier * this->speedForwards;
 		if (this->speedForwards < 0.9259259f && this->speedForwards >= 0.0f) {

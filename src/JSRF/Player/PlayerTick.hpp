@@ -38,6 +38,8 @@ struct PlayerTickState {
 	D3DVECTOR surfaceA[3], surfaceB[3];   // whether it was posed anew that tick, and whether the object is posed
 	BOOL surfacePosed;          // every tick or on the 60 Hz frames alone (SurfaceMove, MoveStep)
 	BOOL surfaceEveryTick;
+	D3DVECTOR grindMove;        // the move of the grind's last tick along its rail and that tick's step (0: none), for
+	float grindMoveStep;        // the rail's end (AdvanceGrind)
 };
 // Whether skating's rail search waits: at 60 Hz the first search after the skate begins (a landing off a rail, from the
 // air) is a whole frame's step on, so a rail within that step is not met; the ticks before that step is made do not

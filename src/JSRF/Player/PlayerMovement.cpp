@@ -746,6 +746,29 @@ int CPlayer::MoveAirborne(int * angle, D3DVECTOR * from) {
 	return result;
 }
 
+// The search for a rail beside the end of the one ground (FindSideRail), from the point past the end. At 60 Hz that
+// point is a whole frame's move past the last place on the rail, and a rail whose end lies beside this one's is taken
+// only while that reach still meets it: two cables that come down to the ground side by side (the Garage) pass the
+// skater between their ends until the speed carries the point past them, half a second. A tick's move past, the point
+// never left their reach, and the skater went from one end to the other for ever. The search is from as far past the
+// end as a 60 Hz frame goes.
+static BOOL FindSideRailAtEnd(CPlayer * player, D3DVECTOR * base, D3DVECTOR * next) {
+	PlayerTickState * tick = PlayerTickOf(player);
+	if (g_playerStep == 1.0f || tick->grindMoveStep <= 0.0f) {
+		return player->FindSideRail(base, next, &player->angleX);
+	}
+	float share = (1.0f - g_playerStep) / tick->grindMoveStep;
+	D3DVECTOR ahead;
+	ahead.x = next->x + tick->grindMove.x * share;
+	ahead.y = next->y + tick->grindMove.y * share;
+	ahead.z = next->z + tick->grindMove.z * share;
+	if (!player->FindSideRail(base, &ahead, &player->angleX)) {
+		return FALSE;
+	}
+	*next = ahead;
+	return TRUE;
+}
+
 // Address: 0x0008FE10
 // Status: matching
 // Quality: stand-in (locals gathered in an anonymous struct only to order their stack slots)
@@ -909,6 +932,10 @@ int CPlayer::AdvanceGrind(int * angle) {
 	vNormalized(&this->railDirection, &this->railDirection);
 	dot = vDot(&this->railDirection, &rail.up);
 	if (result == 2) {
+		// this tick's move along the rail, for the rail's end (MoveStep)
+		PlayerTickState * tick = PlayerTickOf(this);
+		vDiff(&tick->grindMove, &rail.next, &rail.base);
+		tick->grindMoveStep = g_playerStep;
 		if (this->railFound == 0 && g_playerFrame) {
 			g_collisionManager.AddHit(this->railObjectId, this->m_ActID, this->railSegment, this->railT, (float)this->stats->grindHitRadius_MAYBE, this->railForward);
 		}
@@ -920,10 +947,25 @@ int CPlayer::AdvanceGrind(int * angle) {
 		} else {
 			this->verticalGrind = 0;
 		}
-	} else if (this->FindSideRail(&rail.base, &rail.next, &this->angleX)) {
+	} else if (FindSideRailAtEnd(this, &rail.base, &rail.next)) {
 		result = 2;
+		PlayerTickOf(this)->grindMoveStep = 0.0f;   // onto another rail: not a move along this one
 	} else {
-		return this->MoveStep(angle, &rail.next);
+		// off the end of the rail. At 60 Hz the frame that passes the end steps a whole frame's move off the last
+		// place on the rail, and what it meets there depends on that reach: the push out of a wall at the end is as
+		// deep as the leaning body of the grind was in it (the grind is not kept out of walls) and is given to the
+		// place a frame's move on, and the search for the next rail is made from there. A tick's move on, the same
+		// push left the skater a frame's move less a tick's further back, behind the rail's end, which was taken
+		// again (grind, skate, grind at a fence, Shibuya Terminal), and the search met rails the frame's reach is
+		// past (a pole between the Garage's cables). The tick that leaves the rail makes a 60 Hz frame's step.
+		float step = g_playerStep;
+		PlayerTickOf(this)->grindMoveStep = 0.0f;
+		g_playerStep = 1.0f;
+		g_step = 1.0f;
+		int moved = this->MoveStep(angle, &rail.next);
+		g_playerStep = step;
+		g_step = step;
+		return moved;
 	}
 	PushIdentityMatrix();
 	SetTranslateTransformedCoord(&rail.next.x);

@@ -783,12 +783,14 @@ double HostTestTime(const char * text) {
 
 // JSRF_TRACE=1: trace.txt has the first player's state (src/JSRF/Event/HostGlue.cpp) at the end of each 60 Hz frame
 // from play on, numbered from the start of play, to compare the builds and the update rates frame by frame
+// (JSRF_TRACE=2: at the end of every tick)
 extern "C" int HostTraceOn(void) { static int on = getenv("JSRF_TRACE") && atoi(getenv("JSRF_TRACE")); return on; }
 static void Trace(unsigned long ticks) {
 	static FILE * file = getenv("JSRF_TRACE") && atoi(getenv("JSRF_TRACE")) ? fopen("trace.txt", "w") : nullptr;
-	int per = g_options.logic / 60;
+	static const bool everyTick = file && atoi(getenv("JSRF_TRACE")) == 2;   // 2: a line a tick, numbered in ticks
+	int per = everyTick ? 1 : g_options.logic / 60;
 	if (!file || s_playStart < 0 || ticks % per) return;
-	long frame = (long)(ticks / per) - (long)(s_playStart * 60 + 0.5);
+	long frame = (long)(ticks / per) - (long)(s_playStart * (everyTick ? g_options.logic : 60) + 0.5);
 	float f[5];
 	int i[5];
 	if (!HostPlayerState(f, i)) return;

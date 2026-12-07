@@ -82,6 +82,12 @@ extern "C" int HostPlayerCans(int n) {
 extern "C" int HostPlayerPlace(const float * at, int angleY) {
 	CPlayer * p = g_lpActMan ? (CPlayer *)g_lpActMan->GetAction(eACTID_PLAYER_MIN) : NULL;
 	if (!p) return 0;
+	// the body points go with it: the next move sweeps from them, and from the old place it met whatever lay between
+	for (int n = 0; n < 5; n++) {
+		p->bodyPoints[n].x += at[0] - p->position.x;
+		p->bodyPoints[n].y += at[1] - p->position.y;
+		p->bodyPoints[n].z += at[2] - p->position.z;
+	}
 	p->position.x = p->lastPosition.x = at[0];
 	p->position.y = p->lastPosition.y = at[1];
 	p->position.z = p->lastPosition.z = at[2];
