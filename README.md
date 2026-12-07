@@ -64,46 +64,19 @@ RTX card.
 
 ## Multiplayer
 
-Everyone plays their own game on their own save and sees whoever is in the same mission of the same chapter. Your
-cans, rivals and police are your own: you share the streets, not the story. Not in Classic mode.
+Everyone plays their own save and sees whoever is in the same mission. You share the streets, not the story.
 
-**Private game**
+**Host:** **Multiplayer** on the title screen, **Host a private game**. A code lands on your clipboard. Send it.
 
-1. Host: **Multiplayer** on the title screen, then **Host a private game**. A code lands on your clipboard. Send it.
-2. Everyone else: copy the code, **Multiplayer**, **Join with a code**.
-3. Press **B** and start or load your game.
+**Join:** copy the code, **Multiplayer**, **Join with a code**. Press **B** and play.
 
-If a join gets no answer, the joiner gets a *reply code* on their clipboard after a few seconds. Send it to the host,
-who picks **Paste a friend's reply code**.
+No answer? The joiner gets a *reply code* on their clipboard. Send it to the host, who picks **Paste a friend's
+reply code**.
 
-**Public game**
+**Chat:** **T** to type, **Enter** to send. The host kicks with `/kick 3` or from the menu.
 
-Run `python tools/lobbylist.py` on a machine the internet can reach and put `lobby=http://that.machine:52280` in
-everyone's `jsrf.ini` (`lobbyname=` names your game). The menu gains **Host a public game** and **Find a public
-game**. The list only introduces players; game traffic never passes through it.
+**Public games:** point `lobby=` in `jsrf.ini` at a server running `tools/lobbylist.py` and the menu gains **Host a
+public game** and **Find a public game**.
 
-**Chat:** **T** or **Enter** to type, **Enter** to send, **Esc** to cancel. The host kicks with `/kick 3`
-(`/players` lists them) or from the Multiplayer menu. A kicked address stays out for that game.
-
-**Security**
-
-- Peer to peer: the host and each player see each other's IP address. Players do not see one another's. Use a VPN
-  if that matters to you.
-- Each player's link to the host has its own key (ECDH P-256, AES-256-GCM). Nobody can read, change, replay or fake
-  anyone else's packets.
-- Only positions, a character number, pose angles and chat text cross the wire. No files, saves or code. The worst
-  a hostile player can do is stand in a stupid pose and say rude things until kicked.
-- The host asks a public STUN server (Google's or Cloudflare's) for its internet address, once.
-
-
-## Building
-
-`build.py` needs the XDK 4361 and MASM 6.15, plus:
-
-- Vulkan-Headers in `.local/vulkan-headers`
-- DirectXShaderCompiler in `.local/dxc` (headers in `inc/`, runtime in `bin/x64/`)
-- NVIDIA's [DLSS SDK](https://github.com/NVIDIA/DLSS) in `.local/dlss` (`include/`,
-  `lib/Windows_x86_64/x64/nvsdk_ngx_s.lib`, `lib/Windows_x86_64/rel/nvngx_dlss.dll`)
-
-It copies `dxcompiler.dll` and `nvngx_dlss.dll` beside the game. Vulkan needs 1.3 with push descriptors. The SDK's
-`LICENSE.txt` has NVIDIA's terms for shipping the DLSS DLL.
+Peer to peer: the host and each player see each other's IP. Every link is encrypted (ECDH P-256, AES-256-GCM). Only
+positions, poses and chat cross the wire: no files, no saves, no code.
