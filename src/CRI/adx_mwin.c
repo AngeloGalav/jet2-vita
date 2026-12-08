@@ -40,14 +40,14 @@ extern volatile Sint32 adxm_vsync_exit2_MAYBE;
 extern volatile Sint32 adxm_mwidle_loop;
 extern volatile Sint32 adxm_mwidle_exit;
 extern HANDLE adxm_safe_thrdhn;
-extern unsigned int adxm_safe_tid;
+extern DWORD adxm_safe_tid;
 extern HANDLE adxm_mwidle_thrdhn;
-extern unsigned int adxm_vsync_tid;
+extern DWORD adxm_vsync_tid;
 extern HANDLE adxm_main_thrdhn;
-extern unsigned int adxm_mwidle_tid;
+extern DWORD adxm_mwidle_tid;
 extern int adxm_cur_prio;
 extern HANDLE adxm_vsync_thrdhn;
-extern unsigned int adxm_vsync_tid2_MAYBE;
+extern DWORD adxm_vsync_tid2_MAYBE;
 extern HANDLE adxm_vsync_thrdhn2_MAYBE;
 
 void __stdcall adxm_safe_proc(void);

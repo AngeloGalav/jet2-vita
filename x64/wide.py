@@ -333,4 +333,93 @@ WIDE = {
         ('g_lpActMan->SetGlobal((eGLOBAL)(j + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), (DWORD)&this->records[i]);',
          'g_lpActMan->SetGlobalPointer((eGLOBAL)(j + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), &this->records[i]);'),
     ],
+    # CRI, the audio streaming library: pointers kept in integers, declared as pointers (tools/widecheck.py CRI/)
+    'CRI/adx_baif.c': [
+        ('data = (Uint8 *)ofst + (Uint32)p;', 'data = p + ofst;'),
+    ],
+    # the history ring keeps the handle it was called for: a pointer (the ring's entries stay 16 bytes, __ptr32)
+    'CRI/adx_fs.c': [
+        ('	Sint32 a;\n	Sint32 b;\n	Sint32 c;\n} ADXF_HSTRY;', '	void *a;\n	Sint32 b;\n	Sint32 c;\n} ADXF_HSTRY;'),
+        ('void adxf_SetCmdHstry(Sint32 cmd, Sint32 phase, Sint32 a, Sint32 b, Sint32 c)', 'void adxf_SetCmdHstry(Sint32 cmd, Sint32 phase, void *a, Sint32 b, Sint32 c)'),
+        ('adxf_SetCmdHstry(5, 0, (Sint32)adxf, -1, -1);', 'adxf_SetCmdHstry(5, 0, adxf, -1, -1);'),
+        ('adxf_SetCmdHstry(5, 1, (Sint32)adxf, -1, -1);', 'adxf_SetCmdHstry(5, 1, adxf, -1, -1);'),
+        ('adxf_SetCmdHstry(3, 0, (Sint32)adxf, -1, -1);', 'adxf_SetCmdHstry(3, 0, adxf, -1, -1);'),
+        ('adxf_SetCmdHstry(3, 1, (Sint32)adxf, -1, -1);', 'adxf_SetCmdHstry(3, 1, adxf, -1, -1);'),
+    ],
+    'CRI/adxf_ini.c': [
+        ('	Sint32 a;\n	Sint32 b;\n	Sint32 c;\n} ADXF_HSTRY;', '	void *a;\n	Sint32 b;\n	Sint32 c;\n} ADXF_HSTRY;'),
+    ],
+    # the trap and the filter are function pointers with their objects (the callbacks are called with the object first)
+    'CRI/adx_sjd.c': [
+        ('typedef struct {\n	Sint8 used;\n	Sint8 stat;\n	Sint8 maxNch;',
+         'typedef void (*ADXSJD_TRAPFUNC)(void *obj);\ntypedef void (*ADXSJD_FLTFUNC)(void *obj, Sint32 ch, Sint8 *data, Sint32 len);\n\ntypedef struct {\n	Sint8 used;\n	Sint8 stat;\n	Sint8 maxNch;'),
+        ('	// Layout: stand-in (the trap and filter callbacks are kept as Sint32 words and cast to function types at each call)\n	Sint32 trapFunc;\n	Sint32 trapObj;\n	Sint32 fltFunc_MAYBE[2];',
+         '	ADXSJD_TRAPFUNC trapFunc;\n	void *trapObj;\n	ADXSJD_FLTFUNC fltFunc_MAYBE;\n	void *fltObj_MAYBE;'),
+        ('extern Sint32 ADXB_GetPcmBuf(ADXB_OBJ *adxb);', 'extern Sint8 *ADXB_GetPcmBuf(ADXB_OBJ *adxb);'),
+        ('extern void ADXB_EntryGetWrFunc_MAYBE(ADXB_OBJ *adxb, Sint32 (*func)(ADX_SJD *, Sint32 *, Sint32 *, Sint32 *), ADX_SJD *obj);',
+         'extern void ADXB_EntryGetWrFunc_MAYBE(ADXB_OBJ *adxb, Sint8 *(*func)(ADX_SJD *, Sint32 *, Sint32 *, Sint32 *), ADX_SJD *obj);'),
+        ('Sint32 adxsjd_get_wr(ADX_SJD *sjd, Sint32 *p, Sint32 *n, Sint32 *total)', 'Sint8 *adxsjd_get_wr(ADX_SJD *sjd, Sint32 *p, Sint32 *n, Sint32 *total)'),
+        ('		if (sjd->fltFunc_MAYBE[0] != 0)\n			((void (*)(Sint32, Sint32, Sint8 *, Sint32))sjd->fltFunc_MAYBE[0])(sjd->fltFunc_MAYBE[1], i, x.data, x.len);',
+         '		if (sjd->fltFunc_MAYBE != 0)\n			sjd->fltFunc_MAYBE(sjd->fltObj_MAYBE, i, x.data, x.len);'),
+        ('sjd->trapFunc != 0)\n		((void (*)(Sint32))sjd->trapFunc)(sjd->trapObj);', 'sjd->trapFunc != 0)\n		sjd->trapFunc(sjd->trapObj);'),
+        ('void ADXSJD_EntryTrapFunc(ADX_SJD *sjd, Sint32 func, Sint32 obj)', 'void ADXSJD_EntryTrapFunc(ADX_SJD *sjd, void (*func)(void *obj), void *obj)'),
+        ('	sjd->fltFunc_MAYBE[0] = 0;\n	sjd->fltFunc_MAYBE[1] = 0;', '	sjd->fltFunc_MAYBE = 0;\n	sjd->fltObj_MAYBE = 0;'),
+    ],
+    'CRI/adx_tlk.c': [
+        ('wk = (Sint8 *)(((Uint32)work + 63) & 0xffffffc0);', 'wk = (Sint8 *)(((P32_SIZE)work + 63) & ~(P32_SIZE)63);'),
+        ('remain = worksize - ((Sint32)wk - (Sint32)work);', 'remain = worksize - (Sint32)(wk - (Sint8 *)work);'),
+    ],
+    # the settings word is the address of the work-directory string cvfssetbuf copies
+    'CRI/adx_tlk2.c': [
+        ('void initAdxDevices(Sint32 *settings_MAYBE)', 'void initAdxDevices(char **settings_MAYBE)'),
+    ],
+    'JSRF/Sound/MusicAndVoiceLines.hpp': [
+        ('extern "C" void initAdxDevices(UINT * settings_MAYBE);', 'extern "C" void initAdxDevices(char ** settings_MAYBE);'),
+    ],
+    'CRI/adx_xb.c': [
+        ('void ADXXB_SetupSound(Sint32 directSound_MAYBE)', 'void ADXXB_SetupSound(void *directSound_MAYBE)'),
+    ],
+    'CRI/cri_ext.h': [
+        ('extern Sint32 cvFsAddDev(const char *name, void (*func)(), void *arg);', 'extern void cvFsAddDev(char *name, void *(*func)(void), void *arg);'),
+        ('extern void cvFsSetDefDev(const char *name);', 'extern void cvFsSetDefDev(char *name);'),
+        ('extern void mfCiGetInterface();\nextern void wxCiGetInterface();', 'extern void *mfCiGetInterface(void);\nextern void *wxCiGetInterface(void);'),
+        ('extern void cvfssetbuf(Sint32 buf);', 'extern void cvfssetbuf(char *s);'),
+        ('extern void mwRnaSetupSnd(Sint32 a, Sint32 b);', 'struct MWRNA_LOCK_IF;\nextern void mwRnaSetupSnd(struct MWRNA_LOCK_IF *iface, void *arg);'),
+    ],
+    # the buffer of a read is a pointer down the device interface (the devices' own functions take a void *)
+    'CRI/cri_cvfs.c': [
+        ('	Sint32 (*reqrd)(void *obj, Sint32 a, Sint32 b);', '	Sint32 (*reqrd)(void *obj, Sint32 nsct, void *buf);'),
+        ('Sint32 cvFsReqRd(CVFS_HANDLE *h, Sint32 a, Sint32 b)', 'Sint32 cvFsReqRd(CVFS_HANDLE *h, Sint32 nsct, void *buf)'),
+        ('ret = h->vtbl->reqrd(h->obj, a, b);', 'ret = h->vtbl->reqrd(h->obj, nsct, buf);'),
+        ('void cvFsAddDev(const char *name, CVFS_DEVIF *(*func)(void), void *unused)', 'void cvFsAddDev(char *name, CVFS_DEVIF *(*func)(void), void *unused)'),
+    ],
+    'CRI/adx_stmc.c': [
+        ('extern Sint32 cvFsReqRd(void *fh, Sint32 nsect, Sint8 *buf);', 'extern Sint32 cvFsReqRd(void *fh, Sint32 nsect, void *buf);'),
+    ],
+    'CRI/adx_rnas.c': [
+        ('extern void mwRnaSetStmHdInfo(ADXRNA rna, Sint32 b, Sint32 *out);', 'extern void mwRnaSetStmHdInfo(ADXRNA rna, void *b, Sint32 *out);'),
+        ('Sint32 ADXRNA_SetStmHdInfo(ADXRNA rna, Sint32 b)', 'Sint32 ADXRNA_SetStmHdInfo(ADXRNA rna, void *b)'),
+    ],
+    'CRI/lsc.c': [
+        ('extern void LSC_EntryErrFunc(void *func, void *obj);', 'extern void LSC_EntryErrFunc(void (*func)(void *obj, Char8 *msg), void *obj);'),
+    ],
+    'CRI/mw_rna.c': [
+        ('	void (*setStmInfo_MAYBE)(void *drv, Sint32 a, Sint32 b, Sint32 c);', '	void (*setStmInfo_MAYBE)(void *drv, Sint32 a, void *b, Sint32 c);'),
+        ('mwg_sndlib_vtbl = &mwg_dmylib_vtbl;', 'mwg_sndlib_vtbl = (struct MWRNA_LOCK_IF *)mwg_dmylib_vtbl;'),
+        ('extern void mwRnaErrEntryFunc(Sint32 a, Sint32 b);', 'extern void mwRnaErrEntryFunc(void (*func)(void *obj, Char8 *msg), void *obj);'),
+        ('void mwRnaSetStmHdInfo(MWRNA *mwrna, Sint32 a, Sint32 *b)', 'void mwRnaSetStmHdInfo(MWRNA *mwrna, void *a, Sint32 *b)'),
+        ('	Sint32 i;\n	Sint32 buf;\n	if (n < rna->bufSize - rna->flshPos)', '	Sint32 i;\n	P32_SIZE buf;\n	if (n < rna->bufSize - rna->flshPos)'),
+        ('buf = (Sint32)mwg_rna_zero_adpcm;', 'buf = (P32_SIZE)mwg_rna_zero_adpcm;'),
+        ('buf = (Sint32)mwg_rna_zero;', 'buf = (P32_SIZE)mwg_rna_zero;'),
+        ('buf = (buf + 0x20) & ~0x1f;', 'buf = (buf + 0x20) & ~(P32_SIZE)0x1f;'),
+    ],
+    'CRI/mw_snd.c': [
+        ('	// Layout: stand-in (the locked pointer is kept as a Sint32 word)\n	Sint32 lockPtr_MAYBE;', '	void *lockPtr_MAYBE;'),
+        ('	void *buf = 0;\n	WAVEFORMATEX wfx;', '	LPDIRECTSOUNDBUFFER buf = 0;\n	WAVEFORMATEX wfx;'),
+        ('	Sint64 t0, t1;\n	Uint32 status;', '	Sint64 t0, t1;\n	DWORD status;'),
+        ('	void *p1, *p2;\n	Uint32 len1, len2;\n	if (IDirectSoundBuffer_Lock(', '	void *p1, *p2;\n	DWORD len1, len2;\n	if (IDirectSoundBuffer_Lock('),
+        ('h->lockPtr_MAYBE = (Sint32)p1;', 'h->lockPtr_MAYBE = p1;'),
+        ('	Uint32 play, write;', '	DWORD play, write;'),
+        ('	void *p1, *p2;\n	Uint32 len1, len2;\n	void *dsb;', '	void *p1, *p2;\n	DWORD len1, len2;\n	void *dsb;'),
+    ],
 }
