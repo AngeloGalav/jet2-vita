@@ -362,6 +362,27 @@ WIDE = {
          '\t\t\tthis->stageObjPending->modelCount++;\n'
           '\t\t\tentry = SectionNext(this->stageObjSection, entry);\n'
           '\t\t}'),
+        ('#include "EffectView.hpp"', '#include "EffectView.hpp"\n#include "../Files/WideStage.hpp"'),
+        ('g_collisionManager.RelocateTree((CollisionTreeNode *)this->stageObjPending->bin3[i], (int)this->stageObjPending->bin3[i]);',
+         'this->stageObjPending->bin3[i] = (void *)LoadCollisionTree(this->stageObjPending->bin3[i], entry->size);'),
+        ('\t\t\t\t\tswitch (this->stageObjPending->kind) {\n'
+         '\t\t\t\t\tcase 2:\n'
+         '\t\t\t\t\t\tif (i <= 4) g_collisionManager.AddIfNonZero((int *)SectionData(this->stageObjSection, entry), (int)(size_t)SectionData(this->stageObjSection, entry));\n'
+         '\t\t\t\t\t\tbreak;\n'
+         '\t\t\t\t\tcase 3:\n'
+         '\t\t\t\t\t\tif (i >= 7 && i <= 0x12) g_collisionManager.AddIfNonZero((int *)SectionData(this->stageObjSection, entry), (int)(size_t)SectionData(this->stageObjSection, entry));\n'
+         '\t\t\t\t\t}\n'
+         '\t\t\t\t\tthis->stageObjPending->bin5[i] = (void *)SectionData(this->stageObjSection, entry);',
+         '\t\t\t\t\tthis->stageObjPending->bin5[i] = (void *)SectionData(this->stageObjSection, entry);\n'
+         '\t\t\t\t\tif (GrindPathEntryIsBuilt(this->stageObjPending->kind, i)) this->stageObjPending->bin5[i] = (void *)LoadGrindPathRecord(this->stageObjPending->bin5[i], entry->size);'),
+        ('if (this->stageObjPending->bin5 != NULL) { operator delete(this->stageObjPending->bin5);',
+         'FreeGrindPathRecords(this->stageObjPending->bin5, this->stageObjPending->bin5Count, this->stageObjPending->kind); if (this->stageObjPending->bin5 != NULL) { operator delete(this->stageObjPending->bin5);'),
+        ('if (this->stageObjPending->bin3 != NULL) { operator delete(this->stageObjPending->bin3);',
+         'FreeLoadedRecords(this->stageObjPending->bin3, this->stageObjPending->bin3Count); if (this->stageObjPending->bin3 != NULL) { operator delete(this->stageObjPending->bin3);'),
+        ('if (file->bin5 != NULL) { operator delete(file->bin5);',
+         'FreeGrindPathRecords(file->bin5, file->bin5Count, file->kind); if (file->bin5 != NULL) { operator delete(file->bin5);'),
+        ('if (file->bin3 != NULL) { operator delete(file->bin3);',
+         'FreeLoadedRecords(file->bin3, file->bin3Count); if (file->bin3 != NULL) { operator delete(file->bin3);'),
     ],
     "JSRF/Files/CacheCarEndingFiles.cpp": [
         ('reader.cur->bin1 = (void * __ptr32 *)operator new(section->count * 4);',
@@ -638,6 +659,19 @@ WIDE = {
         ('BOOL FileManager::checkCacheTableEntry(char * id) {', 'BOOL FileManager::checkCacheTableEntry(size_t id) {'),
         ('void * FileManager::getCacheTableEntry(char * id, UINT y, UINT z) {', 'void * FileManager::getCacheTableEntry(size_t id, UINT y, UINT z) {'),
         ('BOOL FileManager::initCacheTableEntry(char * path) {', 'BOOL FileManager::initCacheTableEntry(size_t path) {'),
+        ('#include "FileTypeReaders.hpp"', '#include "FileTypeReaders.hpp"\n#include "WideStage.hpp"'),
+        ('g_collisionManager.RelocateTree(reader.cur->colliders[i], (int)reader.cur->colliders[i]);',
+         'reader.cur->colliders[i] = (CollisionTreeNode *)LoadCollisionTree(reader.cur->colliders[i], entry->size);'),
+        ('RelocateTagRecord(reader.cur->tags[i]);',
+         'reader.cur->tags[i] = LoadTagRecord(reader.cur->tags[i], entry->size);'),
+        ('operator delete(reader.cur->tags);',
+         'FreeLoadedRecords(reader.cur->tags, reader.cur->tagCount);\n\t\t\toperator delete(reader.cur->tags);'),
+        ('operator delete(reader.cur->colliders);',
+         'FreeLoadedRecords(reader.cur->colliders, reader.cur->colliderCount);\n\t\t\toperator delete(reader.cur->colliders);'),
+        ('operator delete(obj->tags);',
+         'FreeLoadedRecords(obj->tags, obj->tagCount);\n\t\t\toperator delete(obj->tags);'),
+        ('operator delete(obj->colliders);',
+         'FreeLoadedRecords(obj->colliders, obj->colliderCount);\n\t\t\toperator delete(obj->colliders);'),
     ],
     "JSRF/Files/FontGarageFiles.cpp": [
         ('reader.cur->modelData = (void * __ptr32 *)operator new(section->count * 4);',
@@ -1419,6 +1453,9 @@ WIDE = {
         ('record->models = (Progress * __ptr32 *)operator new(count << 2);',
          'record->models = (Progress * __ptr32 *)operator new(count * sizeof(*record->models));'),
         ('(EnemyRecordFrame *)((BYTE *)&reader + id * 0x30 - 0x6F8)', '(EnemyRecordFrame *)((BYTE *)&this->enemyRecords[id] - offsetof(EnemyRecordFrame, record))'),
+        ('#include "FileTypeReaders.hpp"', '#include "FileTypeReaders.hpp"\n#include "WideStage.hpp"'),
+        ('g_collisionManager.RelocateTree((CollisionTreeNode *)record->extras_MAYBE[i], (int)record->extras_MAYBE[i]);',
+         'record->extras_MAYBE[i] = (void *)LoadCollisionTree(record->extras_MAYBE[i], item->size);'),
     ],
     "JSRF/Files/FileManager.cpp": [
         ('this->missionDatReading->tableA = (MissionDatRecordHead * __ptr32 *)operator new(this->missionDatReading->count * 4);',
@@ -1481,6 +1518,9 @@ WIDE = {
          'memset(info->resources, 0, info->resourceFileCnt * sizeof(*info->resources));'),
         ('memset(info->sceneAnimations, 0, info->sceneAnimationCnt * 4);',
          'memset(info->sceneAnimations, 0, info->sceneAnimationCnt * sizeof(*info->sceneAnimations));'),
+        ('#include "FileTypeReaders.hpp"', '#include "FileTypeReaders.hpp"\n#include "WideStage.hpp"'),
+        ('operator delete(record->extras_MAYBE);',
+         'FreeLoadedRecords(record->extras_MAYBE, record->extraCount_MAYBE);\n\t\toperator delete(record->extras_MAYBE);'),
     ],
     'JSRF/Input/PlayerRumble.cpp': [
         ('// Address: 0x000A1C50\n// Status: matching\nint CPlayer::StartTiredLoop() {\n\treturn playSound((UINT)this->playerSfxFileID, 15, &this->position);\n}', '// Address: 0x000A1C50\n// Status: matching\nint CPlayer::StartTiredLoop() {\n\treturn playSound(this->playerSfxFileID, 15, &this->position);\n}'),
