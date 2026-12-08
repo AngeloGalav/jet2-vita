@@ -205,7 +205,17 @@ static LONG WINAPI Crash(EXCEPTION_POINTERS * info) {
 }
 
 static struct CrashInstaller {
-	CrashInstaller() { SetUnhandledExceptionFilter(Crash); }
+	CrashInstaller() {
+		SetUnhandledExceptionFilter(Crash);
+#ifdef JET_WIDE
+		// a heap corruption or a fast fail ends the process without the unhandled filter: look at it first
+		AddVectoredExceptionHandler(1, [](EXCEPTION_POINTERS * info) -> LONG {
+			DWORD code = info->ExceptionRecord->ExceptionCode;
+			if (code == 0xC0000374 || code == 0xC0000409 || code == 0xC00000FD) Crash(info);
+			return EXCEPTION_CONTINUE_SEARCH;
+		});
+#endif
+	}
 } installer;
 #else
 

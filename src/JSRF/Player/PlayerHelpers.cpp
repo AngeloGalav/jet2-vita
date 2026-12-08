@@ -2187,9 +2187,9 @@ void CPlayer::Exec1Event() {
 // colour, the top byte kept from each material. this is passed on but not
 // used.
 void CPlayer::SetModelColour(ModelNode * node, DWORD colour) {
-	for (; node != NULL; node = node->next) {
-		ModelMaterial * material = node->materials;
-		for (UINT i = 0; i < node->materialCount; i++, material++) {
+	for (; node != NULL; node = node->sibling) {
+		ModelMaterial * material = node->parts;
+		for (UINT i = 0; i < node->partCount; i++, material++) {
 			DWORD current;
 			g_pMGameGLInterface->GetMaterialPart(material->texture, 1, &current);
 			colour = ((current ^ colour) & 0xFFFFFF) ^ current;

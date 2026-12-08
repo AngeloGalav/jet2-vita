@@ -115,6 +115,10 @@ X64_REWRITES = [
      lambda m: m.group(1) + m.group(2).replace(' ', '').replace('*', '* __ptr32 ')),
     # a layout's size check holds for the x86 build: x64 widens the pointers of a structure the game alone makes
     (re.compile(r'^[ \t]*typedef char \w+\[.*\? 1 : -1\];.*$', re.M), r'/* x64: \g<0> */'),
+    # an array of 32-bit pointers made with operator new is counted in four bytes each: in the wide build (no __ptr32)
+    # a pointer is eight, so its size is the element's own
+    (re.compile(r'(\((?P<T>[\w: ]+?(?:\s*\*\s*__ptr32)+)\s*\*\)operator new\()(?P<e>[^;]*?)\s*(?:\*\s*4|<<\s*2)\)'),
+     lambda m: m.group(1) + m.group('e') + ' * sizeof(' + m.group('T') + '))'),
     # operator new takes a size_t, which x64 widens
     (re.compile(r'\boperator new\(unsigned(?: int)?\b'), r'operator new(size_t'),
     (re.compile(r'__asm nop\b'), r'__nop();'),

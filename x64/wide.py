@@ -3,6 +3,11 @@
 x64/ptr32_fixes.py). A file of src/ is changed there. tools/widecheck.py counts what is left."""
 
 WIDE = {
+    # SetModelColour walked the Progress meshes through a ModelNode laid over them (a hard-coded 4-byte layout)
+    'JSRF/Player/PlayerHelpers.hpp': [
+        ('struct ModelMaterial {\n\tBYTE pad_0x00[0x10];\n\tint  texture; // 0x10\n\tBYTE pad_0x14[0x20 - 0x14];\n};\n', 'typedef ProgressMeshPart ModelMaterial;\n'),
+        ('struct ModelNode {\n\tBYTE                pad_0x00[0x0C];\n\tModelMaterial * materials;     // 0x0C\n\tUINT                materialCount; // 0x10\n\tBYTE                pad_0x14[0x64 - 0x14];\n\tModelNode *     child;         // 0x64\n\tModelNode *     next;          // 0x68\n};\n', 'typedef ProgressMesh ModelNode;\n'),
+    ],
     'MUSASHI/InputEntryPoints.cpp': [
         ('CreateInputWrapperManager(DWORD instance, DWORD version,',
          'CreateInputWrapperManager(void * instance, DWORD version,'),
@@ -2030,6 +2035,7 @@ WIDE = {
         ('\tvoid *             layer2Texture;', '\tUINT               layer2Texture;'),
     ],
     'JSRF/Player/CPlayer.hpp': [
+        ('void  SetModelColour(struct ModelNode * node,', 'void  SetModelColour(struct ProgressMesh * node,'),
         ('\tvoid *    commonSfxFileID;', '\tUINT      commonSfxFileID;'),
         ('\tvoid *    playerSfxFileID;', '\tUINT      playerSfxFileID;'),
     ],
@@ -2313,7 +2319,7 @@ WIDE = {
         ('desc->soundFormat_MAYBE = (DWORD)wav->formats[j];', 'desc->soundFormat_MAYBE = wav->formats[j];'),
     ],
     'MUSASHI/RiffReader.cpp': [
-        ('OpenStream(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, IFileStream * * out, DWORD f);', 'OpenStream(DWORD a, size_t b, size_t c, DWORD d, DWORD e, IFileStream * * out, DWORD f);'),
+        ('OpenStream(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, IFileStream * * out, DWORD f);', 'OpenStream(DWORD a, size_t b, size_t c, DWORD d, DWORD e, IFileStream * * out, IUnknown * f);'),
         ('CRiffFile::Open(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e) {', 'CRiffFile::Open(DWORD a, size_t b, size_t c, DWORD d, DWORD e) {'),
         ('CWave::OpenWave(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e) {', 'CWave::OpenWave(DWORD a, size_t b, size_t c, DWORD d, DWORD e) {'),
     ],
@@ -2479,6 +2485,7 @@ WIDE = {
         ('FindDevice((void *)g->key, g->kindAndIndex,', 'FindDevice((size_t)g->key, g->kindAndIndex,'),
     ],
     'MUSASHI/SoundSystemFactory.hpp': [
+        ('const char * path, DWORD d, DWORD e, IFileStream * * file, DWORD g);', 'const char * path, DWORD d, DWORD e, IFileStream * * file, IUnknown * g);'),
         ('MakeCopy(DWORD a) = 0;', 'MakeCopy(IUnknown * * a) = 0;'),
         ('MakeCopy(SoundObject * item, DWORD out);', 'MakeCopy(SoundObject * item, IUnknown * * out);'),
         ('CreateSoundSystem(DWORD window, IUnknown', 'CreateSoundSystem(HWND window, IUnknown'),
