@@ -694,6 +694,10 @@ uint32_t BuildHash() {
 	static uint32_t hash;
 	if (hash) return hash;
 	hash = Fnv(2166136261u, JET2_VERSION, sizeof JET2_VERSION);
+	// The version is what players who roam must share: each sends where it is, so a player on Windows and one on
+	// another system, whose programs are not the same bytes, play together. The program's bytes count only where the
+	// games run in step (a test's versus session), which two different programs do not.
+	if (!getenv("JSRF_NET_VERSUS")) return hash ? hash : 1;
 #ifdef _WIN32
 	wchar_t path[MAX_PATH];
 	GetModuleFileNameW(nullptr, path, MAX_PATH);
