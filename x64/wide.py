@@ -270,6 +270,11 @@ WIDE = {
          '\t\t\tthis->stageObjPending->modelCount++;\n'
           '\t\t\tentry = SectionNext(this->stageObjSection, entry);\n'
           '\t\t}'),
+        ('\t\t\t\tRelocateModels((void *)SectionData(this->stageObjSection, entry), nodes);\n'
+         '\t\t\t\tthis->stageObjPending->models[i] = new Progress;',
+         '\t\t\t\tModelNodes built((void *)SectionData(this->stageObjSection, entry), nodes);\n'
+         '\t\t\t\tnodes = (void *)built.nodes;\n'
+         '\t\t\t\tthis->stageObjPending->models[i] = new Progress;'),
     ],
     "JSRF/Files/CacheCarEndingFiles.cpp": [
         ('BOOL FileManager::readCacheTable() {\n\tchar pathBuf[260];\n',
@@ -566,6 +571,16 @@ WIDE = {
          '\t\t\t\treader.cur->models2Count++;\n'
           '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
           '\t\t\t\ti++;'),
+        ('\t\t\t\t\tRelocateModels((void *)SectionData(reader.section, entry), data);\n'
+         '\t\t\t\t\treader.cur->models1[i] = new Progress;',
+         '\t\t\t\t\tModelNodes built((void *)SectionData(reader.section, entry), data);\n'
+         '\t\t\t\t\tdata = (void *)built.nodes;\n'
+         '\t\t\t\t\treader.cur->models1[i] = new Progress;'),
+        ('\t\t\t\t\tRelocateModels((void *)SectionData(reader.section, entry), data);\n'
+         '\t\t\t\t\treader.cur->models2[i] = new Progress;',
+         '\t\t\t\t\tModelNodes built((void *)SectionData(reader.section, entry), data);\n'
+         '\t\t\t\t\tdata = (void *)built.nodes;\n'
+         '\t\t\t\t\treader.cur->models2[i] = new Progress;'),
     ],
     "JSRF/Files/FontGarageFiles.cpp": [
         ('reader.cur->modelData = (void * __ptr32 *)operator new(section->count * 4);',
@@ -735,6 +750,11 @@ WIDE = {
          '\t\t\t\treader.cur->modelCount++;\n'
           '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
           '\t\t\t\ti++;'),
+        ('\t\t\t\t\tRelocateModels((void *)SectionData(reader.section, entry), data);\n'
+         '\t\t\t\t\treader.cur->models[i] = new Progress;',
+         '\t\t\t\t\tModelNodes built((void *)SectionData(reader.section, entry), data);\n'
+         '\t\t\t\t\tdata = (void *)built.nodes;\n'
+         '\t\t\t\t\treader.cur->models[i] = new Progress;'),
     ],
     "JSRF/Files/IconAndSprNormLoaders.cpp": [
         ('this->sprNormPending->data = (void * __ptr32 *)operator new(section->count << 2);',
@@ -1191,6 +1211,93 @@ WIDE = {
          '\t\t\tthis->sprNormPending->modelCount++;\n'
           '\t\t\tentry = SectionNext(this->sprNormSection, entry);\n'
           '\t\t}'),
+        ('\t\t\t\tRelocateModels((void *)SectionData(this->iconSection, entry), node);\n'
+         '\t\t\t\tthis->pendingIcon->models[j] = new Progress;\n'
+         '\t\t\t\tthis->pendingIcon->models[j]->Create(g_pMGameGLInterface, g_drawFactory, (ProgressNode *)node);\n'
+         '\t\t\t\tthis->pendingIcon->models[j]->partTextures = (UINT *)this->pendingIcon->data[j];\n'
+         '\t\t\t\tthis->pendingIcon->models[j]->flags &= ~1;\n'
+         '\t\t\t} else {\n'
+         '\t\t\t\tthis->pendingIcon->models[j] = NULL;\n'
+         '\t\t\t}\n'
+         '\t\t\tentry = SectionNext(this->iconSection, entry);\n'
+         '\t\t}\n'
+         '\t\tthis->iconReadState = 9;\n'
+         '\t\tbreak;\n'
+         '\tcase 9:\n'
+         '\t\tthis->pendingIcon->ptrToNextOfPrev = this->ptrToNextOfLastIcon;\n'
+         '\t\t*this->ptrToNextOfLastIcon = this->pendingIcon;\n'
+         '\t\tthis->ptrToNextOfLastIcon = &this->pendingIcon->next;\n'
+         '\t\tthis->pendingIcon = NULL;\n'
+         '\t\tVirtualFree(this->iconFileBuf, 0, MEM_RELEASE);\n'
+         '\t\tthis->iconFileBuf = NULL;\n'
+         '\t\tthis->iconReadState = 0xC;',
+         '\t\t\t\tModelNodes built((void *)SectionData(this->iconSection, entry), node);\n'
+         '\t\t\t\tnode = (void *)built.nodes;\n'
+         '\t\t\t\tthis->pendingIcon->models[j] = new Progress;\n'
+         '\t\t\t\tthis->pendingIcon->models[j]->Create(g_pMGameGLInterface, g_drawFactory, (ProgressNode *)node);\n'
+         '\t\t\t\tthis->pendingIcon->models[j]->partTextures = (UINT *)this->pendingIcon->data[j];\n'
+         '\t\t\t\tthis->pendingIcon->models[j]->flags &= ~1;\n'
+         '\t\t\t} else {\n'
+         '\t\t\t\tthis->pendingIcon->models[j] = NULL;\n'
+         '\t\t\t}\n'
+         '\t\t\tentry = SectionNext(this->iconSection, entry);\n'
+         '\t\t}\n'
+         '\t\tthis->iconReadState = 9;\n'
+         '\t\tbreak;\n'
+         '\tcase 9:\n'
+         '\t\tthis->pendingIcon->ptrToNextOfPrev = this->ptrToNextOfLastIcon;\n'
+         '\t\t*this->ptrToNextOfLastIcon = this->pendingIcon;\n'
+         '\t\tthis->ptrToNextOfLastIcon = &this->pendingIcon->next;\n'
+         '\t\tthis->pendingIcon = NULL;\n'
+         '\t\tVirtualFree(this->iconFileBuf, 0, MEM_RELEASE);\n'
+         '\t\tthis->iconFileBuf = NULL;\n'
+         '\t\tthis->iconReadState = 0xC;'),
+        ('\t\t\t\tRelocateModels((void *)SectionData(this->iconSection, entry), node);\n'
+         '\t\t\t\tthis->pendingIcon->models[j] = new Progress;\n'
+         '\t\t\t\tthis->pendingIcon->models[j]->Create(g_pMGameGLInterface, g_drawFactory, (ProgressNode *)node);\n'
+         '\t\t\t\tthis->pendingIcon->models[j]->partTextures = (UINT *)this->pendingIcon->data[j];\n'
+         '\t\t\t\tthis->pendingIcon->models[j]->flags &= ~1;\n'
+         '\t\t\t} else {\n'
+         '\t\t\t\tthis->pendingIcon->models[j] = NULL;\n'
+         '\t\t\t}\n'
+         '\t\t\tentry = SectionNext(this->iconSection, entry);\n'
+         '\t\t}\n'
+         '\t\tthis->iconReadState = 9;\n'
+         '\t\tbreak;\n'
+         '\tcase 9:\n'
+         '\t\tthis->pendingIcon->ptrToNextOfPrev = this->ptrToNextOfLastIcon;\n'
+         '\t\t*this->ptrToNextOfLastIcon = this->pendingIcon;\n'
+         '\t\tthis->ptrToNextOfLastIcon = &this->pendingIcon->next;\n'
+         '\t\tthis->pendingIcon = NULL;\n'
+         '\t\tVirtualFree(this->iconFileBuf, 0, MEM_RELEASE);\n'
+         '\t\tthis->iconFileBuf = NULL;\n'
+         '\t\tthis->iconReadState = 10;',
+         '\t\t\t\tModelNodes built((void *)SectionData(this->iconSection, entry), node);\n'
+         '\t\t\t\tnode = (void *)built.nodes;\n'
+         '\t\t\t\tthis->pendingIcon->models[j] = new Progress;\n'
+         '\t\t\t\tthis->pendingIcon->models[j]->Create(g_pMGameGLInterface, g_drawFactory, (ProgressNode *)node);\n'
+         '\t\t\t\tthis->pendingIcon->models[j]->partTextures = (UINT *)this->pendingIcon->data[j];\n'
+         '\t\t\t\tthis->pendingIcon->models[j]->flags &= ~1;\n'
+         '\t\t\t} else {\n'
+         '\t\t\t\tthis->pendingIcon->models[j] = NULL;\n'
+         '\t\t\t}\n'
+         '\t\t\tentry = SectionNext(this->iconSection, entry);\n'
+         '\t\t}\n'
+         '\t\tthis->iconReadState = 9;\n'
+         '\t\tbreak;\n'
+         '\tcase 9:\n'
+         '\t\tthis->pendingIcon->ptrToNextOfPrev = this->ptrToNextOfLastIcon;\n'
+         '\t\t*this->ptrToNextOfLastIcon = this->pendingIcon;\n'
+         '\t\tthis->ptrToNextOfLastIcon = &this->pendingIcon->next;\n'
+         '\t\tthis->pendingIcon = NULL;\n'
+         '\t\tVirtualFree(this->iconFileBuf, 0, MEM_RELEASE);\n'
+         '\t\tthis->iconFileBuf = NULL;\n'
+         '\t\tthis->iconReadState = 10;'),
+        ('\t\t\t\tRelocateModels((void *)SectionData(this->sprNormSection, entry), nodes);\n'
+         '\t\t\t\tthis->sprNormPending->models[i] = new Progress;',
+         '\t\t\t\tModelNodes built((void *)SectionData(this->sprNormSection, entry), nodes);\n'
+         '\t\t\t\tnodes = (void *)built.nodes;\n'
+         '\t\t\t\tthis->sprNormPending->models[i] = new Progress;'),
     ],
     "JSRF/Files/MapStageLoaders.cpp": [
         ('this->mapPending->data = (void * __ptr32 *)operator new(section->count * 4);',
@@ -1326,6 +1433,11 @@ WIDE = {
          '\t\t\tthis->mapPending->modelCount++;\n'
           '\t\t\tentry = SectionNext(this->mapSection, entry);\n'
           '\t\t}'),
+        ('\t\t\t\tRelocateModels((void *)SectionData(this->mapSection, entry), nodes);\n'
+         '\t\t\t\tthis->mapPending->models[i] = new Progress;',
+         '\t\t\t\tModelNodes built((void *)SectionData(this->mapSection, entry), nodes);\n'
+         '\t\t\t\tnodes = (void *)built.nodes;\n'
+         '\t\t\t\tthis->mapPending->models[i] = new Progress;'),
     ],
     "JSRF/Files/TitleFiles.cpp": [
         ('this->titleBinB = (void * __ptr32 *)operator new(this->titleBinBCount * 4);',
@@ -1334,6 +1446,11 @@ WIDE = {
          'this->titleBinA = (void * __ptr32 *)operator new(this->titleBinACount * sizeof(*this->titleBinA));'),
         ('this->titleModels = (Progress * __ptr32 *)operator new(this->titleModelCount * 4);',
          'this->titleModels = (Progress * __ptr32 *)operator new(this->titleModelCount * sizeof(*this->titleModels));'),
+        ('\t\t\t\tRelocateModels((BYTE *)section + entry->offset, data);\n'
+         '\t\t\t\tthis->titleModels[i] = new Progress;',
+         '\t\t\t\tModelNodes built((BYTE *)section + entry->offset, data);\n'
+         '\t\t\t\tdata = (BYTE *)built.nodes;\n'
+         '\t\t\t\tthis->titleModels[i] = new Progress;'),
     ],
     "JSRF/Files/FileManagerEnemies.cpp": [
         ('record->extras_MAYBE = (void * __ptr32 *)operator new(count * 4);',
@@ -1344,6 +1461,11 @@ WIDE = {
          'record->animations = (void * __ptr32 *)operator new(count * sizeof(*record->animations));'),
         ('record->models = (Progress * __ptr32 *)operator new(count << 2);',
          'record->models = (Progress * __ptr32 *)operator new(count * sizeof(*record->models));'),
+        ('\t\t\t\t\tRelocateModels(section + item->offset, data);\n'
+         '\t\t\t\t\tif ((this->enemyReader.modelFlags[i] & 8) != 0) {',
+         '\t\t\t\t\tModelNodes built(section + item->offset, data);\n'
+         '\t\t\t\t\tdata = (void *)built.nodes;\n'
+         '\t\t\t\t\tif ((this->enemyReader.modelFlags[i] & 8) != 0) {'),
     ],
     "JSRF/Files/FileManager.cpp": [
         ('this->missionDatReading->tableA = (MissionDatRecordHead * __ptr32 *)operator new(this->missionDatReading->count * 4);',
@@ -1354,6 +1476,52 @@ WIDE = {
          'this->missionDatReading->tableB = (BatchDrawRecord * __ptr32 *)operator new(this->missionDatReading->count * sizeof(*this->missionDatReading->tableB));'),
         ('memset(this->missionDatReading->tableB, 0, this->missionDatReading->count * 4);',
          'memset(this->missionDatReading->tableB, 0, this->missionDatReading->count * sizeof(*this->missionDatReading->tableB));'),
+        ('\t\t\t\tRelocateModels(sub, data);\n'
+         '\t\t\t\tmenu->listProgress[i] = new Progress;',
+         '\t\t\t\tModelNodes built(sub, data);\n'
+         '\t\t\t\tdata = (FileSectionEntry *)built.nodes;\n'
+         '\t\t\t\tmenu->listProgress[i] = new Progress;'),
+        ('\t\t\t\tRelocateModels(sub, data);\n'
+         '\t\t\t\tmenu->models[i] = new Progress;',
+         '\t\t\t\tModelNodes built(sub, data);\n'
+         '\t\t\t\tdata = (FileSectionEntry *)built.nodes;\n'
+         '\t\t\t\tmenu->models[i] = new Progress;'),
+        ('\t\t\t\tRelocateModels(sub, data);\n'
+         '\t\t\t\tmenu->wallProgress[i] = new Progress;',
+         '\t\t\t\tModelNodes built(sub, data);\n'
+         '\t\t\t\tdata = (FileSectionEntry *)built.nodes;\n'
+         '\t\t\t\tmenu->wallProgress[i] = new Progress;'),
+        ('\t\t\t\tRelocateModels(sub, data);\n'
+         '\t\t\t\tmenu->keyboard[i] = new Progress;',
+         '\t\t\t\tModelNodes built(sub, data);\n'
+         '\t\t\t\tdata = (FileSectionEntry *)built.nodes;\n'
+         '\t\t\t\tmenu->keyboard[i] = new Progress;'),
+        ('\t\t\t\tRelocateModels(section, data);\n'
+         '\t\t\t\tmenu->font1Progress[i] = new Progress;',
+         '\t\t\t\tModelNodes built(section, data);\n'
+         '\t\t\t\tdata = (FileSectionEntry *)built.nodes;\n'
+         '\t\t\t\tmenu->font1Progress[i] = new Progress;'),
+        ('\t\t\t\t\t\tRelocateModels(sub, data);\n'
+         '\t\t\t\t\t\tthis->miscFilesLoading->models[j] = new Progress;',
+         '\t\t\t\t\t\tModelNodes built(sub, data);\n'
+         '\t\t\t\t\t\tdata = (void *)built.nodes;\n'
+         '\t\t\t\t\t\tthis->miscFilesLoading->models[j] = new Progress;'),
+        ('\t\t\t\t\t\tRelocateModels(sub, data);\n'
+         '\t\t\t\t\t\tthis->miscFilesLoading->section5Models[j] = new CGizaProgress_MAYBE;',
+         '\t\t\t\t\t\tModelNodes built(sub, data);\n'
+         '\t\t\t\t\t\tdata = (void *)built.nodes;\n'
+         '\t\t\t\t\t\tthis->miscFilesLoading->section5Models[j] = new CGizaProgress_MAYBE;'),
+        ('\t\t\t\t\t\tRelocateModels(sub, data);\n'
+         '\t\t\t\t\t\tthis->miscFilesLoading->section7Skins[j] = new CSkinProgress;',
+         '\t\t\t\t\t\tModelNodes built(sub, data);\n'
+         '\t\t\t\t\t\tdata = (void *)built.nodes;\n'
+         '\t\t\t\t\t\tthis->miscFilesLoading->section7Skins[j] = new CSkinProgress;'),
+        ('\t\t\t\t\t\tRelocateModels(mesh, &mesh->first);\n'
+         '\t\t\t\t\t\tthis->missionDatReading->tableB[record->index] = new BatchDrawRecord;\n'
+         '\t\t\t\t\t\tAppendBatchMesh(this->missionDatReading->tableB[record->index], record->index, g_pMGameGLInterface, g_drawFactory, (MeshDescription * __ptr32 *)&mesh->first);',
+         '\t\t\t\t\t\tModelNodes built(mesh, &mesh->first);\n'
+         '\t\t\t\t\t\tthis->missionDatReading->tableB[record->index] = new BatchDrawRecord;\n'
+         '\t\t\t\t\t\tAppendBatchMesh(this->missionDatReading->tableB[record->index], record->index, g_pMGameGLInterface, g_drawFactory, (MeshDescription * __ptr32 *)&built.nodes->model);'),
     ],
     "JSRF/Files/EventFiles.cpp": [
         ('eventInfo->pathPoints = (void * __ptr32 *)operator new(eventInfo->pathCnt * 4);',
@@ -1406,6 +1574,26 @@ WIDE = {
          'memset(info->resources, 0, info->resourceFileCnt * sizeof(*info->resources));'),
         ('memset(info->sceneAnimations, 0, info->sceneAnimationCnt * 4);',
          'memset(info->sceneAnimations, 0, info->sceneAnimationCnt * sizeof(*info->sceneAnimations));'),
+        ('\t\t\t\tRelocateModels((BYTE *)(entry - 1), entry);\n'
+         '\t\t\t\tinfo->partCount[i]++;',
+         '\t\t\t\tModelNodes built((BYTE *)(entry - 1), entry);\n'
+         '\t\t\t\tentry = (FileSectionEntry *)built.nodes;\n'
+         '\t\t\t\tinfo->partCount[i]++;'),
+        ('\t\t\t\tRelocateModels((BYTE *)(entry - 1), entry);\n'
+         '\t\t\t\tinfo->extraParts[i] = new CSkinProgress;',
+         '\t\t\t\tModelNodes built((BYTE *)(entry - 1), entry);\n'
+         '\t\t\t\tentry = (FileSectionEntry *)built.nodes;\n'
+         '\t\t\t\tinfo->extraParts[i] = new CSkinProgress;'),
+        ('\t\t\tRelocateModels((BYTE *)(entry - 1), entry);\n'
+         '\t\t\tmodels[i] = new Progress;',
+         '\t\t\tModelNodes built((BYTE *)(entry - 1), entry);\n'
+         '\t\t\tentry = (FileSectionEntry *)built.nodes;\n'
+         '\t\t\tmodels[i] = new Progress;'),
+        ('\t\t\tRelocateModels((BYTE *)(entry - 1), entry);\n'
+         '\t\t\tinfo->clothModels[i] = new Progress;',
+         '\t\t\tModelNodes built((BYTE *)(entry - 1), entry);\n'
+         '\t\t\tentry = (FileSectionEntry *)built.nodes;\n'
+         '\t\t\tinfo->clothModels[i] = new Progress;'),
     ],
     'JSRF/Input/PlayerRumble.cpp': [
         ('// Address: 0x000A1C50\n// Status: matching\nint CPlayer::StartTiredLoop() {\n\treturn playSound((UINT)this->playerSfxFileID, 15, &this->position);\n}', '// Address: 0x000A1C50\n// Status: matching\nint CPlayer::StartTiredLoop() {\n\treturn playSound(this->playerSfxFileID, 15, &this->position);\n}'),
@@ -1418,6 +1606,62 @@ WIDE = {
     'JSRF/Player/CPlayer.hpp': [
         ('\tvoid *    commonSfxFileID;', '\tUINT      commonSfxFileID;'),
         ('\tvoid *    playerSfxFileID;', '\tUINT      playerSfxFileID;'),
+    ],
+    # the model files read through their Disc layouts, the nodes made as the game's records (WideFiles.cpp ModelNodes)
+    'JSRF/Files/PeopleFiles.cpp': [
+        ('\t\t\t\t\tRelocateModels(sub, data);\n'
+         '\t\t\t\t\trec->models[j] = new Progress;',
+         '\t\t\t\t\tModelNodes built(sub, data);\n'
+         '\t\t\t\t\tdata = (void *)built.nodes;\n'
+         '\t\t\t\t\trec->models[j] = new Progress;'),
+    ],
+    'JSRF/Files/PlayerFileLoaders.cpp': [
+        ('\t\t\t\t\t\t\t\tRelocateModels(sub, data);\n'
+         '\t\t\t\t\t\t\t\tcharacter->models[j] = new CLayeredProgress_MAYBE;',
+         '\t\t\t\t\t\t\t\tModelNodes built(sub, data);\n'
+         '\t\t\t\t\t\t\t\tdata = (void *)built.nodes;\n'
+         '\t\t\t\t\t\t\t\tcharacter->models[j] = new CLayeredProgress_MAYBE;'),
+        ('\t\t\t\t\t\t\t\tRelocateModels(sub, data);\n'
+         '\t\t\t\t\t\t\t\t(&character->section3Model)[j] = new CGizaProgress_MAYBE;',
+         '\t\t\t\t\t\t\t\tModelNodes built(sub, data);\n'
+         '\t\t\t\t\t\t\t\tdata = (void *)built.nodes;\n'
+         '\t\t\t\t\t\t\t\t(&character->section3Model)[j] = new CGizaProgress_MAYBE;'),
+        ('\t\t\t\t\t\t\t\tRelocateModels(sub, data);\n'
+         '\t\t\t\t\t\t\t\t(&character->section5Model)[j] = new CSkinProgress;',
+         '\t\t\t\t\t\t\t\tModelNodes built(sub, data);\n'
+         '\t\t\t\t\t\t\t\tdata = (void *)built.nodes;\n'
+         '\t\t\t\t\t\t\t\t(&character->section5Model)[j] = new CSkinProgress;'),
+        ('\t\t\t\t\t\t\t\tRelocateModels(sub, data);\n'
+         '\t\t\t\t\t\t\t\tcharacter->section7Models[j] = new CLayeredProgress_MAYBE;',
+         '\t\t\t\t\t\t\t\tModelNodes built(sub, data);\n'
+         '\t\t\t\t\t\t\t\tdata = (void *)built.nodes;\n'
+         '\t\t\t\t\t\t\t\tcharacter->section7Models[j] = new CLayeredProgress_MAYBE;'),
+    ],
+    'JSRF/Files/ProgressFileLoaders.cpp': [
+        ('\t\t\t\tRelocateModels(file + entry->offset, data);\n'
+         '\t\t\t\tthis->progressObjects[i] = new Progress;',
+         '\t\t\t\tModelNodes built(file + entry->offset, data);\n'
+         '\t\t\t\tdata = (FileSectionEntry *)built.nodes;\n'
+         '\t\t\t\tthis->progressObjects[i] = new Progress;'),
+    ],
+    'JSRF/Files/StageBin.cpp': [
+        ('\t\t\t\t\t\t\tRelocateModels(data, data + 0x10);\n'
+         '\t\t\t\t\t\t\tthis->progresses[n][k] = new Progress;\n'
+         '\t\t\t\t\t\t\tthis->progresses[n][k]->flags &= ~2;\n'
+         '\t\t\t\t\t\t\tthis->progresses[n][k]->flags &= ~8;\n'
+         '\t\t\t\t\t\t\tthis->progresses[n][k]->flags |= 8;\n'
+         '\t\t\t\t\t\t\tthis->progresses[n][k]->Create(g_pMGameGLInterface, g_drawFactory, (ProgressNode *)(data + 0x10));',
+         '\t\t\t\t\t\t\tModelNodes built(data, data + 0x10);\n'
+         '\t\t\t\t\t\t\tthis->progresses[n][k] = new Progress;\n'
+         '\t\t\t\t\t\t\tthis->progresses[n][k]->flags &= ~2;\n'
+         '\t\t\t\t\t\t\tthis->progresses[n][k]->flags &= ~8;\n'
+         '\t\t\t\t\t\t\tthis->progresses[n][k]->flags |= 8;\n'
+         '\t\t\t\t\t\t\tthis->progresses[n][k]->Create(g_pMGameGLInterface, g_drawFactory, built.nodes);'),
+        ('\t\t\tRelocateModels(header, node);\n'
+         '\t\t\tif (node->textures != NULL) {',
+         '\t\t\tModelNodes built(header, node);\n'
+         '\t\t\tnode = (ProgressNode *)built.nodes;\n'
+         '\t\t\tif (node->textures != NULL) {'),
     ],
     # the file formats read through their Disc layouts (JSRF/Files/WideFiles.hpp)
     'JSRF/Core/CTextureSlots.cpp': [
@@ -1448,11 +1692,19 @@ WIDE = {
     ],
     'JSRF/Mission/RacePathManager.hpp': [
         ('\tStageModelList * list;\n\tDWORD                handle;\n', '\tStageModelList * list;\n\tUINT *               handle;   // the keys of ParseTextureList\n'),
+        ('void __stdcall RelocateModels(void * table, void * models);\n',
+         'void __stdcall RelocateModels(void * table, void * models);\n'
+         '#include "../Files/WideFiles.hpp"   // ModelNodes: the nodes of a model file as the game\'s own records\n'),
     ],
     'JSRF/Effect/EffectModels.cpp': [
         ('#include "EffectView.hpp"\n', '#include "EffectView.hpp"\n#include "../Files/WideFiles.hpp"   // EFFECT_FILE_STRIDE, EFFECT_FILE_DATA\n'),
         ('\t\tmemcpy(record, p, sizeof(EffectRecord));\n\t\tp = (DWORD *)((BYTE *)p + sizeof(EffectRecord));\n',
          '\t\tmemcpy(record, p, EFFECT_FILE_DATA);\n\t\tmemset((BYTE *)record + EFFECT_FILE_DATA, 0, sizeof(EffectRecord) - EFFECT_FILE_DATA);\n\t\tp = (DWORD *)((BYTE *)p + EFFECT_FILE_STRIDE);\n'),
+        ('\t\tRelocateModels(entry - 1, entry);\n'
+         '\t\tfor (EffectRecord * p = records; p != NULL; p = p->next) {',
+         '\t\tModelNodes built(entry - 1, entry);\n'
+         '\t\tentry = (FileSectionEntry *)built.nodes;\n'
+         '\t\tfor (EffectRecord * p = records; p != NULL; p = p->next) {'),
     ],
     'JSRF/Effect/EffectView.hpp': [
         ('\tEffectRecord * next;\n};\n',
