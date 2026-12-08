@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <stdlib.h>
 #include "host.h"
+#include "p32.h"
 
 #ifdef _WIN64
 extern "C" {
@@ -32,6 +33,9 @@ bool LetGo() {
 }
 
 extern "C" void HostHoldLow() {
+#ifdef P32_BASED
+	return;   // the arena is the host's by its bounds: nothing else is placed there
+#endif
 	const SIZE_T PIECE = 32u << 20;
 	MEMORY_BASIC_INFORMATION m;
 	for (char * p = (char *)0x10000; (unsigned long long)p < 0x80000000ull && VirtualQuery(p, &m, sizeof m); p = (char *)m.BaseAddress + m.RegionSize) {
@@ -57,7 +61,13 @@ extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD p
 		static VirtualAlloc2Type allocate = (VirtualAlloc2Type)GetProcAddress(GetModuleHandleA("kernelbase.dll"), "VirtualAlloc2");
 		if (allocate) {
 			MEM_ADDRESS_REQUIREMENTS where = {};
+#ifdef P32_BASED
+			// in the arena (p32.h), past its first 64 KB, whose offsets are numbers and not pointers
+			where.LowestStartingAddress = p32_arena + 0x10000;
+			where.HighestEndingAddress = p32_arena + P32_ARENA_BYTES - 1;
+#else
 			where.HighestEndingAddress = (void *)0x7FFFFFFFull;
+#endif
 			MEM_EXTENDED_PARAMETER parameter = {};
 			parameter.Type = MemExtendedParameterAddressRequirements;
 			parameter.Pointer = &where;
