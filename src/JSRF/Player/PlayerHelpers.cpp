@@ -21,6 +21,7 @@ expand them, and the object still holds each one for its callers elsewhere.
 
 #include <string.h>
 #include "PlayerHelpers.hpp"
+#include "../Files/WidePeople.hpp"
 #include "../Stage/CStageRegions.hpp"
 #include "../Files/Files.hpp"
 #include "../../MUSASHI/MMath.hpp"
@@ -82,7 +83,7 @@ CPlayer::CPlayer(CActBase * lpParent, eACTID ActID, eACTFLAG Flags, PlayerSetup 
 
 	PlayerStats * stats = (PlayerStats *)FileGet(eFILETYPE_CURRENT_PLAYER, slot->charId_MAYBE, 6, 0);
 	this->somePlayerFile1 = (D3DVECTOR *)((BYTE *)stats + 0x1E0);
-	this->colliderSphereTemplate = (ColliderSphere *)((BYTE *)stats + 0xB40);
+	this->colliderSphereTemplate = WideBuildPlayerSphere(stats);
 	this->statsBack_MAYBE = stats;
 	this->stats = stats;
 	this->animationParts = (AnimationPartRecord *)((BYTE *)stats + 0xB58);
@@ -93,7 +94,7 @@ CPlayer::CPlayer(CActBase * lpParent, eACTID ActID, eACTFLAG Flags, PlayerSetup 
 	this->somePlayerFile2 = (int *)file7;
 	this->backTagCorners = (D3DVECTOR *)(file7 + 0x240);
 	this->comboPathRows_MAYBE = (ComboPathRow *)(file7 + 0x300);
-	this->frameFlagLists = (FrameFlagLists *)(file7 + 0x900);
+	this->frameFlagLists = WideBuildFrameFlags(file7);
 	this->attachCurrentPlayerFiles_MAYBE(slot->charId_MAYBE);
 
 	this->frameCounter = 0;
