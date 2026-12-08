@@ -632,8 +632,8 @@ void CPathThrower_MAYBE::PushOutOfWalls() {
 		this->state = 3;
 	}
 	if (this->query.results.stageResultCnt > 0 || this->query.results.objectResultCnt != 0) {
-		UINT first = 0;
-		UINT second = 0;
+		void * first = 0;
+		void * second = 0;
 		BOOL reversed = FALSE;
 		SegmentHits hits;
 		float distance;
@@ -647,7 +647,7 @@ void CPathThrower_MAYBE::PushOutOfWalls() {
 				pointA = ((SegmentObjectHit *)first)->tri.point;
 				distance = ((SegmentObjectHit *)first)->tri.distance;
 			}
-			first = 1;
+			first = (void *)1;
 		}
 		if (g_collisionManager.TraceSegment(&this->query.results, &this->probeTo, &this->probeFrom, &hits, 0xFFFF, -1)) {
 			if (this->FindFarthestContact(&hits, (void * *)&second) == 0) {
@@ -655,7 +655,7 @@ void CPathThrower_MAYBE::PushOutOfWalls() {
 			} else {
 				pointB = ((SegmentObjectHit *)second)->tri.point;
 			}
-			second = 1;
+			second = (void *)1;
 			if (first != 0 && vDist(&this->probeFrom, &pointB) < distance) {
 				reversed = TRUE;
 			}

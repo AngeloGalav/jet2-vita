@@ -321,8 +321,8 @@ int CLensFlare::UpdateVisibility() {
 // them then.
 static void UpdateFlare(CLensFlare * flare, BOOL frame) {
 	if (flare->filesPending && FileCheck(eFILETYPE_EFFECT, flare->stageId)) {
-		flare->layer1Texture = FileGet(eFILETYPE_EFFECT, flare->stageId, 1, 0);
-		flare->layer2Texture = FileGet(eFILETYPE_EFFECT, flare->stageId, 1, 1);
+		flare->layer1Texture = (UINT)FileGet(eFILETYPE_EFFECT, flare->stageId, 1, 0);
+		flare->layer2Texture = (UINT)FileGet(eFILETYPE_EFFECT, flare->stageId, 1, 1);
 		flare->filesPending = FALSE;
 	}
 	if (!flare->fixedView) {
@@ -540,17 +540,17 @@ void CLensFlare::DrawPointSprites() {
 		g_pMGameGLInterface->UnprojectHomogeneous(&position.x, this->projected, 10.0f);
 		if ((this->layers & 1) && (this->state == 4 || this->state == 3 || this->state == 1)) {
 			DrawPoint(0, &position, colour1, 9.0f, 0);
-			if (g_texIndexPerStage[0] != g_textureSlots.getTexIndex((UINT)this->layer1Texture)) {
-				g_texIndexPerStage[0] = g_textureSlots.getTexIndex((UINT)this->layer1Texture);
-				g_pMGameGLInterface->setTextureByIndex(0, g_textureSlots.getTexIndex((UINT)this->layer1Texture));
+			if (g_texIndexPerStage[0] != g_textureSlots.getTexIndex(this->layer1Texture)) {
+				g_texIndexPerStage[0] = g_textureSlots.getTexIndex(this->layer1Texture);
+				g_pMGameGLInterface->setTextureByIndex(0, g_textureSlots.getTexIndex(this->layer1Texture));
 			}
 			this->quadBuffer->DrawQuads(1);
 		}
 		if ((this->layers & 2) && (this->state == 4 || this->state == 3 || this->state == 2)) {
 			DrawPoint(0, &position, colour2, 9.0f, 0);
-			if (g_texIndexPerStage[0] != g_textureSlots.getTexIndex((UINT)this->layer2Texture)) {
-				g_texIndexPerStage[0] = g_textureSlots.getTexIndex((UINT)this->layer2Texture);
-				g_pMGameGLInterface->setTextureByIndex(0, g_textureSlots.getTexIndex((UINT)this->layer2Texture));
+			if (g_texIndexPerStage[0] != g_textureSlots.getTexIndex(this->layer2Texture)) {
+				g_texIndexPerStage[0] = g_textureSlots.getTexIndex(this->layer2Texture);
+				g_pMGameGLInterface->setTextureByIndex(0, g_textureSlots.getTexIndex(this->layer2Texture));
 			}
 			this->quadBuffer->DrawQuads(1);
 		}
@@ -561,9 +561,9 @@ void CLensFlare::DrawPointSprites() {
 		position.y += camera->trackingCameraPos.y;
 		position.z += camera->trackingCameraPos.z;
 		DrawPoint(0, &position, 0xFFFFFFFF, this->settings.size, 0);
-		if (g_texIndexPerStage[0] != g_textureSlots.getTexIndex((UINT)this->layer1Texture)) {
-			g_texIndexPerStage[0] = g_textureSlots.getTexIndex((UINT)this->layer1Texture);
-			g_pMGameGLInterface->setTextureByIndex(0, g_textureSlots.getTexIndex((UINT)this->layer1Texture));
+		if (g_texIndexPerStage[0] != g_textureSlots.getTexIndex(this->layer1Texture)) {
+			g_texIndexPerStage[0] = g_textureSlots.getTexIndex(this->layer1Texture);
+			g_pMGameGLInterface->setTextureByIndex(0, g_textureSlots.getTexIndex(this->layer1Texture));
 		}
 		this->quadBuffer->DrawQuads(1);
 	}
@@ -608,9 +608,9 @@ void CLensFlare::DrawBillboardQuads() {
 	PopMatrix();
 	if (this->state == 4 || this->state == 3 || this->state == 1) {
 		WriteQuad(0, &center, colour1, this->settings.size, &axes[0].x);
-		if (g_texIndexPerStage[0] != g_textureSlots.getTexIndex((UINT)this->layer1Texture)) {
-			g_texIndexPerStage[0] = g_textureSlots.getTexIndex((UINT)this->layer1Texture);
-			g_pMGameGLInterface->setTextureByIndex(0, g_textureSlots.getTexIndex((UINT)this->layer1Texture));
+		if (g_texIndexPerStage[0] != g_textureSlots.getTexIndex(this->layer1Texture)) {
+			g_texIndexPerStage[0] = g_textureSlots.getTexIndex(this->layer1Texture);
+			g_pMGameGLInterface->setTextureByIndex(0, g_textureSlots.getTexIndex(this->layer1Texture));
 		}
 		this->billboardVertices->LockVertices((BYTE * *)&lock, 0);
 		*(FlareQuad *)lock = *(FlareQuad *)this->billboardQuads;
@@ -624,9 +624,9 @@ void CLensFlare::DrawBillboardQuads() {
 	}
 	if (this->state == 4 || this->state == 3 || this->state == 2) {
 		WriteQuad(0, &center, colour2, 15.0f, &axes[0].x);
-		if (g_texIndexPerStage[0] != g_textureSlots.getTexIndex((UINT)this->layer2Texture)) {
-			g_texIndexPerStage[0] = g_textureSlots.getTexIndex((UINT)this->layer2Texture);
-			g_pMGameGLInterface->setTextureByIndex(0, g_textureSlots.getTexIndex((UINT)this->layer2Texture));
+		if (g_texIndexPerStage[0] != g_textureSlots.getTexIndex(this->layer2Texture)) {
+			g_texIndexPerStage[0] = g_textureSlots.getTexIndex(this->layer2Texture);
+			g_pMGameGLInterface->setTextureByIndex(0, g_textureSlots.getTexIndex(this->layer2Texture));
 		}
 		this->billboardVertices->LockVertices((BYTE * *)&lock, 0);
 		*(FlareQuad *)lock = *(FlareQuad *)this->billboardQuads;
@@ -708,9 +708,9 @@ void CLensFlare::DrawElements() {
 		this->elements[i] = g_flareElements[i];
 	}
 	this->elements[2] = g_flareElements[2];
-	if (g_texIndexPerStage[0] != g_textureSlots.getTexIndex((UINT)this->layer2Texture)) {
-		g_texIndexPerStage[0] = g_textureSlots.getTexIndex((UINT)this->layer2Texture);
-		g_pMGameGLInterface->setTextureByIndex(0, g_textureSlots.getTexIndex((UINT)this->layer2Texture));
+	if (g_texIndexPerStage[0] != g_textureSlots.getTexIndex(this->layer2Texture)) {
+		g_texIndexPerStage[0] = g_textureSlots.getTexIndex(this->layer2Texture);
+		g_pMGameGLInterface->setTextureByIndex(0, g_textureSlots.getTexIndex(this->layer2Texture));
 	}
 	for (i = 0; i < 3; i++) {
 		float     screen[2];

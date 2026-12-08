@@ -236,7 +236,14 @@ def x64_edits():
     edits = dict(scope['EDITS'])
     for rel, hooks in scope.get('HOOKS', {}).items():
         edits[rel] = [*edits.get(rel, ()), *hooks]
-    return edits, fixes.get('FIXES', {})
+    fixes = dict(fixes.get('FIXES', {}))
+    # x64/wide.py's WIDE: what was a pointer kept in a 32-bit integer, declared as the pointer it is (tools/widecheck.py)
+    if (X64_FUNCS / 'wide.py').exists():
+        wide = {}
+        exec(compile((X64_FUNCS / 'wide.py').read_text(encoding='utf-8'), 'x64/wide.py', 'exec'), wide)
+        for rel, changes in wide.get('WIDE', {}).items():
+            fixes[rel] = [*fixes.get(rel, ()), *changes]
+    return edits, fixes
 
 
 sys.path.insert(0, str(PORT / 'tools'))
