@@ -72,7 +72,7 @@ float * __cdecl GetCurrentMatrixPointer() {
 // Address: 0x001BA9C0
 // Push a new matrix onto the stack, a copy of the previous top
 void __fastcall PushMatrix() {
-	float * * slot = g_lplpCurrentMatrix;
+	float * __ptr32 * slot = g_lplpCurrentMatrix;   // a 32-bit slot, whose own pointer the offset builds convert (build.py X64_REWRITES)
 	float * m = *slot;
 	float * pushed = m + 16;
 	*slot = pushed;
@@ -83,7 +83,7 @@ void __fastcall PushMatrix() {
 // Address: 0x001BAA00
 // Push an identity matrix onto the stack
 void __cdecl PushIdentityMatrix() {
-	float * * slot = g_lplpCurrentMatrix;
+	float * __ptr32 * slot = g_lplpCurrentMatrix;   // a 32-bit slot, whose own pointer the offset builds convert (build.py X64_REWRITES)
 	float * m = *slot + 16;
 	*slot = m;
 	SetIdentityRotation(m);
@@ -93,7 +93,7 @@ void __cdecl PushIdentityMatrix() {
 // Address: 0x001BAA50
 // Remove the top of the matrix stack
 void __fastcall PopMatrix() {
-	float * * slot = g_lplpCurrentMatrix;
+	float * __ptr32 * slot = g_lplpCurrentMatrix;   // a 32-bit slot, whose own pointer the offset builds convert (build.py X64_REWRITES)
 	*slot = *slot - 16;
 }
 

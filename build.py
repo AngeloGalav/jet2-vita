@@ -108,11 +108,14 @@ SOURCE_SUFFIXES = {'.c', '.cpp', '.h', '.hpp', '.inl'}
 # Mechanical changes to every source of build/src for x64, each (regex, replacement), where one rule says it for
 # every file it fits: what is particular to one file is in src/.
 X64_REWRITES = [
-    # Two of the matrix library's pointer variables are still read as four bytes by MeshLists' functions translated
-    # from assembly (x64/MUSASHI/MeshLists.cpp): they are 32-bit pointers, like a structure's. The rest of the
-    # library (MatrixStack.cpp, MatrixQuaternions.cpp) is C++ with real pointers.
-    (re.compile(r'^((?:extern )?[\w ]+?)((?:\*\s*)+)(?=(?:g_currentMatrixSlot|g_sinCosTable)\b)', re.M),
+    # The matrix library's pointer variables are 32-bit pointers, like a structure's: the offset-pointer builds
+    # (tools/p32pass, host/p32.h) convert only what is __ptr32, so a global the game, the host and MeshLists' functions
+    # translated from assembly (x64/MUSASHI/MeshLists.cpp) share as a 32-bit slot must be one in every build. In the
+    # builds with 8-byte pointers __ptr32 is nothing (x64/wide/ptr32.h) and they are plain pointers.
+    (re.compile(r'^((?:extern )?[\w ]+?)((?:\*\s*)+)(?=(?:g_lplpCurrentMatrix|s_lpSinCosTable|g_lpMMatrixLookAt|'
+                r'g_lpMatrixStackBase|g_lpMatrixStackHead|g_lpMMatrix1Vector|g_currentMatrixSlot|g_sinCosTable)\b)', re.M),
      lambda m: m.group(1) + m.group(2).replace(' ', '').replace('*', '* __ptr32 ')),
+    (re.compile(r'= \(float \* \*\)(?=lpState->m_lplpCurrentMatrix;)'), '= '),
     # a layout's size check holds for the x86 build: x64 widens the pointers of a structure the game alone makes
     (re.compile(r'^[ \t]*typedef char \w+\[.*\? 1 : -1\];.*$', re.M), r'/* x64: \g<0> */'),
     # an array of 32-bit pointers made with operator new is counted in four bytes each: in the wide build (no __ptr32)
