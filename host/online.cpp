@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <deque>
 #include <map>
+#include <set>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -174,7 +175,7 @@ void Heard(int slot, const GhostState & state, double now) {
 }
 
 // ---- the roster: who is here ----
-struct Roster { uint32_t revision; int parts, got; std::map<int, std::pair<int, std::string>> slots; };
+struct Roster { uint32_t revision; int parts, got; std::map<int, std::pair<int, std::string>> slots; std::set<int> bots; };
 Roster s_roster, s_rosterNext;
 
 // ---- chat ----
@@ -582,7 +583,10 @@ void Receive(double now) {
 				int slot = r.u8(), painter = r.u16();
 				std::string name = r.str();
 				if (!r.ok) break;
-				if (slot >= 1 && slot <= MOST_PLAYERS && PlainText(name, NAME_MAX)) s_rosterNext.slots[slot] = { painter, name };
+				if (slot >= 1 && slot <= MOST_PLAYERS && PlainText(name, NAME_MAX)) {
+						s_rosterNext.slots[slot] = { painter & 0x7FFF, name };   // (the top bit says a bot)
+						if (painter & 0x8000) s_rosterNext.bots.insert(slot);
+					}
 			}
 			s_rosterNext.got |= 1 << part;
 			if (s_rosterNext.got == (1 << parts) - 1) s_roster = s_rosterNext;
@@ -839,6 +843,21 @@ int HostNetGhostGet(int index, GhostState * theirs) {
 		for (int i = 0; i < 3; i++)
 			theirs->rotation[bone][i] = (short)(a.rotation[bone][i] + (int)((int16_t)(b.rotation[bone][i] - a.rotation[bone][i]) * t));
 	return 1;
+}
+
+// The name of another player, as the world's roster has it: 0 when nobody is that one or the name is not known yet
+int HostNetGhostName(int index, char * text, int size) {
+	if (index < 0 || index >= 28 || !s_remotes[index].slot) return 0;
+	auto found = s_roster.slots.find(s_remotes[index].slot);
+	if (found == s_roster.slots.end()) return 0;
+	snprintf(text, size, "%s", found->second.second.c_str());
+	return 1;
+}
+
+// Whether another player is a bot, as the roster says
+extern "C" int HostNetGhostIsBot(int index) {
+	if (index < 0 || index >= 28 || !s_remotes[index].slot) return 0;
+	return s_roster.bots.count(s_remotes[index].slot) ? 1 : 0;
 }
 
 // ---- the world's graffiti (src/JSRF/Graffiti/NetGraffiti.cpp) ----

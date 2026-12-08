@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.8.1 (2026-12-08)
+
+- **Names over players:** online, each player's name floats over their head, seen through walls and fading with distance, so you can find each other.
+- **Everyone shows up in a crowd:** the game has room for about 16 other skaters as full players. Everyone past that used to be invisible; now they are drawn skating, jumping and grinding as they do, and pass through you. The nearest players get the full, solid places first.
+- **Fixed:** with a crowd online the game could crash, often when you went to another stage.
+
 ## v0.8.0 (2026-12-08)
 
 - **Custom music:** put your own songs (`.mp3`, `.flac`, `.wav`) in a `custom/music` folder beside the game and they play on the radio. They are also listed on the Garage's music page. **Custom Music** in Settings and the launcher is Off, Mixed (the default, your songs join the game's) or Only (your songs alone). The first start converts them, and they are kept in `custom/music/.cache`.

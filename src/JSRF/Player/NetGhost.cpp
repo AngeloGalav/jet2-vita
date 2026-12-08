@@ -26,9 +26,12 @@ NetGhostPose are its tick.
 #include "Motion.hpp"
 #include "../Mission/CMission.hpp"
 #include "../Core/KeyframeAnimation.hpp"
+#include "PlayerStateTables.hpp"
 
 Motion * NewAnimation(Motion * anim, UINT frames);
 #include "../../MUSASHI/MMath.hpp"
+#include "../../MUSASHI/CMGameGL.hpp"
+#include "../Hud/CTextRenderer.hpp"
 
 // What one game tells the others of its player (host/netwire.h's GhostState)
 struct NetGhostState {
@@ -54,8 +57,11 @@ struct Ghost {
 	CActBase *      input;       // its state, likewise
 	int             character;
 	int             changing;    // ticks the player has asked to be another character
+	int             waiting;     // ticks before another try at a slot, after none was free
 	Motion *        pose;        // the pose shown: one frame, as many bones as the stand-in's character has
 	NetGhostState   state;
+	BOOL            plain;       // drawn as a plain model (NetGhostPlainModels), the character's files being read
+	Motion *        plainPose;   // the pose of the plain model, made once for its character
 };
 static Ghost s_ghosts[GHOSTS];
 
@@ -127,6 +133,24 @@ void NetGhostMeet(CPlayer * player) {
 	}
 }
 
+// The pose another game sent, bone by bone, into a pose of this game's own of the character's size
+static void FillPose(Motion * pose, const NetGhostState & state) {
+	int bones = state.bones < (int)pose->bones ? state.bones : (int)pose->bones;
+	if (bones > 48) bones = 48;
+	for (int b = 0; b < bones; b++) {
+		AngleTriple * rotation = pose->keys[b].arrays.rotation;
+		rotation->x = state.rotation[b][0];
+		rotation->y = state.rotation[b][1];
+		rotation->z = state.rotation[b][2];
+	}
+	if (bones > 0) {
+		D3DVECTOR * root = pose->keys[0].arrays.translation;
+		root->x = state.root[0];
+		root->y = state.root[1];
+		root->z = state.root[2];
+	}
+}
+
 // The stand-in's tick, in place of CPlayer::Exec1Default
 void NetGhostPose(CPlayer * player) {
 	for (int i = 0; i < GHOSTS; i++) {
@@ -149,20 +173,7 @@ void NetGhostPose(CPlayer * player) {
 			if (g.pose != NULL) PoseTreeAtTime(player->currentPlayerFiles[0]->meshes, g.pose, 0, player->pose, 0.0f);
 		}
 		if (g.pose != NULL) {
-			int bones = g.state.bones < (int)g.pose->bones ? g.state.bones : (int)g.pose->bones;
-			if (bones > 48) bones = 48;
-			for (int b = 0; b < bones; b++) {
-				AngleTriple * rotation = g.pose->keys[b].arrays.rotation;
-				rotation->x = g.state.rotation[b][0];
-				rotation->y = g.state.rotation[b][1];
-				rotation->z = g.state.rotation[b][2];
-			}
-			if (bones > 0) {
-				D3DVECTOR * root = g.pose->keys[0].arrays.translation;
-				root->x = g.state.root[0];
-				root->y = g.state.root[1];
-				root->z = g.state.root[2];
-			}
+			FillPose(g.pose, g.state);
 			player->SetEventPose(g.pose, 0.0f, 0.0f);
 			player->requestedAnimation = player->eventAnimation;
 			player->UpdatePose();
@@ -173,6 +184,103 @@ void NetGhostPose(CPlayer * player) {
 			player->frameCounter++;
 		}
 		return;
+	}
+}
+
+// The player's name over the stand-in, drawn from its draw list (CPlayer::DrawListDefault, pass 5) in the view of this
+// game's player's camera: the matrix on the stack is the camera's then, so a point above the stand-in's head is put in
+// the camera's space and projected to the 640x480 picture as the lens flare projects the sun (CLensFlare). The text is
+// handed to the text renderer, which draws it with the HUD over the scene. It is seen through walls, which is how a
+// player finds the others, and it fades out with the distance.
+extern "C" int HostNetGhostName(int index, char * text, int size);   // host/online.cpp
+extern "C" int HostNetGhostIsBot(int index);
+// A skater is about 17 units tall, and a jump moves the player's position itself (the pose's root stays at 0), so a
+// height above the position follows them into the air.
+static const float NAME_HEIGHT = 20.0f;                   // above the stand-in's feet: just over the head
+static const float NAME_NEAR = 350.0f, NAME_FAR = 700.0f;  // full to NAME_NEAR away, gone at NAME_FAR
+static const float NAME_SCALE = 0.5f;
+
+static void Nameplate(int i, const D3DVECTOR & position) {
+	char name[32];
+	if (!HostNetGhostName(i, name, sizeof name)) return;
+	D3DVECTOR head = position, view;
+	head.y += NAME_HEIGHT;
+	TransformVertex(&view.x, &head.x);
+	if (view.z < 1.0f || view.z > NAME_FAR) return;
+	float alpha = view.z <= NAME_NEAR ? 1.0f : (NAME_FAR - view.z) / (NAME_FAR - NAME_NEAR);
+	float screen[2];
+	g_pMGameGLInterface->projectHomogeneous(screen, &view);
+	float x = screen[0] - TextStringWidth(NAME_SCALE, name) * 0.5f, y = screen[1] - 16.0f;
+	DWORD a = (DWORD)(alpha * 255.0f);
+	drawText(x + 1.0f, y + 1.0f, 1.1f, (a * 0xA0 / 255) << 24, NAME_SCALE, NAME_SCALE, name);   // its shadow
+	drawText(x, y, 1.1f, a << 24 | 0xFFFFFF, NAME_SCALE, NAME_SCALE, name);
+}
+
+void NetGhostNameplate(CPlayer * player) {
+	CPlayer * me = PlayerOfState(eACTID_SOMEPLAYERSTATE_MIN);
+	if (me == NULL || g_lpActMan->m_CurrentDrawActID != me->cameraActID) return;
+	for (int i = 0; i < GHOSTS; i++)
+		if (s_ghosts[i].player == player) {
+			Nameplate(i, player->position);
+			return;
+		}
+}
+
+// The players shown as plain models: a bot, or a player for whom the game had no slot left. Each is the character's
+// models (the files NetGhostsTick has read) in the pose its game sent, put where it is, and no more: no collision, no
+// lock-on point, no hair or cloth. They are drawn from this game's own player's draw list (CPlayer::DrawListDefault,
+// pass 5, which is always there in play), in the view of its camera, the way CPlayer::DrawPlayer draws a player's body
+// and its three part models (the skates), without the fade by the camera's distance.
+void NetGhostPlainModels(CPlayer * player) {
+	if (player != PlayerOfState(eACTID_SOMEPLAYERSTATE_MIN) || g_lpActMan->m_CurrentDrawActID != player->cameraActID) return;
+	for (int i = 0; i < GHOSTS; i++) {
+		Ghost & g = s_ghosts[i];
+		if (!g.plain || g.holder) continue;
+		PlayerModel * body = (PlayerModel *)FileGet(eFILETYPE_PLAYER, g.character, 0, 0);
+		if (body == NULL) continue;
+		if (g.plainPose == NULL) {
+			// a pose of the character's own size, from the animation the skating states start from
+			Motion * base = (Motion *)FileGet(eFILETYPE_PLAYER, g.character, 4, g_playerAnimEntries[0xD8].fileIndex);
+			if (base == NULL) base = (Motion *)FileGet(eFILETYPE_PLAYER, g.character, 4, g_playerAnimEntries[0xDA].fileIndex);
+			if (base == NULL) continue;
+			g.plainPose = NewAnimation(base, 1);
+			if (g.plainPose == NULL) continue;
+			PoseTreeAtTime(body->meshes, g.plainPose, 0, base, 0.0f);
+		}
+		FillPose(g.plainPose, g.state);
+		PushMatrix();
+		SetTranslateTransformedCoord(g.state.position);
+		RotateX(g.state.angles[0]);
+		RotateZ(g.state.angles[2]);
+		RotateY(g.state.angles[1] + 0x8000);
+		body->Animate(g.plainPose, 0.0f);
+		if (body->IsVisible()) {
+			body->alphaOverride = 1.0f;
+			body->shaderValues[0] = 0.0f;
+			body->shaderValues[1] = 0.0f;
+			body->shaderValues[2] = 1.75f;
+			body->shaderValues[3] = 1.75f;
+			body->stage1AlphaOffset = player->regionValue;
+			body->Draw(g.plainPose, 0.0f);
+			static const UINT parts[3] = { 1, 5, 9 };   // (CPlayer::partModels)
+			for (int k = 0; k < 3; k++) {
+				PlayerModel * part = (PlayerModel *)FileGet(eFILETYPE_PLAYER, g.character, 0, parts[k]);
+				if (part == NULL) continue;
+				part->alphaOverride = 1.0f;
+				part->shaderValues[0] = 0.0f;
+				part->shaderValues[1] = 0.0f;
+				part->shaderValues[2] = 1.75f;
+				part->shaderValues[3] = 1.75f;
+				part->stage1AlphaOffset = player->regionValue;
+				part->DrawAt(body);
+			}
+		}
+		PopMatrix();
+		D3DVECTOR at;
+		at.x = g.state.position[0];
+		at.y = g.state.position[1];
+		at.z = g.state.position[2];
+		Nameplate(i, at);
 	}
 }
 
@@ -191,8 +299,22 @@ static BOOL Alive(Ghost & g) {
 	return state == g.input;
 }
 
+static void ClearPlain(Ghost & g) {
+	g.plain = FALSE;
+	if (g.plainPose != NULL) operator delete(g.plainPose);
+	g.plainPose = NULL;
+}
+
 static void Remove(Ghost & g) {
 	if (!Alive(g)) g.holder->stateID = eACTID_NOTINDEXED;   // nothing of the game's to delete
+	else if (g.input == NULL) {
+		// Not yet taken: the slot still holds the record, which is freed below. Left there, the slot was never free
+		// again (until none was, and every player after was made and thrown away each tick), and the game took
+		// its freed record later for a player of its own.
+		UINT slot = (UINT)g.holder->stateID - eACTID_SOMEPLAYERSTATE_MIN;
+		g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), 0);
+		g.holder->stateID = eACTID_NOTINDEXED;
+	}
 	delete g.holder;
 	g.holder = NULL;
 	g.player = NULL;
@@ -248,20 +370,49 @@ void NetGhostsTick() {
 	}
 	HostNetGhostSend(&mine);
 
+	// The players who may take a slot of the game's are taken nearest first, so that when slots are short it is the
+	// far ones who are drawn as plain models
+	int order[GHOSTS];
+	float distance[GHOSTS];
 	for (int i = 0; i < GHOSTS; i++) {
+		NetGhostState other;
+		distance[i] = 1e30f;
+		if (me && HostNetGhostGet(i, &other)) {
+			float dx = other.position[0] - mine.position[0], dy = other.position[1] - mine.position[1], dz = other.position[2] - mine.position[2];
+			distance[i] = dx * dx + dy * dy + dz * dz;
+		}
+		int at = i;
+		for (; at > 0 && distance[order[at - 1]] > distance[i]; at--) order[at] = order[at - 1];
+		order[at] = i;
+	}
+	for (int n = 0; n < GHOSTS; n++) {
+		int i = order[n];
 		Ghost & g = s_ghosts[i];
 		NetGhostState theirs;
 		if (g.holder && !Alive(g)) Remove(g);
 		BOOL here = me && HostNetGhostGet(i, &theirs) && theirs.place == mine.place;
+		BOOL bot = here && HostNetGhostIsBot(i);
 		// another character at most every few seconds: each change reads files and makes a player
-		if (g.holder && here && g.character != theirs.character && ++g.changing < 600) theirs.character = g.character;
-		if (g.holder && (!here || g.character != theirs.character)) Remove(g);
+		if (g.holder && here && !bot && g.character != theirs.character && ++g.changing < 600) theirs.character = g.character;
+		if (g.holder && (!here || bot || g.character != theirs.character)) Remove(g);
+		if (g.plain && (!here || g.character != theirs.character)) ClearPlain(g);
 		if (!here) continue;
 		g.state = theirs;
 		if (!g.holder) {
 			// the character's files, read as a mission reads those of its own characters
 			if (!FileCheck(eFILETYPE_PLAYER, theirs.character)) {
 				if (!IsReadPending()) FileQueue(eFILETYPE_PLAYER, theirs.character);
+				continue;
+			}
+			// not before the roster says who they are, and so whether they are a bot
+			char name[32];
+			if (!HostNetGhostName(i, name, sizeof name)) continue;
+			if (bot || g.waiting > 0) {   // a bot, or no slot was free: a plain model, and another try a little later
+				if (!bot) g.waiting--;
+				if (!g.plain) {
+					g.plain = TRUE;
+					g.character = theirs.character;
+				}
 				continue;
 			}
 			D3DVECTOR position;
@@ -271,12 +422,15 @@ void NetGhostsTick() {
 			g.holder = new CPlayerHolder(theirs.character, &position, theirs.angles, 0);
 			g.character = theirs.character;
 			g.changing = 0;
-			HostLog("a player is shown here as character %d", theirs.character);
 			if (g.holder->stateID == eACTID_NOTINDEXED) {   // no slot free
 				delete g.holder;
 				g.holder = NULL;
+				g.waiting = 240;
+				g.plain = TRUE;
 				continue;
 			}
+			ClearPlain(g);
+			HostLog("a player is shown here as character %d", theirs.character);
 		}
 		g.player = g.input ? PlayerOfState(g.holder->stateID) : NULL;
 	}

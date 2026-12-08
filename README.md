@@ -47,6 +47,8 @@ The first start converts each song to the game's own sound format and keeps the 
 
 **Online** on the title screen. Type a name the first time, pick a character, and you are in: one world for everyone, up to 64 players, every stage and character open. You begin where the most players are.
 
+Each player's name floats over them, seen through walls, so you can find each other. In a big crowd the nearest players are solid, the rest are drawn as they skate but pass through you.
+
 Graffiti you spray stays yours on the server after you leave, until someone sprays over it.
 
 **Chat:** **T**.
