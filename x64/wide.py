@@ -383,6 +383,10 @@ WIDE = {
          'FreeGrindPathRecords(file->bin5, file->bin5Count, file->kind); if (file->bin5 != NULL) { operator delete(file->bin5);'),
         ('if (file->bin3 != NULL) { operator delete(file->bin3);',
          'FreeLoadedRecords(file->bin3, file->bin3Count); if (file->bin3 != NULL) { operator delete(file->bin3);'),
+        ('RelocateEntries((BYTE *)entry);\n\t\tfor (EffectRecord * p = records; p != NULL; p = p->next) if (p->modelIndex == i) p->sprites = (BYTE *)entry;',
+         'BYTE * sprites = (BYTE *)WideLoadMotion((const MotionDisc *)entry);\n\t\tfor (EffectRecord * p = records; p != NULL; p = p->next) if (p->modelIndex == i) p->sprites = sprites;'),
+        ('this->stageObjPending->bin2[i] = (void *)SectionData(this->stageObjSection, entry);\n\t\t\t\t\tRelocateEntries(this->stageObjPending->bin2[i]);',
+         'this->stageObjPending->bin2[i] = (void *)WideLoadMotion((const MotionDisc *)SectionData(this->stageObjSection, entry));'),
     ],
     "JSRF/Files/CacheCarEndingFiles.cpp": [
         ('reader.cur->bin1 = (void * __ptr32 *)operator new(section->count * 4);',
@@ -672,6 +676,8 @@ WIDE = {
          'FreeLoadedRecords(obj->tags, obj->tagCount);\n\t\t\toperator delete(obj->tags);'),
         ('operator delete(obj->colliders);',
          'FreeLoadedRecords(obj->colliders, obj->colliderCount);\n\t\t\toperator delete(obj->colliders);'),
+        ('RelocateCameraMotion(this->ending.entries[i].cameras[t].keys);',
+         'this->ending.entries[i].cameras[t].keys = (BYTE *)WideLoadCamera((const CameraDisc *)this->ending.entries[i].cameras[t].keys);'),
     ],
     "JSRF/Files/FontGarageFiles.cpp": [
         ('reader.cur->modelData = (void * __ptr32 *)operator new(section->count * 4);',
@@ -841,6 +847,8 @@ WIDE = {
          '\t\t\t\treader.cur->modelCount++;\n'
           '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
           '\t\t\t\ti++;'),
+        ('RelocateEntries(reader.cur->animations[i]);',
+         'reader.cur->animations[i] = WideLoadMotion((const MotionDisc *)reader.cur->animations[i]);'),
     ],
     "JSRF/Files/IconAndSprNormLoaders.cpp": [
         ('this->sprNormPending->data = (void * __ptr32 *)operator new(section->count << 2);',
@@ -1297,6 +1305,8 @@ WIDE = {
          '\t\t\tthis->sprNormPending->modelCount++;\n'
           '\t\t\tentry = SectionNext(this->sprNormSection, entry);\n'
           '\t\t}'),
+        ('RelocateEntries(this->sprNormPending->sprites[j]);',
+         'this->sprNormPending->sprites[j] = WideLoadMotion((const MotionDisc *)this->sprNormPending->sprites[j]);'),
     ],
     "JSRF/Files/MapStageLoaders.cpp": [
         ('this->mapPending->data = (void * __ptr32 *)operator new(section->count * 4);',
@@ -1434,6 +1444,8 @@ WIDE = {
           '\t\t}'),
         ('void FileManager::freeStage_MAYBE1(char * path) {', 'void FileManager::freeStage_MAYBE1(size_t id) {'),
         ('p->stageId != (UINT)path', 'p->stageId != (UINT)id'),
+        ('RelocateEntries(this->mapPending->sprites[i]);',
+         'this->mapPending->sprites[i] = WideLoadMotion((const MotionDisc *)this->mapPending->sprites[i]);'),
     ],
     "JSRF/Files/TitleFiles.cpp": [
         ('this->titleBinB = (void * __ptr32 *)operator new(this->titleBinBCount * 4);',
@@ -1442,6 +1454,10 @@ WIDE = {
          'this->titleBinA = (void * __ptr32 *)operator new(this->titleBinACount * sizeof(*this->titleBinA));'),
         ('this->titleModels = (Progress * __ptr32 *)operator new(this->titleModelCount * 4);',
          'this->titleModels = (Progress * __ptr32 *)operator new(this->titleModelCount * sizeof(*this->titleModels));'),
+        ('RelocateEntries(this->titleBinB[i]);',
+         'this->titleBinB[i] = WideLoadMotion((const MotionDisc *)this->titleBinB[i]);'),
+        ('RelocateCameraMotion(this->playdemo.entries[i].cameras[t].keys);',
+         'this->playdemo.entries[i].cameras[t].keys = (BYTE *)WideLoadCamera((const CameraDisc *)this->playdemo.entries[i].cameras[t].keys);'),
     ],
     "JSRF/Files/FileManagerEnemies.cpp": [
         ('record->extras_MAYBE = (void * __ptr32 *)operator new(count * 4);',
@@ -1456,6 +1472,8 @@ WIDE = {
         ('#include "FileTypeReaders.hpp"', '#include "FileTypeReaders.hpp"\n#include "WideStage.hpp"'),
         ('g_collisionManager.RelocateTree((CollisionTreeNode *)record->extras_MAYBE[i], (int)record->extras_MAYBE[i]);',
          'record->extras_MAYBE[i] = (void *)LoadCollisionTree(record->extras_MAYBE[i], item->size);'),
+        ('RelocateEntries(record->animations[k]);',
+         'record->animations[k] = WideLoadMotion((const MotionDisc *)record->animations[k]);'),
     ],
     "JSRF/Files/FileManager.cpp": [
         ('this->missionDatReading->tableA = (MissionDatRecordHead * __ptr32 *)operator new(this->missionDatReading->count * 4);',
@@ -1466,6 +1484,14 @@ WIDE = {
          'this->missionDatReading->tableB = (BatchDrawRecord * __ptr32 *)operator new(this->missionDatReading->count * sizeof(*this->missionDatReading->tableB));'),
         ('memset(this->missionDatReading->tableB, 0, this->missionDatReading->count * 4);',
          'memset(this->missionDatReading->tableB, 0, this->missionDatReading->count * sizeof(*this->missionDatReading->tableB));'),
+        ('*out = data;\n\t\t\t\tRelocateEntries(data);',
+         '*out = WideLoadMotion((const MotionDisc *)data);'),
+        ('RelocateCameraMotion(menu->cameraDat1);',
+         'menu->cameraDat1 = WideLoadCamera((const CameraDisc *)menu->cameraDat1);'),
+        ('RelocateEntries(data);\n\t\t\t\t\t\t\t\t*out = data;',
+         '*out = WideLoadMotion((const MotionDisc *)data);'),
+        ('RelocateCameraMotion(data);\n\t\t\t\t\t\t\t\t*out = data;',
+         '*out = WideLoadCamera((const CameraDisc *)data);'),
     ],
     "JSRF/Files/EventFiles.cpp": [
         ('eventInfo->pathPoints = (void * __ptr32 *)operator new(eventInfo->pathCnt * 4);',
@@ -1521,6 +1547,10 @@ WIDE = {
         ('#include "FileTypeReaders.hpp"', '#include "FileTypeReaders.hpp"\n#include "WideStage.hpp"'),
         ('operator delete(record->extras_MAYBE);',
          'FreeLoadedRecords(record->extras_MAYBE, record->extraCount_MAYBE);\n\t\toperator delete(record->extras_MAYBE);'),
+        ('RelocateEntries(info->resources[i]);',
+         'info->resources[i] = (BYTE *)WideLoadMotion((const MotionDisc *)info->resources[i]);'),
+        ('RelocateCameraMotion(info->sceneAnimations[i]);',
+         'info->sceneAnimations[i] = (BYTE *)WideLoadCamera((const CameraDisc *)info->sceneAnimations[i]);'),
     ],
     'JSRF/Input/PlayerRumble.cpp': [
         ('// Address: 0x000A1C50\n// Status: matching\nint CPlayer::StartTiredLoop() {\n\treturn playSound((UINT)this->playerSfxFileID, 15, &this->position);\n}', '// Address: 0x000A1C50\n// Status: matching\nint CPlayer::StartTiredLoop() {\n\treturn playSound(this->playerSfxFileID, 15, &this->position);\n}'),
@@ -1921,5 +1951,41 @@ WIDE = {
         ('h->lockPtr_MAYBE = (Sint32)p1;', 'h->lockPtr_MAYBE = p1;'),
         ('	Uint32 play, write;', '	DWORD play, write;'),
         ('	void *p1, *p2;\n	Uint32 len1, len2;\n	void *dsb;', '	void *p1, *p2;\n	DWORD len1, len2;\n	void *dsb;'),
+    ],
+    'JSRF/Files/PeopleFiles.cpp': [
+        ('RelocateEntries(rec->extras_MAYBE[j]);',
+         'rec->extras_MAYBE[j] = WideLoadMotion((const MotionDisc *)rec->extras_MAYBE[j]);'),
+        ('RelocateEntries(rec->animations[j]);',
+         'rec->animations[j] = WideLoadMotion((const MotionDisc *)rec->animations[j]);'),
+    ],
+    'JSRF/Files/PlayerFileLoaders.cpp': [
+        ('RelocateEntries(data);\n\t\t\t\t\t\tanims->entries[j] = data;',
+         'anims->entries[j] = WideLoadMotion((const MotionDisc *)data);'),
+        ('RelocateCameraMotion(data);\n\t\t\t\t\t\tanims->motions[j] = data;',
+         'anims->motions[j] = WideLoadCamera((const CameraDisc *)data);'),
+        ('RelocateEntries(data);\n\t\t\t\t\t\tcharacter->binEntries[j] = data;',
+         'character->binEntries[j] = WideLoadMotion((const MotionDisc *)data);'),
+        ('RelocateCameraMotion(data);\n\t\t\t\t\t\tcharacter->binMotions[j] = data;',
+         'character->binMotions[j] = WideLoadCamera((const CameraDisc *)data);'),
+    ],
+    'JSRF/Files/ProgressFileLoaders.cpp': [
+        ('this->progressTable = operator new(size);\n\t\t\t\tmemcpy(this->progressTable, file + entry->offset, size);\n\t\t\t\tRelocateEntries(this->progressTable);',
+         'this->progressTable = WideLoadMotionCopy(file + entry->offset, size);'),
+    ],
+    'JSRF/Files/StageBin.cpp': [
+        ('RelocateEntries(data);\n\t\t\t\t\tthis->textureAnims[i][k] = (short *)data;',
+         'this->textureAnims[i][k] = (short *)WideLoadMotion((const MotionDisc *)data);'),
+    ],
+    'JSRF/Files/TalkEventFiles.cpp': [
+        ('RelocateCameraMotion((*link)->anims[i]);',
+         '(*link)->anims[i] = (BYTE *)WideLoadCamera((const CameraDisc *)(*link)->anims[i]);'),
+    ],
+    'JSRF/Hud/Timer.hpp': [
+        ('void  __stdcall RelocateCameraMotion(void * data);',
+         'void  __stdcall RelocateCameraMotion(void * data);\n#include "../Files/WideFiles.hpp"'),
+    ],
+    'JSRF/Mission/RacePathManager.hpp': [
+        ('void __stdcall RelocateEntries(void * file);',
+         'void __stdcall RelocateEntries(void * file);\n#include "../Files/WideFiles.hpp"'),
     ],
 }
