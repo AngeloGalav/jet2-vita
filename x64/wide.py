@@ -25,6 +25,8 @@ WIDE = {
     ],
     # pointer-table sizes follow the element type
     "JSRF/Effect/EffectView.cpp": [
+        ('EffectRecord * record = (EffectRecord *)operator new(0x66C);', 'EffectRecord * record = (EffectRecord *)operator new(sizeof(EffectRecord));'),
+        ('memset(record, 0, 0x66C);', 'memset(record, 0, sizeof(EffectRecord));'),
         ('this->stageObjPending->bin1 = (void * __ptr32 *)operator new(section->count << 2);',
          'this->stageObjPending->bin1 = (void * __ptr32 *)operator new(section->count * sizeof(*this->stageObjPending->bin1));'),
         ('this->stageObjPending->bin2 = (void * __ptr32 *)operator new(section->count << 2);',
@@ -270,6 +272,29 @@ WIDE = {
           '\t\t}'),
     ],
     "JSRF/Files/CacheCarEndingFiles.cpp": [
+        ('BOOL FileManager::readCacheTable() {\n\tchar pathBuf[260];\n',
+         '#include "WideFiles.hpp"   // CacheTableDisc\n'
+         '// The cache tables as the game uses them, built from the file\'s block (which stays loaded: the paths point into it).\n'
+         'static SCacheTable g_cacheTable;\nstatic SCacheTable g_dmCacheTable;\n'
+         'static void FreeCacheTable(SCacheTable * table) {\n\tif (table->paths != NULL) {\n\t\toperator delete(table->paths);\n\t}\n\ttable->paths = NULL;\n\ttable->count = 0;\n}\n'
+         'static void BuildCacheTable(SCacheTable * table, void * block) {\n'
+         '\tconst CacheTableDisc * disc = (const CacheTableDisc *)block;\n'
+         '\tconst UINT * offsets = (const UINT *)((BYTE *)block + disc->paths);\n'
+         '\tFreeCacheTable(table);\n'
+         '\ttable->count = disc->count;\n'
+         '\ttable->paths = (decltype(table->paths))operator new(disc->count * sizeof(*table->paths));\n'
+         '\tfor (UINT i = 0; i < disc->count; i++) {\n\t\ttable->paths[i] = (char *)block + offsets[i];\n\t}\n}\n'
+         'BOOL FileManager::readCacheTable() {\n\tchar pathBuf[260];\n'),
+        ('\t\tSCacheTable * fbuf = this->cacheTableFileBuf;\n\t\tfbuf->paths = (char * __ptr32 *)((int)fbuf->paths + (int)fbuf);\n\t\tfor (UINT i = 0; i < this->cacheTableFileBuf->count; i++) {\n\t\t\tUINT * path = (UINT *)&this->cacheTableFileBuf->paths[i];\n\t\t\t*path = *path + (UINT)fbuf;\n\t\t}\n',
+         '\t\tBuildCacheTable(&g_cacheTable, this->cacheTableFileBuf);\n'),
+        ('\t\tSCacheTable * fbuf = this->dmCacheTableBuffer;\n\t\tfbuf->paths = (char * __ptr32 *)((int)fbuf->paths + (int)fbuf);\n\t\tfor (UINT i = 0; i < this->dmCacheTableBuffer->count; i++) {\n\t\t\tUINT * path = (UINT *)&this->dmCacheTableBuffer->paths[i];\n\t\t\t*path = *path + (UINT)fbuf;\n\t\t}\n',
+         '\t\tBuildCacheTable(&g_dmCacheTable, this->dmCacheTableBuffer);\n'),
+        ('\t\treturn this->cacheTableFileBuf;\n', '\t\treturn this->cacheTableFileBuf != NULL ? &g_cacheTable : NULL;\n'),
+        ('\t\treturn this->dmCacheTableBuffer;\n', '\t\treturn this->dmCacheTableBuffer != NULL ? &g_dmCacheTable : NULL;\n'),
+        ('BOOL FileManager::initCache(int counter) {\n', 'BOOL FileManager::initCache(int counter) {\n\tFreeCacheTable(&g_cacheTable);\n'),
+        ('void FileManager::freeCacheTable(UINT id) {\n', 'void FileManager::freeCacheTable(UINT id) {\n\tFreeCacheTable(&g_cacheTable);\n'),
+        ('BOOL FileManager::initDmCacheTable(int counter) {\n', 'BOOL FileManager::initDmCacheTable(int counter) {\n\tFreeCacheTable(&g_dmCacheTable);\n'),
+        ('void FileManager::freeDmCacheTable_MAYBE(int id) {\n', 'void FileManager::freeDmCacheTable_MAYBE(int id) {\n\tFreeCacheTable(&g_dmCacheTable);\n'),
         ('reader.cur->bin1 = (void * __ptr32 *)operator new(section->count * 4);',
          'reader.cur->bin1 = (void * __ptr32 *)operator new(section->count * sizeof(*reader.cur->bin1));'),
         ('reader.cur->bin2 = (void * __ptr32 *)operator new(section->count * 4);',
@@ -1394,6 +1419,49 @@ WIDE = {
         ('\tvoid *    commonSfxFileID;', '\tUINT      commonSfxFileID;'),
         ('\tvoid *    playerSfxFileID;', '\tUINT      playerSfxFileID;'),
     ],
+    # the file formats read through their Disc layouts (JSRF/Files/WideFiles.hpp)
+    'JSRF/Core/CTextureSlots.cpp': [
+        ('// A texture record of the files: the key, then the description, then the data\nstruct TextureRecord {\n\tUINT        key;\n\tDWORD       reserved_MAYBE[3];\n\tTextureDesc desc;   // 0x10\n};\n',
+         '#include "../Files/WideFiles.hpp"   // TextureRecordDisc: the texture record as the file has it\n'),
+        ('\tTextureRecord * record = (TextureRecord *)texData;\n',
+         '\tconst TextureRecordDisc * record = (const TextureRecordDisc *)texData;\n'),
+        ('\tTextureDesc * header = &record->desc;\n', ''),
+        ('\t\tTextureDesc desc = *header;\n\t\tdesc.data = header + 1;\n',
+         '\t\tTextureDesc desc;\n\t\tdesc.data = (BYTE *)record + sizeof(TextureRecordDisc);\n\t\tdesc.width = record->width;\n\t\tdesc.height = record->height;\n\t\tdesc.flags = record->flags;\n\t\tdesc.levels = record->levels;\n'),
+        ('UINT CTextureSlots::LoadFixedKeyTexture(int index, UINT texture) {',
+         'UINT CTextureSlots::LoadFixedKeyTexture(int index, void * texture) {'),
+        ('\tdesc.data = (void *)texture;\n', '\tdesc.data = texture;\n'),
+        ('DWORD CTextureSlots::ParseTextureList(void * records) {',
+         'UINT * CTextureSlots::ParseTextureList(void * records) {'),
+        ('\treturn (DWORD)block;\n', '\treturn block;\n'),
+        ('void CTextureSlots::ReleaseTextureList(DWORD handle) {\n\tUINT * block = (UINT *)handle;\n',
+         'void CTextureSlots::ReleaseTextureList(UINT * handle) {\n\tUINT * block = handle;\n'),
+    ],
+    'JSRF/Core/CTextureSlots.hpp': [
+        ('UINT LoadFixedKeyTexture(int index, UINT texture);', 'UINT LoadFixedKeyTexture(int index, void * texture);'),
+        ('DWORD ParseTextureList(void * records);', 'UINT * ParseTextureList(void * records);'),
+        ('void ReleaseTextureList(DWORD handle);', 'void ReleaseTextureList(UINT * handle);'),
+    ],
+    'JSRF/Files/MarkDefaultFiles.cpp': [
+        ('LoadFixedKeyTexture(0, (int)this->markDefaultFile)', 'LoadFixedKeyTexture(0, this->markDefaultFile)'),
+        ('LoadFixedKeyTexture(1, (int)this->markDefaultFile)', 'LoadFixedKeyTexture(1, this->markDefaultFile)'),
+    ],
+    'JSRF/Mission/RacePathManager.hpp': [
+        ('\tStageModelList * list;\n\tDWORD                handle;\n', '\tStageModelList * list;\n\tUINT *               handle;   // the keys of ParseTextureList\n'),
+    ],
+    'JSRF/Effect/EffectModels.cpp': [
+        ('#include "EffectView.hpp"\n', '#include "EffectView.hpp"\n#include "../Files/WideFiles.hpp"   // EFFECT_FILE_STRIDE, EFFECT_FILE_DATA\n'),
+        ('\t\tmemcpy(record, p, sizeof(EffectRecord));\n\t\tp = (DWORD *)((BYTE *)p + sizeof(EffectRecord));\n',
+         '\t\tmemcpy(record, p, EFFECT_FILE_DATA);\n\t\tmemset((BYTE *)record + EFFECT_FILE_DATA, 0, sizeof(EffectRecord) - EFFECT_FILE_DATA);\n\t\tp = (DWORD *)((BYTE *)p + EFFECT_FILE_STRIDE);\n'),
+    ],
+    'JSRF/Effect/EffectView.hpp': [
+        ('\tEffectRecord * next;\n};\n',
+         '\tEffectRecord * next;\n};\nstatic_assert(offsetof(EffectRecord, texture) == 0x658, "EffectRecord: the run-time slots of ptcl*.dat start at 0x658");\n'),
+    ],
+    'JSRF/Files/FileTypeReaders.hpp': [
+        ('\tEventEffect * next; // 0x668\n};\n',
+         '\tEventEffect * next; // 0x668\n};\nstatic_assert(offsetof(EventEffect, textureKey) == 0x658, "EventEffect: the run-time slots of ptcl*.dat start at 0x658");\n'),
+    ],
     'MUSASHI/DeviceSetup.cpp': [
         ('void * window = (void *)this->window;', 'void * window = this->window;'),
     ],
@@ -1478,6 +1546,8 @@ WIDE = {
         ('\toperator delete(((void **)block)[-1]);', '\tvoid * original;\n\tmemcpy(&original, (char *)block - sizeof(void *), sizeof(void *));\n\toperator delete(original);'),
     ],
     'JSRF/Musashi.hpp': [
+        ('typedef char ParticleParams_size_check[sizeof(ParticleParams) == 0x66C ? 1 : -1];\n',
+         'typedef char ParticleParams_size_check[sizeof(ParticleParams) == 0x66C ? 1 : -1];\nstatic_assert(offsetof(ParticleParams, textureKey) == 0x658, "ParticleParams: the run-time slots of ptcl*.dat start at 0x658");\n'),
         ('CreateSoundSystem(DWORD window, IUnknown', 'CreateSoundSystem(HWND window, IUnknown'),
     ],
     'MUSASHI/CDrawBuffer.cpp': [
