@@ -1818,6 +1818,31 @@ WIDE = {
          'character->binEntries[j] = WideLoadMotion((const MotionDisc *)data);'),
         ('RelocateCameraMotion(data);\n\t\t\t\t\t\tcharacter->binMotions[j] = data;',
          'character->binMotions[j] = WideLoadCamera((const CameraDisc *)data);'),
+        # the offsets in the first and fourth sections' blocks are read where the player is made (WidePeople.cpp)
+        ('\t\t\t\t\tPlayerAnimsBlock * block = anims->block;\n'
+         '\t\t\t\t\tif (block->dataOffset_MAYBE != 0) {\n'
+         '\t\t\t\t\t\tblock->dataOffset_MAYBE += (UINT)block;\n'
+         '\t\t\t\t\t}\n', ''),
+        ('\t\t\t\t\tPlayerAnimsBlock * block = (PlayerAnimsBlock *)character->binBlock;\n'
+         '\t\t\t\t\tif (block->dataOffset_MAYBE != 0) {\n'
+         '\t\t\t\t\t\tblock->dataOffset_MAYBE += (UINT)block;\n'
+         '\t\t\t\t\t}\n', ''),
+        ('\t\t\t\t\tPlayerAnimsTable * table = anims->table;\n'
+         '\t\t\t\t\tif (table->count != 0) {\n'
+         '\t\t\t\t\t\tfor (UINT k = 0; k < table->count; k++) {\n'
+         '\t\t\t\t\t\t\tif (table->entries[k].offset != 0) {\n'
+         '\t\t\t\t\t\t\t\ttable->entries[k].offset += (UINT)table;\n'
+         '\t\t\t\t\t\t\t}\n'
+         '\t\t\t\t\t\t}\n'
+         '\t\t\t\t\t}\n', ''),
+        ('\t\t\t\t\tPlayerAnimsTable * table = (PlayerAnimsTable *)character->binTable;\n'
+         '\t\t\t\t\tif (table->count != 0) {\n'
+         '\t\t\t\t\t\tfor (UINT k = 0; k < table->count; k++) {\n'
+         '\t\t\t\t\t\t\tif (table->entries[k].offset != 0) {\n'
+         '\t\t\t\t\t\t\t\ttable->entries[k].offset += (UINT)table;\n'
+         '\t\t\t\t\t\t\t}\n'
+         '\t\t\t\t\t\t}\n'
+         '\t\t\t\t\t}\n', ''),
     ],
     'JSRF/Files/ProgressFileLoaders.cpp': [
         ('\t\t\t\tRelocateModels(file + entry->offset, data);\n'
