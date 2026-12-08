@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.7.2 (2026-12-08)
+
+- **Chat wraps:** a long line of chat, and the line you are typing, wraps at its words instead of running across the screen.
+
 ## v0.7.1 (2026-12-08)
 
 - **Fixed:** the game crashed in the graffiti menu when it loaded a graffiti's picture, online or off.
