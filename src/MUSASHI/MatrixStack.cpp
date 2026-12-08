@@ -1,1316 +1,578 @@
-/* JSRF Decompilation: MUSASHI/MatrixStack.asm, for x64: Smilebit's matrix code, written in x86
-   assembly, generated as C++ by tools/asm2c.py: each instruction of the original, in order (see that file). */
+/* JSRF Decompilation: MUSASHI/MatrixStack.asm, for the 64-bit and Linux builds: Smilebit's matrix stack, written in
+   x86 assembly, as C++ with real pointers. Each function does what the assembly does, in the same order of
+   floating-point operations: the packed ones with SSE intrinsics as the assembly has them (a row of a matrix is
+   one __m128, a coefficient is splatted over four lanes and multiplied into a row; the sums add in the same
+   order), the scalar ones in float. The Pentium III's rcpss and rsqrtss are piii.h's. The x87 loads and stores of
+   a float (LookAt, GetTranslate, SetTranslate) move the value unchanged, so they are float copies here.
+
+   The matrices are rows of four floats, 16 floats a matrix; the stack's top is **g_lplpCurrentMatrix, which
+   PushMatrix and PopMatrix move by 16 floats. Rotate uses the first matrix of the stack's base as its scratch
+   space, and LookAt the statically allocated matrix g_lpMMatrixLookAt and g_MMatrixScratchVectors. */
 
 #include <xtl.h>
+#include <xmmintrin.h>
+#include <string.h>
 #include "MMatrix.hpp"
 #include "MMath.hpp"
-
-// asm2c: the x86 state as C. Every address is below 2 GB (/LARGEADDRESSAWARE:NO), so a register holds one.
-#include <stdint.h>
-#include <string.h>
-#include <math.h>
-#include <intrin.h>
 #include "piii.h"   // the Pentium III's rcpss and rsqrtss (x64/include)
-#ifndef ASM2C_HELPERS
-#define ASM2C_HELPERS
-#define U32(x) ((uint32_t)(uintptr_t)(x))
-#define P(a) ((void *)(uintptr_t)(uint32_t)(a))
-#define M32(a) (*(uint32_t *)P(a))
-#define M16(a) (*(uint16_t *)P(a))
-#define M8(a) (*(uint8_t *)P(a))
-#define MF(a) (*(float *)P(a))
-#define MD(a) (*(double *)P(a))
-#define FPUSH(v) (ft = (ft - 1) & 7, fpu[ft] = (v))
-static inline uint32_t FBITS(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
-static inline float BITF(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
-#endif
 
 extern float g_MMatrixScratchVectors[2][4];   // MUSASHI/MMatrix.cpp
-extern DWORD const g_fNegZeros[];   // MUSASHI/MMatrix.cpp
 extern float const g_fThrees[];   // MUSASHI/MMatrix.cpp
-extern D3DVECTOR4* g_lpMMatrix1Vector;   // MUSASHI/MMath.cpp
-extern float * g_lpMMatrixLookAt;   // MUSASHI/MMath.cpp
 extern float * g_lpMatrixStackBase;   // MUSASHI/MMatrix.cpp
-extern float * * g_lplpCurrentMatrix;   // MUSASHI/MatrixAngles.cpp
-extern MGLSINCOS * s_lpSinCosTable;   // MUSASHI/MMath.cpp
-// Jet2: ?IdentityMatrix@@YAXXZ
+extern float * * g_lplpCurrentMatrix;   // MUSASHI/MMatrix.cpp
+
+#define S g_MMatrixScratchVectors
+
+static inline float * CurrentMatrix() { return *g_lplpCurrentMatrix; }
+static inline __m128 Row(const float * m, int row) { return _mm_loadu_ps(m + row * 4); }
+static inline void SetRow(float * m, int row, __m128 v) { _mm_storeu_ps(m + row * 4, v); }
+static inline __m128 Splat(float f) { return _mm_set1_ps(f); }
+
+// The sine and cosine of a 16-bit angle: the table's pair at byte offset (angle >> 1) & 0x7ff8
+static inline const MGLSINCOS * SinCosOf(int angle) {
+	return (const MGLSINCOS *)((const char *)s_lpSinCosTable + ((angle >> 1) & 0x7ff8));
+}
+
+// The matrix as the identity, its rows 0 to 2 (the rotation, with the zeros of the last column), or all four
+static inline void SetIdentityRotation(float * m) {
+	m[0] = 1.0f; m[1] = 0.0f; m[2] = 0.0f; m[3] = 0.0f;
+	m[4] = 0.0f; m[5] = 1.0f; m[6] = 0.0f; m[7] = 0.0f;
+	m[8] = 0.0f; m[9] = 0.0f; m[10] = 1.0f; m[11] = 0.0f;
+}
+
+// Address: 0x001BA8A0
+// Replace the top of the stack with an identity matrix
 void __cdecl IdentityMatrix() {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	ecx = (uint32_t)(0u);                                                  // mov ecx, 000000000h
-	edx = (uint32_t)(1065353216u);                                         // mov edx, 03f800000h
-	M32((( eax + 0u * 4u ))) = edx;                                        // mov [eax + 00h * 4], edx
-	M32((( eax + 1u * 4u ))) = ecx;                                        // mov [eax + 01h * 4], ecx
-	M32((( eax + 2u * 4u ))) = ecx;                                        // mov [eax + 02h * 4], ecx
-	M32((( eax + 3u * 4u ))) = ecx;                                        // mov [eax + 03h * 4], ecx
-	M32((( eax + 4u * 4u ))) = ecx;                                        // mov [eax + 04h * 4], ecx
-	M32((( eax + 5u * 4u ))) = edx;                                        // mov [eax + 05h * 4], edx
-	M32((( eax + 6u * 4u ))) = ecx;                                        // mov [eax + 06h * 4], ecx
-	M32((( eax + 7u * 4u ))) = ecx;                                        // mov [eax + 07h * 4], ecx
-	M32((( eax + 8u * 4u ))) = ecx;                                        // mov [eax + 08h * 4], ecx
-	M32((( eax + 9u * 4u ))) = ecx;                                        // mov [eax + 09h * 4], ecx
-	M32((( eax + 10u * 4u ))) = edx;                                       // mov [eax + 0Ah * 4], edx
-	M32((( eax + 11u * 4u ))) = ecx;                                       // mov [eax + 0Bh * 4], ecx
-	M32((( eax + 12u * 4u ))) = ecx;                                       // mov [eax + 0Ch * 4], ecx
-	M32((( eax + 13u * 4u ))) = ecx;                                       // mov [eax + 0Dh * 4], ecx
-	M32((( eax + 14u * 4u ))) = ecx;                                       // mov [eax + 0Eh * 4], ecx
-	M32((( eax + 15u * 4u ))) = edx;                                       // mov [eax + 0Fh * 4], edx
-	return;                                                                // ret
+	float * m = CurrentMatrix();
+	SetIdentityRotation(m);
+	m[12] = 0.0f; m[13] = 0.0f; m[14] = 0.0f; m[15] = 1.0f;
 }
 
-// Jet2: ?LoadMatrix@@YIXPAM@Z
-void __fastcall LoadMatrix(float *p0) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	ecx = U32(p0);
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	fa = (ecx & (uint32_t)(15u));                                          // test ecx, 0fh
-	if (fa != 0) goto L_use_movups;                                        // jne short use_movups
-	xmm0 = _mm_loadu_ps((const float *)P((( ecx + 0u * 16u ))));           // movaps xmm0, [ecx + 0 * 16]
-	xmm1 = _mm_loadu_ps((const float *)P((( ecx + 1u * 16u ))));           // movaps xmm1, [ecx + 1 * 16]
-	xmm2 = _mm_loadu_ps((const float *)P((( ecx + 2u * 16u ))));           // movaps xmm2, [ecx + 2 * 16]
-	xmm3 = _mm_loadu_ps((const float *)P((( ecx + 3u * 16u ))));           // movaps xmm3, [ecx + 3 * 16]
-	_mm_storeu_ps((float *)P((( eax + 0u * 16u ))), xmm0);                 // movaps [eax + 0 * 16], xmm0
-	_mm_storeu_ps((float *)P((( eax + 1u * 16u ))), xmm1);                 // movaps [eax + 1 * 16], xmm1
-	_mm_storeu_ps((float *)P((( eax + 2u * 16u ))), xmm2);                 // movaps [eax + 2 * 16], xmm2
-	_mm_storeu_ps((float *)P((( eax + 3u * 16u ))), xmm3);                 // movaps [eax + 3 * 16], xmm3
-	return;                                                                // ret
-L_use_movups:;
-	xmm0 = _mm_loadu_ps((const float *)P((( ecx + 0u * 16u ))));           // movups xmm0, [ecx + 0 * 16]
-	xmm1 = _mm_loadu_ps((const float *)P((( ecx + 1u * 16u ))));           // movups xmm1, [ecx + 1 * 16]
-	xmm2 = _mm_loadu_ps((const float *)P((( ecx + 2u * 16u ))));           // movups xmm2, [ecx + 2 * 16]
-	xmm3 = _mm_loadu_ps((const float *)P((( ecx + 3u * 16u ))));           // movups xmm3, [ecx + 3 * 16]
-	_mm_storeu_ps((float *)P((( eax + 0u * 16u ))), xmm0);                 // movaps [eax + 0 * 16], xmm0
-	_mm_storeu_ps((float *)P((( eax + 1u * 16u ))), xmm1);                 // movaps [eax + 1 * 16], xmm1
-	_mm_storeu_ps((float *)P((( eax + 2u * 16u ))), xmm2);                 // movaps [eax + 2 * 16], xmm2
-	_mm_storeu_ps((float *)P((( eax + 3u * 16u ))), xmm3);                 // movaps [eax + 3 * 16], xmm3
-	return;                                                                // ret
+// Address: 0x001BA8F0
+// Replace the top of the stack with the given matrix
+void __fastcall LoadMatrix(float * p0) {
+	float * m = CurrentMatrix();
+	__m128 r0 = Row(p0, 0), r1 = Row(p0, 1), r2 = Row(p0, 2), r3 = Row(p0, 3);
+	SetRow(m, 0, r0); SetRow(m, 1, r1); SetRow(m, 2, r2); SetRow(m, 3, r3);
 }
 
-// Jet2: ?StoreMatrix@@YIXPAM@Z
-void __fastcall StoreMatrix(float *p0) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	ecx = U32(p0);
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	fa = (ecx & (uint32_t)(15u));                                          // test ecx, 0fh
-	if (fa != 0) goto L_use_movups;                                        // jne short use_movups
-	xmm0 = _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))));           // movaps xmm0, [eax + 0 * 16]
-	xmm1 = _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))));           // movaps xmm1, [eax + 1 * 16]
-	xmm2 = _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))));           // movaps xmm2, [eax + 2 * 16]
-	xmm3 = _mm_loadu_ps((const float *)P((( eax + 3u * 16u ))));           // movaps xmm3, [eax + 3 * 16]
-	_mm_storeu_ps((float *)P((( ecx + 0u * 16u ))), xmm0);                 // movaps [ecx + 0 * 16], xmm0
-	_mm_storeu_ps((float *)P((( ecx + 1u * 16u ))), xmm1);                 // movaps [ecx + 1 * 16], xmm1
-	_mm_storeu_ps((float *)P((( ecx + 2u * 16u ))), xmm2);                 // movaps [ecx + 2 * 16], xmm2
-	_mm_storeu_ps((float *)P((( ecx + 3u * 16u ))), xmm3);                 // movaps [ecx + 3 * 16], xmm3
-	return;                                                                // ret
-L_use_movups:;
-	xmm0 = _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))));           // movaps xmm0, [eax + 0 * 16]
-	xmm1 = _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))));           // movaps xmm1, [eax + 1 * 16]
-	xmm2 = _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))));           // movaps xmm2, [eax + 2 * 16]
-	xmm3 = _mm_loadu_ps((const float *)P((( eax + 3u * 16u ))));           // movaps xmm3, [eax + 3 * 16]
-	_mm_storeu_ps((float *)P((( ecx + 0u * 16u ))), xmm0);                 // movups [ecx + 0 * 16], xmm0
-	_mm_storeu_ps((float *)P((( ecx + 1u * 16u ))), xmm1);                 // movups [ecx + 1 * 16], xmm1
-	_mm_storeu_ps((float *)P((( ecx + 2u * 16u ))), xmm2);                 // movups [ecx + 2 * 16], xmm2
-	_mm_storeu_ps((float *)P((( ecx + 3u * 16u ))), xmm3);                 // movups [ecx + 3 * 16], xmm3
-	return;                                                                // ret
+// Address: 0x001BA950
+// Copy the top of the matrix stack to out
+void __fastcall StoreMatrix(float * p0) {
+	float * m = CurrentMatrix();
+	__m128 r0 = Row(m, 0), r1 = Row(m, 1), r2 = Row(m, 2), r3 = Row(m, 3);
+	SetRow(p0, 0, r0); SetRow(p0, 1, r1); SetRow(p0, 2, r2); SetRow(p0, 3, r3);
 }
 
-// Jet2: ?GetCurrentMatrixPointer@@YAPAMXZ
+// Address: 0x001BA9B0
 float * __cdecl GetCurrentMatrixPointer() {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	return (float *)P(eax);                                                // ret
+	return CurrentMatrix();
 }
 
-// Jet2: ?PushMatrix@@YIXXZ
+// Address: 0x001BA9C0
+// Push a new matrix onto the stack, a copy of the previous top
 void __fastcall PushMatrix() {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	edx = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov edx, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( edx )));                                                  // mov eax, [edx]
-	ecx = eax;                                                             // mov ecx, eax
-	ecx = ecx + (uint32_t)(64u);                                           // add ecx, 040h
-	fa = ecx;                                                              // 
-	M32((( edx ))) = ecx;                                                  // mov [edx], ecx
-	xmm0 = _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))));           // movaps xmm0, [eax + 0 * 16]
-	xmm1 = _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))));           // movaps xmm1, [eax + 1 * 16]
-	xmm2 = _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))));           // movaps xmm2, [eax + 2 * 16]
-	xmm3 = _mm_loadu_ps((const float *)P((( eax + 3u * 16u ))));           // movaps xmm3, [eax + 3 * 16]
-	_mm_storeu_ps((float *)P((( ecx + 0u * 16u ))), xmm0);                 // movaps [ecx + 0 * 16], xmm0
-	_mm_storeu_ps((float *)P((( ecx + 1u * 16u ))), xmm1);                 // movaps [ecx + 1 * 16], xmm1
-	_mm_storeu_ps((float *)P((( ecx + 2u * 16u ))), xmm2);                 // movaps [ecx + 2 * 16], xmm2
-	_mm_storeu_ps((float *)P((( ecx + 3u * 16u ))), xmm3);                 // movaps [ecx + 3 * 16], xmm3
-	return;                                                                // ret
+	float * * slot = g_lplpCurrentMatrix;
+	float * m = *slot;
+	float * pushed = m + 16;
+	*slot = pushed;
+	__m128 r0 = Row(m, 0), r1 = Row(m, 1), r2 = Row(m, 2), r3 = Row(m, 3);
+	SetRow(pushed, 0, r0); SetRow(pushed, 1, r1); SetRow(pushed, 2, r2); SetRow(pushed, 3, r3);
 }
 
-// Jet2: ?PushIdentityMatrix@@YAXXZ
+// Address: 0x001BAA00
+// Push an identity matrix onto the stack
 void __cdecl PushIdentityMatrix() {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	edx = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov edx, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( edx )));                                                  // mov eax, [edx]
-	ecx = 0;                                                               // xor ecx, ecx
-	fa = ecx;                                                              // 
-	eax = eax + (uint32_t)(64u);                                           // add eax, 040h
-	fa = eax;                                                              // 
-	M32((( edx ))) = eax;                                                  // mov [edx], eax
-	edx = (uint32_t)(1065353216u);                                         // mov edx, 03f800000h
-	M32((( eax + 0u * 4u ))) = edx;                                        // mov [eax + 00h * 4], edx
-	M32((( eax + 1u * 4u ))) = ecx;                                        // mov [eax + 01h * 4], ecx
-	M32((( eax + 2u * 4u ))) = ecx;                                        // mov [eax + 02h * 4], ecx
-	M32((( eax + 3u * 4u ))) = ecx;                                        // mov [eax + 03h * 4], ecx
-	M32((( eax + 4u * 4u ))) = ecx;                                        // mov [eax + 04h * 4], ecx
-	M32((( eax + 5u * 4u ))) = edx;                                        // mov [eax + 05h * 4], edx
-	M32((( eax + 6u * 4u ))) = ecx;                                        // mov [eax + 06h * 4], ecx
-	M32((( eax + 7u * 4u ))) = ecx;                                        // mov [eax + 07h * 4], ecx
-	M32((( eax + 8u * 4u ))) = ecx;                                        // mov [eax + 08h * 4], ecx
-	M32((( eax + 9u * 4u ))) = ecx;                                        // mov [eax + 09h * 4], ecx
-	M32((( eax + 10u * 4u ))) = edx;                                       // mov [eax + 0Ah * 4], edx
-	M32((( eax + 11u * 4u ))) = ecx;                                       // mov [eax + 0Bh * 4], ecx
-	M32((( eax + 12u * 4u ))) = ecx;                                       // mov [eax + 0Ch * 4], ecx
-	M32((( eax + 13u * 4u ))) = ecx;                                       // mov [eax + 0Dh * 4], ecx
-	M32((( eax + 14u * 4u ))) = ecx;                                       // mov [eax + 0Eh * 4], ecx
-	M32((( eax + 15u * 4u ))) = edx;                                       // mov [eax + 0Fh * 4], edx
-	return;                                                                // ret
+	float * * slot = g_lplpCurrentMatrix;
+	float * m = *slot + 16;
+	*slot = m;
+	SetIdentityRotation(m);
+	m[12] = 0.0f; m[13] = 0.0f; m[14] = 0.0f; m[15] = 1.0f;
 }
 
-// Jet2: ?PopMatrix@@YIXXZ
+// Address: 0x001BAA50
+// Remove the top of the matrix stack
 void __fastcall PopMatrix() {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	ecx = M32((( eax )));                                                  // mov ecx, [eax]
-	fa = ecx; fb = (uint32_t)(64u);                                        // sub ecx, 040h
-	ecx = fa - fb;                                                         // 
-	M32((( eax ))) = ecx;                                                  // mov [eax], ecx
-	return;                                                                // ret
+	float * * slot = g_lplpCurrentMatrix;
+	*slot = *slot - 16;
 }
 
-// Jet2: ?SetTranslateTransformed@@YAXMMM@Z
+// Address: 0x001BAA60
+// Set the translation of the current matrix to (x, y, z) taken through the matrix: row 3 + x * row 0 + (y * row 1 +
+// z * row 2)
 void __cdecl SetTranslateTransformed(float p0, float p1, float p2) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	M32(esp + 4u) = FBITS(p0);
-	M32(esp + 8u) = FBITS(p1);
-	M32(esp + 12u) = FBITS(p2);
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	xmm0 = _mm_load_ss((const float *)P((( esp + 1u * 4u ))));             // movss xmm0, [esp + 1 * 4] ; xmm0 = x
-	xmm1 = _mm_load_ss((const float *)P((( esp + 2u * 4u ))));             // movss xmm1, [esp + 2 * 4] ; xmm1 = y
-	xmm2 = _mm_load_ss((const float *)P((( esp + 3u * 4u ))));             // movss xmm2, [esp + 3 * 4] ; xmm2 = z
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm0 = _mm_mul_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))))); // mulps xmm0, [eax + 0 * 16]
-	xmm1 = _mm_mul_ps(xmm1, _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))))); // mulps xmm1, [eax + 1 * 16]
-	xmm2 = _mm_mul_ps(xmm2, _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))))); // mulps xmm2, [eax + 2 * 16]
-	xmm0 = _mm_add_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 3u * 16u ))))); // addps xmm0, [eax + 3 * 16]
-	xmm1 = _mm_add_ps(xmm1, xmm2);                                         // addps xmm1, xmm2
-	xmm0 = _mm_add_ps(xmm0, xmm1);                                         // addps xmm0, xmm1
-	_mm_storeu_ps((float *)P((( eax + 3u * 16u ))), xmm0);                 // movaps [eax + 3 * 16], xmm0
-	return;                                                                // ret
+	float * m = CurrentMatrix();
+	__m128 x = _mm_mul_ps(Splat(p0), Row(m, 0));
+	__m128 y = _mm_mul_ps(Splat(p1), Row(m, 1));
+	__m128 z = _mm_mul_ps(Splat(p2), Row(m, 2));
+	x = _mm_add_ps(x, Row(m, 3));
+	y = _mm_add_ps(y, z);
+	SetRow(m, 3, _mm_add_ps(x, y));
 }
 
-// Jet2: ?SetTranslateTransformedCoord@@YIXPAM@Z
-void __fastcall SetTranslateTransformedCoord(float *p0) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	ecx = U32(p0);
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	xmm0 = _mm_load_ss((const float *)P((( ecx + 0u * 4u ))));             // movss xmm0, [ecx + 0 * 4] ; xmm0 = x
-	xmm1 = _mm_load_ss((const float *)P((( ecx + 1u * 4u ))));             // movss xmm1, [ecx + 1 * 4] ; xmm1 = y
-	xmm2 = _mm_load_ss((const float *)P((( ecx + 2u * 4u ))));             // movss xmm2, [ecx + 2 * 4] ; xmm2 = z
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm0 = _mm_mul_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))))); // mulps xmm0, [eax + 0 * 16]
-	xmm1 = _mm_mul_ps(xmm1, _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))))); // mulps xmm1, [eax + 1 * 16]
-	xmm2 = _mm_mul_ps(xmm2, _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))))); // mulps xmm2, [eax + 2 * 16]
-	xmm0 = _mm_add_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 3u * 16u ))))); // addps xmm0, [eax + 3 * 16]
-	xmm1 = _mm_add_ps(xmm1, xmm2);                                         // addps xmm1, xmm2
-	xmm0 = _mm_add_ps(xmm0, xmm1);                                         // addps xmm0, xmm1
-	_mm_storeu_ps((float *)P((( eax + 3u * 16u ))), xmm0);                 // movaps [eax + 3 * 16], xmm0
-	return;                                                                // ret
+// Address: 0x001BAAA0
+void __fastcall SetTranslateTransformedCoord(float * p0) {
+	float * m = CurrentMatrix();
+	__m128 x = Splat(p0[0]), y = Splat(p0[1]), z = Splat(p0[2]);
+	x = _mm_mul_ps(x, Row(m, 0));
+	y = _mm_mul_ps(y, Row(m, 1));
+	z = _mm_mul_ps(z, Row(m, 2));
+	x = _mm_add_ps(x, Row(m, 3));
+	y = _mm_add_ps(y, z);
+	SetRow(m, 3, _mm_add_ps(x, y));
 }
 
-// Jet2: ?TranslateTransformed@@YIXPAM@Z
-void __fastcall TranslateTransformed(float *p0) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	ecx = U32(p0);
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	xmm0 = _mm_load_ss((const float *)P((( ecx + 0u * 4u ))));             // movss xmm0, [ecx + 0 * 4] ; xmm0 = x
-	xmm1 = _mm_load_ss((const float *)P((( ecx + 1u * 4u ))));             // movss xmm1, [ecx + 1 * 4] ; xmm1 = y
-	xmm2 = _mm_load_ss((const float *)P((( ecx + 2u * 4u ))));             // movss xmm2, [ecx + 2 * 4] ; xmm2 = z
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm0 = _mm_mul_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))))); // mulps xmm0, [eax + 0 * 16]
-	xmm1 = _mm_mul_ps(xmm1, _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))))); // mulps xmm1, [eax + 1 * 16]
-	xmm2 = _mm_mul_ps(xmm2, _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))))); // mulps xmm2, [eax + 2 * 16]
-	xmm3 = _mm_loadu_ps((const float *)P((( eax + 3u * 16u ))));           // movaps xmm3, [eax + 3 * 16]
-	xmm3 = _mm_sub_ps(xmm3, xmm0);                                         // subps xmm3, xmm0
-	xmm1 = _mm_add_ps(xmm1, xmm2);                                         // addps xmm1, xmm2
-	xmm3 = _mm_sub_ps(xmm3, xmm1);                                         // subps xmm3, xmm1
-	_mm_storeu_ps((float *)P((( eax + 3u * 16u ))), xmm3);                 // movaps [eax + 3 * 16], xmm3
-	return;                                                                // ret
+// Address: 0x001BAAE0
+// Subtract v taken through the matrix from the translation: row 3 - x * row 0 - (y * row 1 + z * row 2)
+void __fastcall TranslateTransformed(float * p0) {
+	float * m = CurrentMatrix();
+	__m128 x = Splat(p0[0]), y = Splat(p0[1]), z = Splat(p0[2]);
+	x = _mm_mul_ps(x, Row(m, 0));
+	y = _mm_mul_ps(y, Row(m, 1));
+	z = _mm_mul_ps(z, Row(m, 2));
+	__m128 t = Row(m, 3);
+	t = _mm_sub_ps(t, x);
+	y = _mm_add_ps(y, z);
+	SetRow(m, 3, _mm_sub_ps(t, y));
 }
 
-// Jet2: ?TransformVertex@@YIXPAM0@Z
-void __fastcall TransformVertex(float *p0, float *p1) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	ecx = U32(p0);
-	edx = U32(p1);
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	fa = (edx & edx);                                                      // test edx, edx
-	if (fa == 0) goto L_zero_vector;                                       // je short zero_vector
-	xmm0 = _mm_load_ss((const float *)P((( edx + 0u * 4u ))));             // movss xmm0, [edx + 0 * 4]
-	xmm1 = _mm_load_ss((const float *)P((( edx + 1u * 4u ))));             // movss xmm1, [edx + 1 * 4]
-	xmm2 = _mm_load_ss((const float *)P((( edx + 2u * 4u ))));             // movss xmm2, [edx + 2 * 4]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm0 = _mm_mul_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))))); // mulps xmm0, [eax + 0 * 16]
-	xmm1 = _mm_mul_ps(xmm1, _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))))); // mulps xmm1, [eax + 1 * 16]
-	xmm2 = _mm_mul_ps(xmm2, _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))))); // mulps xmm2, [eax + 2 * 16]
-	xmm0 = _mm_add_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 3u * 16u ))))); // addps xmm0, [eax + 3 * 16]
-	xmm1 = _mm_add_ps(xmm1, xmm2);                                         // addps xmm1, xmm2
-	xmm0 = _mm_add_ps(xmm0, xmm1);                                         // addps xmm0, xmm1
-	xmm1 = xmm0;                                                           // movaps xmm1, xmm0
-	xmm2 = xmm0;                                                           // movaps xmm2, xmm0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (85u));                              // shufps xmm1, xmm1, 055h
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (170u));                             // shufps xmm2, xmm2, 0aah
-	_mm_store_ss((float *)P((( ecx + 0u * 4u ))), xmm0);                   // movss [ecx + 0 * 4], xmm0
-	_mm_store_ss((float *)P((( ecx + 1u * 4u ))), xmm1);                   // movss [ecx + 1 * 4], xmm1
-	_mm_store_ss((float *)P((( ecx + 2u * 4u ))), xmm2);                   // movss [ecx + 2 * 4], xmm2
-	return;                                                                // ret
-L_zero_vector:;
-	xmm0 = _mm_load_ss((const float *)P((( eax + ( 3u * 16u ) + ( 0u * 4u ) )))); // movss xmm0, [eax + (3 * 16) + (0 * 4)]
-	xmm1 = _mm_load_ss((const float *)P((( eax + ( 3u * 16u ) + ( 1u * 4u ) )))); // movss xmm1, [eax + (3 * 16) + (1 * 4)]
-	xmm2 = _mm_load_ss((const float *)P((( eax + ( 3u * 16u ) + ( 2u * 4u ) )))); // movss xmm2, [eax + (3 * 16) + (2 * 4)]
-	_mm_store_ss((float *)P((( ecx + 0u * 4u ))), xmm0);                   // movss [ecx + 0 * 4], xmm0
-	_mm_store_ss((float *)P((( ecx + 1u * 4u ))), xmm1);                   // movss [ecx + 1 * 4], xmm1
-	_mm_store_ss((float *)P((( ecx + 2u * 4u ))), xmm2);                   // movss [ecx + 2 * 4], xmm2
-	return;                                                                // ret
+// Address: 0x001BAB20
+// Apply the matrix to v and store the result in out. A null v is the zero vector: the translation.
+void __fastcall TransformVertex(float * p0, float * p1) {
+	float * m = CurrentMatrix();
+	if (p1 == NULL) {
+		float x = m[12], y = m[13], z = m[14];
+		p0[0] = x; p0[1] = y; p0[2] = z;
+		return;
+	}
+	__m128 x = Splat(p1[0]), y = Splat(p1[1]), z = Splat(p1[2]);
+	x = _mm_mul_ps(x, Row(m, 0));
+	y = _mm_mul_ps(y, Row(m, 1));
+	z = _mm_mul_ps(z, Row(m, 2));
+	x = _mm_add_ps(x, Row(m, 3));
+	y = _mm_add_ps(y, z);
+	x = _mm_add_ps(x, y);
+	_mm_store_ss(p0 + 0, x);
+	_mm_store_ss(p0 + 1, _mm_shuffle_ps(x, x, 0x55));
+	_mm_store_ss(p0 + 2, _mm_shuffle_ps(x, x, 0xaa));
 }
 
-// Jet2: ?TransformVertices@@YIXPAUMGLTRANSFORMVERTICES@@K@Z
-void __fastcall TransformVertices(struct MGLTRANSFORMVERTICES *p0, unsigned long p1) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	ecx = U32(p0);
-	edx = U32(p1);
-	esp -= 4u; M32(esp) = ebx;                                             // push ebx
-	esp -= 4u; M32(esp) = esi;                                             // push esi
-	esp -= 4u; M32(esp) = edi;                                             // push edi
-	eax = M32((( ecx + 0u * 4u )));                                        // mov eax, [ecx + 0 * 4] ; eax = m_lpfDst
-	ebx = M32((( ecx + 1u * 4u )));                                        // mov ebx, [ecx + 1 * 4] ; ebx = m_lpfSrc
-	esi = M32((( ecx + 2u * 4u )));                                        // mov esi, [ecx + 2 * 4] ; esi = m_lpfDstStrideBytes
-	ecx = M32((( ecx + 3u * 4u )));                                        // mov ecx, [ecx + 3 * 4] ; ecx = m_lpfSrcStrideBytes
-	edi = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov edi, [?g_lplpCurrentMatrix@@3PAPAMA]
-	edi = M32((( edi )));                                                  // mov edi, [edi]
-L_transform_vertex:;
-	xmm0 = _mm_load_ss((const float *)P((( ebx + 0u * 4u ))));             // movss xmm0, [ebx + 0 * 4]
-	xmm1 = _mm_load_ss((const float *)P((( ebx + 1u * 4u ))));             // movss xmm1, [ebx + 1 * 4]
-	xmm2 = _mm_load_ss((const float *)P((( ebx + 2u * 4u ))));             // movss xmm2, [ebx + 2 * 4]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm0 = _mm_mul_ps(xmm0, _mm_loadu_ps((const float *)P((( edi + 0u * 16u ))))); // mulps xmm0, [edi + 0 * 16]
-	xmm1 = _mm_mul_ps(xmm1, _mm_loadu_ps((const float *)P((( edi + 1u * 16u ))))); // mulps xmm1, [edi + 1 * 16]
-	xmm2 = _mm_mul_ps(xmm2, _mm_loadu_ps((const float *)P((( edi + 2u * 16u ))))); // mulps xmm2, [edi + 2 * 16]
-	xmm0 = _mm_add_ps(xmm0, _mm_loadu_ps((const float *)P((( edi + 3u * 16u ))))); // addps xmm0, [edi + 3 * 16]
-	xmm1 = _mm_add_ps(xmm1, xmm2);                                         // addps xmm1, xmm2
-	xmm0 = _mm_add_ps(xmm0, xmm1);                                         // addps xmm0, xmm1
-	_mm_storeu_ps((float *)P((( eax ))), xmm0);                            // movaps [eax], xmm0
-	ebx = ebx + ecx;                                                       // add ebx, ecx
-	fa = ebx;                                                              // 
-	eax = eax + esi;                                                       // add eax, esi
-	fa = eax;                                                              // 
-	edx = edx - 1u;                                                        // dec edx
-	fa = edx;                                                              // 
-	if (fa != 0) goto L_transform_vertex;                                  // jne short transform_vertex
-	edi = M32(esp); esp += 4u;                                             // pop edi
-	esi = M32(esp); esp += 4u;                                             // pop esi
-	ebx = M32(esp); esp += 4u;                                             // pop ebx
-	return;                                                                // ret
+// Address: 0x001BABA0
+// Transform n 3D vectors from the src member to the dst member: four floats a vertex are written (the last one is
+// the matrix's own, 1 for an affine one), the members stepping by their strides in bytes. The assembly counts n
+// down before it tests, so that 0 is 2^32 vertices.
+void __fastcall TransformVertices(MGLTRANSFORMVERTICES * p0, DWORD p1) {
+	char * dst = (char *)p0->m_lpfDst;
+	const char * src = (const char *)p0->m_lpfSrc;
+	INT_PTR dstStride = (int)(size_t)p0->m_lpfDstStrideBytes;
+	INT_PTR srcStride = (int)(size_t)p0->m_lpfSrcStrideBytes;
+	const float * m = CurrentMatrix();
+	DWORD n = p1;
+	do {
+		const float * v = (const float *)src;
+		__m128 x = Splat(v[0]), y = Splat(v[1]), z = Splat(v[2]);
+		x = _mm_mul_ps(x, Row(m, 0));
+		y = _mm_mul_ps(y, Row(m, 1));
+		z = _mm_mul_ps(z, Row(m, 2));
+		x = _mm_add_ps(x, Row(m, 3));
+		y = _mm_add_ps(y, z);
+		x = _mm_add_ps(x, y);
+		_mm_storeu_ps((float *)dst, x);
+		src += srcStride;
+		dst += dstStride;
+	} while (--n != 0);
 }
 
-// Jet2: ?TransformNormal@@YIXPAM0@Z
-void __fastcall TransformNormal(float *p0, float *p1) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	ecx = U32(p0);
-	edx = U32(p1);
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	xmm0 = _mm_load_ss((const float *)P((( edx + 0u * 4u ))));             // movss xmm0, [edx + 0 * 4]
-	xmm1 = _mm_load_ss((const float *)P((( edx + 1u * 4u ))));             // movss xmm1, [edx + 1 * 4]
-	xmm2 = _mm_load_ss((const float *)P((( edx + 2u * 4u ))));             // movss xmm2, [edx + 2 * 4]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm0 = _mm_mul_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))))); // mulps xmm0, [eax + 0 * 16]
-	xmm1 = _mm_mul_ps(xmm1, _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))))); // mulps xmm1, [eax + 1 * 16]
-	xmm2 = _mm_mul_ps(xmm2, _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))))); // mulps xmm2, [eax + 2 * 16]
-	xmm0 = _mm_add_ps(xmm0, xmm1);                                         // addps xmm0, xmm1
-	xmm0 = _mm_add_ps(xmm0, xmm2);                                         // addps xmm0, xmm2
-	xmm1 = xmm0;                                                           // movaps xmm1, xmm0
-	xmm2 = xmm0;                                                           // movaps xmm2, xmm0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (85u));                              // shufps xmm1, xmm1, 055h
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (170u));                             // shufps xmm2, xmm2, 0aah
-	_mm_store_ss((float *)P((( ecx + 0u * 4u ))), xmm0);                   // movss [ecx + 0 * 4], xmm0
-	_mm_store_ss((float *)P((( ecx + 1u * 4u ))), xmm1);                   // movss [ecx + 1 * 4], xmm1
-	_mm_store_ss((float *)P((( ecx + 2u * 4u ))), xmm2);                   // movss [ecx + 2 * 4], xmm2
-	return;                                                                // ret
+// Address: 0x001BAC00
+// Apply the linear part of the current matrix to v, storing the result in out
+void __fastcall TransformNormal(float * p0, float * p1) {
+	float * m = CurrentMatrix();
+	__m128 x = Splat(p1[0]), y = Splat(p1[1]), z = Splat(p1[2]);
+	x = _mm_mul_ps(x, Row(m, 0));
+	y = _mm_mul_ps(y, Row(m, 1));
+	z = _mm_mul_ps(z, Row(m, 2));
+	x = _mm_add_ps(x, y);
+	x = _mm_add_ps(x, z);
+	_mm_store_ss(p0 + 0, x);
+	_mm_store_ss(p0 + 1, _mm_shuffle_ps(x, x, 0x55));
+	_mm_store_ss(p0 + 2, _mm_shuffle_ps(x, x, 0xaa));
 }
 
-// Jet2: ?RotateCoord@@YIXPAHH@Z
-void __fastcall RotateCoord(int *p0, int p1) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	ecx = U32(p0);
-	edx = U32(p1);
-	eax = M32((( ecx + 0u * 4u )));                                        // mov eax, [ecx + 0 * 4] ; angles[0]
-	edx = M32((( ecx + 1u * 4u )));                                        // mov edx, [ecx + 1 * 4] ; angles[1]
-	ecx = M32((( ecx + 2u * 4u )));                                        // mov ecx, [ecx + 2 * 4] ; angles[2]
-	esp -= 4u; M32(esp) = eax;                                             // push eax
-	esp -= 4u; M32(esp) = edx;                                             // push edx
-	RotateZ((int)(ecx));                                                   // call ?RotateZ@@YIXH@Z ; ecx = angles[2]
-	ecx = M32(esp); esp += 4u;                                             // pop ecx
-	RotateY((int)(ecx));                                                   // call ?RotateY@@YIXH@Z ; ecx = angles[1]
-	ecx = M32(esp); esp += 4u;                                             // pop ecx
-	RotateX((int)(ecx));                                                   // call ?RotateX@@YIXH@Z ; ecx = angles[0]
-	return;                                                                // ret
+// Address: 0x001BAC50
+// Rotate the current matrix by three 16-bit angles (about z, then y, then x)
+void __fastcall RotateCoord(int * p0, int p1) {
+	int ax = p0[0], ay = p0[1], az = p0[2];
+	RotateZ(az);
+	RotateY(ay);
+	RotateX(ax);
 }
 
-// Jet2: ?Rotate@@YIXPAUMGLROTATE@@@Z
-void __fastcall Rotate(struct MGLROTATE *p0) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	ecx = U32(p0);
-	eax = ecx;                                                             // mov eax, ecx
-	edx = M32((( U32(&g_lpMMatrix1Vector) )));                             // mov edx, [?g_lpMMatrix1Vector@@3PAUD3DVECTOR4@@A]
-	ecx = M32((( eax + 12u )));                                            // mov ecx, [eax + 0Ch] ; MGLROTATE.angle
-	ecx = (uint32_t)((int32_t)ecx >> (uint32_t)(1u));                      // sar ecx, 01h
-	fa = ecx;                                                              // 
-	ecx = ecx & (uint32_t)(32760u);                                        // and ecx, 07ff8h
-	fa = ecx;                                                              // 
-	ecx = ecx + M32((( U32(&s_lpSinCosTable) )));                          // add ecx, [?s_lpSinCosTable@@3PAUMGLSINCOS@@A]
-	fa = ecx;                                                              // 
-	xmm0 = _mm_load_ss((const float *)P((( ecx + 4u ))));                  // movss xmm0, [ecx + 4] ; xmm0 = cos
-	xmm1 = _mm_load_ss((const float *)P((( ecx ))));                       // movss xmm1, [ecx]     ; xmm1 = sin
-	ecx = M32((( U32(&g_lpMatrixStackBase) )));                            // mov ecx, [?g_lpMatrixStackBase@@3PAMA]
-	_mm_store_ss((float *)P((( U32(&g_MMatrixScratchVectors) ))), xmm0);   // movss [?g_MMatrixScratchVectors@@3PAY03MA], xmm0
-	xmm2 = _mm_loadu_ps((const float *)P((( edx ))));                      // movaps xmm2, [edx]
-	xmm3 = _mm_loadu_ps((const float *)P((( eax ))));                      // movups xmm3, [eax]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_sub_ps(xmm2, xmm0);                                         // subps xmm2, xmm0
-	xmm1 = _mm_mul_ps(xmm1, xmm3);                                         // mulps xmm1, xmm3
-	xmm2 = _mm_mul_ps(xmm2, xmm3);                                         // mulps xmm2, xmm3
-	_mm_storeu_ps((float *)P((( ecx + ( 3u * 16u ) ))), xmm1);             // movaps [ecx + (3 * 16)], xmm1
-	xmm4 = xmm3;                                                           // movaps xmm4, xmm3
-	xmm5 = xmm3;                                                           // movaps xmm5, xmm3
-	xmm3 = _mm_shuffle_ps(xmm3, xmm3, (0u));                               // shufps xmm3, xmm3, 0
-	xmm4 = _mm_shuffle_ps(xmm4, xmm4, (85u));                              // shufps xmm4, xmm4, 055h
-	xmm5 = _mm_shuffle_ps(xmm5, xmm5, (170u));                             // shufps xmm5, xmm5, 0aah
-	xmm3 = _mm_mul_ps(xmm3, xmm2);                                         // mulps xmm3, xmm2
-	xmm4 = _mm_mul_ps(xmm4, xmm2);                                         // mulps xmm4, xmm2
-	xmm5 = _mm_mul_ps(xmm5, xmm2);                                         // mulps xmm5, xmm2
-	_mm_storeu_ps((float *)P((( ecx + 0u * 16u ))), xmm3);                 // movaps [ecx + 0 * 16], xmm3
-	_mm_storeu_ps((float *)P((( ecx + 1u * 16u ))), xmm4);                 // movaps [ecx + 1 * 16], xmm4
-	_mm_storeu_ps((float *)P((( ecx + 2u * 16u ))), xmm5);                 // movaps [ecx + 2 * 16], xmm5
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	xmm0 = _mm_load_ss((const float *)P((( ecx ))));                       // movss xmm0, [ecx]
-	xmm0 = _mm_add_ss(xmm0, _mm_load_ss((const float *)P((( U32(&g_MMatrixScratchVectors) ))))); // addss xmm0, [?g_MMatrixScratchVectors@@3PAY03MA]
-	xmm1 = _mm_load_ss((const float *)P((( ecx + ( 0u * 16u ) + ( 1u * 4u ) )))); // movss xmm1, [ecx + (0 * 16) + (1 * 4)]
-	xmm1 = _mm_add_ss(xmm1, _mm_load_ss((const float *)P((( ecx + ( 3u * 16u ) + ( 2u * 4u ) ))))); // addss xmm1, [ecx + (3 * 16) + (2 * 4)]
-	xmm2 = _mm_load_ss((const float *)P((( ecx + ( 0u * 16u ) + ( 2u * 4u ) )))); // movss xmm2, [ecx + (0 * 16) + (2 * 4)]
-	xmm2 = _mm_sub_ss(xmm2, _mm_load_ss((const float *)P((( ecx + ( 3u * 16u ) + ( 1u * 4u ) ))))); // subss xmm2, [ecx + (3 * 16) + (1 * 4)]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm0 = _mm_mul_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))))); // mulps xmm0, [eax + 0 * 16]
-	xmm1 = _mm_mul_ps(xmm1, _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))))); // mulps xmm1, [eax + 1 * 16]
-	xmm2 = _mm_mul_ps(xmm2, _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))))); // mulps xmm2, [eax + 2 * 16]
-	xmm0 = _mm_add_ps(xmm0, xmm1);                                         // addps xmm0, xmm1
-	xmm0 = _mm_add_ps(xmm0, xmm2);                                         // addps xmm0, xmm2
-	xmm1 = _mm_load_ss((const float *)P((( ecx + ( 1u * 16u ) + ( 0u * 4u ) )))); // movss xmm1, [ecx + (1 * 16) + (0 * 4)]
-	xmm1 = _mm_sub_ss(xmm1, _mm_load_ss((const float *)P((( ecx + ( 3u * 16u ) + ( 2u * 4u ) ))))); // subss xmm1, [ecx + (3 * 16) + (2 * 4)]
-	xmm2 = _mm_load_ss((const float *)P((( ecx + ( 1u * 16u ) + ( 1u * 4u ) )))); // movss xmm2, [ecx + (1 * 16) + (1 * 4)]
-	xmm2 = _mm_add_ss(xmm2, _mm_load_ss((const float *)P((( U32(&g_MMatrixScratchVectors) ))))); // addss xmm2, [?g_MMatrixScratchVectors@@3PAY03MA]
-	xmm3 = _mm_load_ss((const float *)P((( ecx + ( 1u * 16u ) + ( 2u * 4u ) )))); // movss xmm3, [ecx + (1 * 16) + (2 * 4)]
-	xmm3 = _mm_add_ss(xmm3, _mm_load_ss((const float *)P((( ecx + ( 3u * 16u ) + ( 0u * 4u ) ))))); // addss xmm3, [ecx + (3 * 16) + (0 * 4)]
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm3 = _mm_shuffle_ps(xmm3, xmm3, (0u));                               // shufps xmm3, xmm3, 0
-	xmm1 = _mm_mul_ps(xmm1, _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))))); // mulps xmm1, [eax + 0 * 16]
-	xmm2 = _mm_mul_ps(xmm2, _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))))); // mulps xmm2, [eax + 1 * 16]
-	xmm3 = _mm_mul_ps(xmm3, _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))))); // mulps xmm3, [eax + 2 * 16]
-	xmm1 = _mm_add_ps(xmm1, xmm2);                                         // addps xmm1, xmm2
-	xmm1 = _mm_add_ps(xmm1, xmm3);                                         // addps xmm1, xmm3
-	xmm2 = _mm_load_ss((const float *)P((( ecx + ( 2u * 16u ) + ( 0u * 4u ) )))); // movss xmm2, [ecx + (2 * 16) + (0 * 4)]
-	xmm2 = _mm_add_ss(xmm2, _mm_load_ss((const float *)P((( ecx + ( 3u * 16u ) + ( 1u * 4u ) ))))); // addss xmm2, [ecx + (3 * 16) + (1 * 4)]
-	xmm3 = _mm_load_ss((const float *)P((( ecx + ( 2u * 16u ) + ( 1u * 4u ) )))); // movss xmm3, [ecx + (2 * 16) + (1 * 4)]
-	xmm3 = _mm_sub_ss(xmm3, _mm_load_ss((const float *)P((( ecx + ( 3u * 16u ) + ( 0u * 4u ) ))))); // subss xmm3, [ecx + (3 * 16) + (0 * 4)]
-	xmm4 = _mm_load_ss((const float *)P((( ecx + ( 2u * 16u ) + ( 2u * 4u ) )))); // movss xmm4, [ecx + (2 * 16) + (2 * 4)]
-	xmm4 = _mm_add_ss(xmm4, _mm_load_ss((const float *)P((( U32(&g_MMatrixScratchVectors) ))))); // addss xmm4, [?g_MMatrixScratchVectors@@3PAY03MA]
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm3 = _mm_shuffle_ps(xmm3, xmm3, (0u));                               // shufps xmm3, xmm3, 0
-	xmm4 = _mm_shuffle_ps(xmm4, xmm4, (0u));                               // shufps xmm4, xmm4, 0
-	xmm2 = _mm_mul_ps(xmm2, _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))))); // mulps xmm2, [eax + 0 * 16]
-	xmm3 = _mm_mul_ps(xmm3, _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))))); // mulps xmm3, [eax + 1 * 16]
-	xmm4 = _mm_mul_ps(xmm4, _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))))); // mulps xmm4, [eax + 2 * 16]
-	xmm2 = _mm_add_ps(xmm2, xmm3);                                         // addps xmm2, xmm3
-	xmm2 = _mm_add_ps(xmm2, xmm4);                                         // addps xmm2, xmm4
-	_mm_storeu_ps((float *)P((( eax + 0u * 16u ))), xmm0);                 // movaps [eax + 0 * 16], xmm0
-	_mm_storeu_ps((float *)P((( eax + 1u * 16u ))), xmm1);                 // movaps [eax + 1 * 16], xmm1
-	_mm_storeu_ps((float *)P((( eax + 2u * 16u ))), xmm2);                 // movaps [eax + 2 * 16], xmm2
-	return;                                                                // ret
+// Address: 0x001BAC70
+// Rotate the current matrix by the given 16-bit angle about the axis (Rodrigues' formula). The stack's base
+// holds the rotation as it is made (its first matrix), and the cosine goes to scratchVectors[0][0]. The four
+// floats read at the rotation are its axis and its angle as a bit pattern, so the fourth lane is nonsense that is
+// written to the base's last column, as the assembly does.
+void __fastcall Rotate(MGLROTATE * p0) {
+	const D3DVECTOR4 * one = g_lpMMatrix1Vector;
+	const MGLSINCOS * sc = SinCosOf(p0->angle);
+	float cs = sc->cos, sn = sc->sin;
+	float * b = g_lpMatrixStackBase;
+	S[0][0] = cs;
+
+	__m128 oneMinusCos = _mm_loadu_ps(&one->x);
+	__m128 axis = _mm_loadu_ps((const float *)p0);
+	__m128 sine = Splat(sn);
+	oneMinusCos = _mm_sub_ps(oneMinusCos, Splat(cs));
+	sine = _mm_mul_ps(sine, axis);
+	oneMinusCos = _mm_mul_ps(oneMinusCos, axis);
+	SetRow(b, 3, sine);
+	__m128 ax = _mm_shuffle_ps(axis, axis, 0x00), ay = _mm_shuffle_ps(axis, axis, 0x55), az = _mm_shuffle_ps(axis, axis, 0xaa);
+	ax = _mm_mul_ps(ax, oneMinusCos);
+	ay = _mm_mul_ps(ay, oneMinusCos);
+	az = _mm_mul_ps(az, oneMinusCos);
+	SetRow(b, 0, ax);
+	SetRow(b, 1, ay);
+	SetRow(b, 2, az);
+
+	float * m = CurrentMatrix();
+	__m128 a, c, d;
+	a = Splat(b[0] + S[0][0]);
+	c = Splat(b[1] + b[14]);
+	d = Splat(b[2] - b[13]);
+	a = _mm_mul_ps(a, Row(m, 0));
+	c = _mm_mul_ps(c, Row(m, 1));
+	d = _mm_mul_ps(d, Row(m, 2));
+	a = _mm_add_ps(a, c);
+	a = _mm_add_ps(a, d);
+
+	__m128 e, f, g;
+	e = Splat(b[4] - b[14]);
+	f = Splat(b[5] + S[0][0]);
+	g = Splat(b[6] + b[12]);
+	e = _mm_mul_ps(e, Row(m, 0));
+	f = _mm_mul_ps(f, Row(m, 1));
+	g = _mm_mul_ps(g, Row(m, 2));
+	e = _mm_add_ps(e, f);
+	e = _mm_add_ps(e, g);
+
+	__m128 h, i, j;
+	h = Splat(b[8] + b[13]);
+	i = Splat(b[9] - b[12]);
+	j = Splat(b[10] + S[0][0]);
+	h = _mm_mul_ps(h, Row(m, 0));
+	i = _mm_mul_ps(i, Row(m, 1));
+	j = _mm_mul_ps(j, Row(m, 2));
+	h = _mm_add_ps(h, i);
+	h = _mm_add_ps(h, j);
+
+	SetRow(m, 0, a);
+	SetRow(m, 1, e);
+	SetRow(m, 2, h);
 }
 
-// Jet2: ?MultiMatrix@@YIXPAM@Z
-void __fastcall MultiMatrix(float *p0) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	ecx = U32(p0);
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	xmm4 = _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))));           // movaps xmm4, [eax + 0 * 16]
-	xmm5 = _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))));           // movaps xmm5, [eax + 1 * 16]
-	xmm6 = _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))));           // movaps xmm6, [eax + 2 * 16]
-	xmm7 = _mm_loadu_ps((const float *)P((( eax + 3u * 16u ))));           // movaps xmm7, [eax + 3 * 16]
-	xmm0 = _mm_load_ss((const float *)P((( ecx + ( 0u * 16u ) + ( 0u * 4u ) )))); // movss xmm0, [ecx + (0 * 16) + (0 * 4)]
-	xmm1 = _mm_load_ss((const float *)P((( ecx + ( 0u * 16u ) + ( 1u * 4u ) )))); // movss xmm1, [ecx + (0 * 16) + (1 * 4)]
-	xmm2 = _mm_load_ss((const float *)P((( ecx + ( 0u * 16u ) + ( 2u * 4u ) )))); // movss xmm2, [ecx + (0 * 16) + (2 * 4)]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm0 = _mm_mul_ps(xmm0, xmm4);                                         // mulps xmm0, xmm4
-	xmm1 = _mm_mul_ps(xmm1, xmm5);                                         // mulps xmm1, xmm5
-	xmm2 = _mm_mul_ps(xmm2, xmm6);                                         // mulps xmm2, xmm6
-	xmm0 = _mm_add_ps(xmm0, xmm1);                                         // addps xmm0, xmm1
-	xmm0 = _mm_add_ps(xmm0, xmm2);                                         // addps xmm0, xmm2
-	_mm_storeu_ps((float *)P((( eax + 0u * 16u ))), xmm0);                 // movaps [eax + 0 * 16], xmm0
-	xmm0 = _mm_load_ss((const float *)P((( ecx + ( 1u * 16u ) + ( 0u * 4u ) )))); // movss xmm0, [ecx + (1 * 16) + (0 * 4)]
-	xmm1 = _mm_load_ss((const float *)P((( ecx + ( 1u * 16u ) + ( 1u * 4u ) )))); // movss xmm1, [ecx + (1 * 16) + (1 * 4)]
-	xmm2 = _mm_load_ss((const float *)P((( ecx + ( 1u * 16u ) + ( 2u * 4u ) )))); // movss xmm2, [ecx + (1 * 16) + (2 * 4)]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm0 = _mm_mul_ps(xmm0, xmm4);                                         // mulps xmm0, xmm4
-	xmm1 = _mm_mul_ps(xmm1, xmm5);                                         // mulps xmm1, xmm5
-	xmm2 = _mm_mul_ps(xmm2, xmm6);                                         // mulps xmm2, xmm6
-	xmm0 = _mm_add_ps(xmm0, xmm1);                                         // addps xmm0, xmm1
-	xmm0 = _mm_add_ps(xmm0, xmm2);                                         // addps xmm0, xmm2
-	_mm_storeu_ps((float *)P((( eax + 1u * 16u ))), xmm0);                 // movaps [eax + 1 * 16], xmm0
-	xmm0 = _mm_load_ss((const float *)P((( ecx + ( 2u * 16u ) + ( 0u * 4u ) )))); // movss xmm0, [ecx + (2 * 16) + (0 * 4)]
-	xmm1 = _mm_load_ss((const float *)P((( ecx + ( 2u * 16u ) + ( 1u * 4u ) )))); // movss xmm1, [ecx + (2 * 16) + (1 * 4)]
-	xmm2 = _mm_load_ss((const float *)P((( ecx + ( 2u * 16u ) + ( 2u * 4u ) )))); // movss xmm2, [ecx + (2 * 16) + (2 * 4)]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm0 = _mm_mul_ps(xmm0, xmm4);                                         // mulps xmm0, xmm4
-	xmm1 = _mm_mul_ps(xmm1, xmm5);                                         // mulps xmm1, xmm5
-	xmm2 = _mm_mul_ps(xmm2, xmm6);                                         // mulps xmm2, xmm6
-	xmm0 = _mm_add_ps(xmm0, xmm1);                                         // addps xmm0, xmm1
-	xmm0 = _mm_add_ps(xmm0, xmm2);                                         // addps xmm0, xmm2
-	_mm_storeu_ps((float *)P((( eax + 2u * 16u ))), xmm0);                 // movaps [eax + 2 * 16], xmm0
-	xmm0 = _mm_load_ss((const float *)P((( ecx + ( 3u * 16u ) + ( 0u * 4u ) )))); // movss xmm0, [ecx + (3 * 16) + (0 * 4)]
-	xmm1 = _mm_load_ss((const float *)P((( ecx + ( 3u * 16u ) + ( 1u * 4u ) )))); // movss xmm1, [ecx + (3 * 16) + (1 * 4)]
-	xmm2 = _mm_load_ss((const float *)P((( ecx + ( 3u * 16u ) + ( 2u * 4u ) )))); // movss xmm2, [ecx + (3 * 16) + (2 * 4)]
-	xmm3 = _mm_load_ss((const float *)P((( ecx + ( 3u * 16u ) + ( 3u * 4u ) )))); // movss xmm3, [ecx + (3 * 16) + (3 * 4)]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm3 = _mm_shuffle_ps(xmm3, xmm3, (0u));                               // shufps xmm3, xmm3, 0
-	xmm0 = _mm_mul_ps(xmm0, xmm4);                                         // mulps xmm0, xmm4
-	xmm1 = _mm_mul_ps(xmm1, xmm5);                                         // mulps xmm1, xmm5
-	xmm2 = _mm_mul_ps(xmm2, xmm6);                                         // mulps xmm2, xmm6
-	xmm3 = _mm_mul_ps(xmm3, xmm7);                                         // mulps xmm3, xmm7
-	xmm0 = _mm_add_ps(xmm0, xmm1);                                         // addps xmm0, xmm1
-	xmm2 = _mm_add_ps(xmm2, xmm3);                                         // addps xmm2, xmm3
-	xmm0 = _mm_add_ps(xmm0, xmm2);                                         // addps xmm0, xmm2
-	_mm_storeu_ps((float *)P((( eax + 3u * 16u ))), xmm0);                 // movaps [eax + 3 * 16], xmm0
-	return;                                                                // ret
+// Address: 0x001BADB0
+// Multiply m and the matrix at the top of the stack, replacing the latter: each row of m (a, b, c) makes
+// a * row 0 + b * row 1 + c * row 2 of the old top, the translation row also + d * row 3
+void __fastcall MultiMatrix(float * p0) {
+	float * m = CurrentMatrix();
+	__m128 r0 = Row(m, 0), r1 = Row(m, 1), r2 = Row(m, 2), r3 = Row(m, 3);
+	for (int k = 0; k < 3; k++) {
+		__m128 x = Splat(p0[k * 4 + 0]), y = Splat(p0[k * 4 + 1]), z = Splat(p0[k * 4 + 2]);
+		x = _mm_mul_ps(x, r0);
+		y = _mm_mul_ps(y, r1);
+		z = _mm_mul_ps(z, r2);
+		x = _mm_add_ps(x, y);
+		x = _mm_add_ps(x, z);
+		SetRow(m, k, x);
+	}
+	__m128 x = Splat(p0[12]), y = Splat(p0[13]), z = Splat(p0[14]), w = Splat(p0[15]);
+	x = _mm_mul_ps(x, r0);
+	y = _mm_mul_ps(y, r1);
+	z = _mm_mul_ps(z, r2);
+	w = _mm_mul_ps(w, r3);
+	x = _mm_add_ps(x, y);
+	z = _mm_add_ps(z, w);
+	x = _mm_add_ps(x, z);
+	SetRow(m, 3, x);
 }
 
-// Jet2: ?MultiMatrixReverse@@YIXPAM@Z
-void __fastcall MultiMatrixReverse(float *p0) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	ecx = U32(p0);
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	xmm4 = _mm_loadu_ps((const float *)P((( ecx + 0u * 16u ))));           // movups xmm4, [ecx + 0 * 16]
-	xmm5 = _mm_loadu_ps((const float *)P((( ecx + 1u * 16u ))));           // movups xmm5, [ecx + 1 * 16]
-	xmm6 = _mm_loadu_ps((const float *)P((( ecx + 2u * 16u ))));           // movups xmm6, [ecx + 2 * 16]
-	xmm7 = _mm_loadu_ps((const float *)P((( ecx + 3u * 16u ))));           // movups xmm7, [ecx + 3 * 16]
-	xmm0 = _mm_load_ss((const float *)P((( eax + ( 0u * 16u ) + ( 0u * 4u ) )))); // movss xmm0, [eax + (0 * 16) + (0 * 4)]
-	xmm1 = _mm_load_ss((const float *)P((( eax + ( 0u * 16u ) + ( 1u * 4u ) )))); // movss xmm1, [eax + (0 * 16) + (1 * 4)]
-	xmm2 = _mm_load_ss((const float *)P((( eax + ( 0u * 16u ) + ( 2u * 4u ) )))); // movss xmm2, [eax + (0 * 16) + (2 * 4)]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm0 = _mm_mul_ps(xmm0, xmm4);                                         // mulps xmm0, xmm4
-	xmm1 = _mm_mul_ps(xmm1, xmm5);                                         // mulps xmm1, xmm5
-	xmm2 = _mm_mul_ps(xmm2, xmm6);                                         // mulps xmm2, xmm6
-	xmm0 = _mm_add_ps(xmm0, xmm1);                                         // addps xmm0, xmm1
-	xmm0 = _mm_add_ps(xmm0, xmm2);                                         // addps xmm0, xmm2
-	_mm_storeu_ps((float *)P((( eax + 0u * 16u ))), xmm0);                 // movaps [eax + 0 * 16], xmm0
-	xmm0 = _mm_load_ss((const float *)P((( eax + ( 1u * 16u ) + ( 0u * 4u ) )))); // movss xmm0, [eax + (1 * 16) + (0 * 4)]
-	xmm1 = _mm_load_ss((const float *)P((( eax + ( 1u * 16u ) + ( 1u * 4u ) )))); // movss xmm1, [eax + (1 * 16) + (1 * 4)]
-	xmm2 = _mm_load_ss((const float *)P((( eax + ( 1u * 16u ) + ( 2u * 4u ) )))); // movss xmm2, [eax + (1 * 16) + (2 * 4)]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm0 = _mm_mul_ps(xmm0, xmm4);                                         // mulps xmm0, xmm4
-	xmm1 = _mm_mul_ps(xmm1, xmm5);                                         // mulps xmm1, xmm5
-	xmm2 = _mm_mul_ps(xmm2, xmm6);                                         // mulps xmm2, xmm6
-	xmm0 = _mm_add_ps(xmm0, xmm1);                                         // addps xmm0, xmm1
-	xmm0 = _mm_add_ps(xmm0, xmm2);                                         // addps xmm0, xmm2
-	_mm_storeu_ps((float *)P((( eax + 1u * 16u ))), xmm0);                 // movaps [eax + 1 * 16], xmm0
-	xmm0 = _mm_load_ss((const float *)P((( eax + ( 2u * 16u ) + ( 0u * 4u ) )))); // movss xmm0, [eax + (2 * 16) + (0 * 4)]
-	xmm1 = _mm_load_ss((const float *)P((( eax + ( 2u * 16u ) + ( 1u * 4u ) )))); // movss xmm1, [eax + (2 * 16) + (1 * 4)]
-	xmm2 = _mm_load_ss((const float *)P((( eax + ( 2u * 16u ) + ( 2u * 4u ) )))); // movss xmm2, [eax + (2 * 16) + (2 * 4)]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm0 = _mm_mul_ps(xmm0, xmm4);                                         // mulps xmm0, xmm4
-	xmm1 = _mm_mul_ps(xmm1, xmm5);                                         // mulps xmm1, xmm5
-	xmm2 = _mm_mul_ps(xmm2, xmm6);                                         // mulps xmm2, xmm6
-	xmm0 = _mm_add_ps(xmm0, xmm1);                                         // addps xmm0, xmm1
-	xmm0 = _mm_add_ps(xmm0, xmm2);                                         // addps xmm0, xmm2
-	_mm_storeu_ps((float *)P((( eax + 2u * 16u ))), xmm0);                 // movaps [eax + 2 * 16], xmm0
-	xmm0 = _mm_load_ss((const float *)P((( eax + ( 3u * 16u ) + ( 0u * 4u ) )))); // movss xmm0, [eax + (3 * 16) + (0 * 4)]
-	xmm1 = _mm_load_ss((const float *)P((( eax + ( 3u * 16u ) + ( 1u * 4u ) )))); // movss xmm1, [eax + (3 * 16) + (1 * 4)]
-	xmm2 = _mm_load_ss((const float *)P((( eax + ( 3u * 16u ) + ( 2u * 4u ) )))); // movss xmm2, [eax + (3 * 16) + (2 * 4)]
-	xmm3 = _mm_load_ss((const float *)P((( eax + ( 3u * 16u ) + ( 3u * 4u ) )))); // movss xmm3, [eax + (3 * 16) + (3 * 4)]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm3 = _mm_shuffle_ps(xmm3, xmm3, (0u));                               // shufps xmm3, xmm3, 0
-	xmm0 = _mm_mul_ps(xmm0, xmm4);                                         // mulps xmm0, xmm4
-	xmm1 = _mm_mul_ps(xmm1, xmm5);                                         // mulps xmm1, xmm5
-	xmm2 = _mm_mul_ps(xmm2, xmm6);                                         // mulps xmm2, xmm6
-	xmm3 = _mm_mul_ps(xmm3, xmm7);                                         // mulps xmm3, xmm7
-	xmm0 = _mm_add_ps(xmm0, xmm1);                                         // addps xmm0, xmm1
-	xmm2 = _mm_add_ps(xmm2, xmm3);                                         // addps xmm2, xmm3
-	xmm0 = _mm_add_ps(xmm0, xmm2);                                         // addps xmm0, xmm2
-	_mm_storeu_ps((float *)P((( eax + 3u * 16u ))), xmm0);                 // movaps [eax + 3 * 16], xmm0
-	return;                                                                // ret
+// Address: 0x001BAE90
+// Multiply the matrix at the top of the stack and m, replacing the former (MultiMatrix with the order swapped): each
+// row of the old top (a, b, c) makes a * row 0 + b * row 1 + c * row 2 of m, the translation row also + d * row 3
+void __fastcall MultiMatrixReverse(float * p0) {
+	float * m = CurrentMatrix();
+	__m128 r0 = Row(p0, 0), r1 = Row(p0, 1), r2 = Row(p0, 2), r3 = Row(p0, 3);
+	for (int k = 0; k < 3; k++) {
+		__m128 x = Splat(m[k * 4 + 0]), y = Splat(m[k * 4 + 1]), z = Splat(m[k * 4 + 2]);
+		x = _mm_mul_ps(x, r0);
+		y = _mm_mul_ps(y, r1);
+		z = _mm_mul_ps(z, r2);
+		x = _mm_add_ps(x, y);
+		x = _mm_add_ps(x, z);
+		SetRow(m, k, x);
+	}
+	__m128 x = Splat(m[12]), y = Splat(m[13]), z = Splat(m[14]), w = Splat(m[15]);
+	x = _mm_mul_ps(x, r0);
+	y = _mm_mul_ps(y, r1);
+	z = _mm_mul_ps(z, r2);
+	w = _mm_mul_ps(w, r3);
+	x = _mm_add_ps(x, y);
+	z = _mm_add_ps(z, w);
+	x = _mm_add_ps(x, z);
+	SetRow(m, 3, x);
 }
 
-// Jet2: ?LookAt@@YIXPAM0H@Z
-void __fastcall LookAt(float *p0, float *p1, int p2) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	M32(esp + 4u) = U32(p2);
-	ecx = U32(p0);
-	edx = U32(p1);
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	xmm0 = _mm_load_ss((const float *)P((( eax + ( 3u * 16u ) + ( 0u * 4u ) )))); // movss xmm0, [eax + (3 * 16) + (0 * 4)]
-	xmm1 = _mm_load_ss((const float *)P((( eax + ( 3u * 16u ) + ( 1u * 4u ) )))); // movss xmm1, [eax + (3 * 16) + (1 * 4)]
-	xmm2 = _mm_load_ss((const float *)P((( eax + ( 3u * 16u ) + ( 2u * 4u ) )))); // movss xmm2, [eax + (3 * 16) + (2 * 4)]
-	xmm0 = _mm_sub_ss(xmm0, _mm_load_ss((const float *)P((( ecx + 0u * 4u ))))); // subss xmm0, [ecx + 0 * 4]
-	xmm1 = _mm_sub_ss(xmm1, _mm_load_ss((const float *)P((( ecx + 1u * 4u ))))); // subss xmm1, [ecx + 1 * 4]
-	xmm2 = _mm_sub_ss(xmm2, _mm_load_ss((const float *)P((( ecx + 2u * 4u ))))); // subss xmm2, [ecx + 2 * 4]
-	_mm_store_ss((float *)P((( eax + ( 3u * 16u ) + ( 0u * 4u ) ))), xmm0); // movss [eax + (3 * 16) + (0 * 4)], xmm0
-	_mm_store_ss((float *)P((( eax + ( 3u * 16u ) + ( 1u * 4u ) ))), xmm1); // movss [eax + (3 * 16) + (1 * 4)], xmm1
-	_mm_store_ss((float *)P((( eax + ( 3u * 16u ) + ( 2u * 4u ) ))), xmm2); // movss [eax + (3 * 16) + (2 * 4)], xmm2
-	xmm0 = _mm_load_ss((const float *)P((( edx + 0u * 4u ))));             // movss xmm0, [edx + 0 * 4]
-	xmm1 = _mm_load_ss((const float *)P((( edx + 1u * 4u ))));             // movss xmm1, [edx + 1 * 4]
-	xmm2 = _mm_load_ss((const float *)P((( edx + 2u * 4u ))));             // movss xmm2, [edx + 2 * 4]
-	xmm0 = _mm_sub_ss(xmm0, _mm_load_ss((const float *)P((( ecx + 0u * 4u ))))); // subss xmm0, [ecx + 0 * 4]
-	xmm1 = _mm_sub_ss(xmm1, _mm_load_ss((const float *)P((( ecx + 1u * 4u ))))); // subss xmm1, [ecx + 1 * 4]
-	xmm2 = _mm_sub_ss(xmm2, _mm_load_ss((const float *)P((( ecx + 2u * 4u ))))); // subss xmm2, [ecx + 2 * 4]
-	_mm_store_ss((float *)P((( U32(&g_MMatrixScratchVectors) + ( 1u * 16u ) + ( 2u * 4u ) ))), xmm0); // movss [?g_MMatrixScratchVectors@@3PAY03MA + (1 * 16) + (2 * 4)], xmm0
-	_mm_store_ss((float *)P((( U32(&g_MMatrixScratchVectors) + ( 0u * 16u ) + ( 1u * 4u ) ))), xmm1); // movss [?g_MMatrixScratchVectors@@3PAY03MA + (0 * 16) + (1 * 4)], xmm1
-	_mm_store_ss((float *)P((( U32(&g_MMatrixScratchVectors) + ( 1u * 16u ) + ( 0u * 4u ) ))), xmm2); // movss [?g_MMatrixScratchVectors@@3PAY03MA + (1 * 16) + (0 * 4)], xmm2
-	xmm0 = _mm_mul_ss(xmm0, xmm0);                                         // mulss xmm0, xmm0
-	xmm1 = _mm_mul_ss(xmm1, xmm1);                                         // mulss xmm1, xmm1
-	xmm2 = _mm_mul_ss(xmm2, xmm2);                                         // mulss xmm2, xmm2
-	_mm_store_ss((float *)P((( U32(&g_MMatrixScratchVectors) + ( 1u * 16u ) + ( 3u * 4u ) ))), xmm0); // movss [?g_MMatrixScratchVectors@@3PAY03MA + (1 * 16) + (3 * 4)], xmm0
-	_mm_store_ss((float *)P((( U32(&g_MMatrixScratchVectors) + ( 0u * 16u ) + ( 2u * 4u ) ))), xmm1); // movss [?g_MMatrixScratchVectors@@3PAY03MA + (0 * 16) + (2 * 4)], xmm1
-	_mm_store_ss((float *)P((( U32(&g_MMatrixScratchVectors) + ( 1u * 16u ) + ( 1u * 4u ) ))), xmm2); // movss [?g_MMatrixScratchVectors@@3PAY03MA + (1 * 16) + (1 * 4)], xmm2
-	xmm0 = _mm_add_ss(xmm0, xmm2);                                         // addss xmm0, xmm2
-	xmm0 = _mm_move_ss(xmm0, PiiiRsqrtSS(xmm0));                          // rsqrtss xmm0, xmm0
-	ffa = _mm_cvtss_f32(xmm0); ffb = MF((( U32(&g_fThrees) )));            // comiss xmm0, [?g_fThrees@@3QBMB]
-	if (ffa > ffb) goto L_above_ten_thirds;                                // ja above_ten_thirds
-	xmm2 = _mm_move_ss(xmm2, PiiiRcpSS(xmm0));                            // rcpss xmm2, xmm0
-	xmm1 = _mm_move_ss(xmm1, xmm0);                                        // movss xmm1, xmm0
-	_mm_store_ss((float *)P((( U32(&g_MMatrixScratchVectors) + ( 0u * 16u ) + ( 3u * 4u ) ))), xmm2); // movss [?g_MMatrixScratchVectors@@3PAY03MA + (0 * 16) + (3 * 4)], xmm2
-	xmm0 = _mm_mul_ss(xmm0, _mm_load_ss((const float *)P((( U32(&g_MMatrixScratchVectors) + ( 1u * 16u ) + ( 2u * 4u ) ))))); // mulss xmm0, [?g_MMatrixScratchVectors@@3PAY03MA + (1 * 16) + (2 * 4)]
-	xmm1 = _mm_mul_ss(xmm1, _mm_load_ss((const float *)P((( U32(&g_MMatrixScratchVectors) + ( 1u * 16u ) + ( 0u * 4u ) ))))); // mulss xmm1, [?g_MMatrixScratchVectors@@3PAY03MA + (1 * 16) + (0 * 4)]
-	xmm2 = _mm_move_ss(xmm2, xmm0);                                        // movss xmm2, xmm0
-	xmm2 = _mm_xor_ps(xmm2, _mm_loadu_ps((const float *)P((( U32(&g_fNegZeros) ))))); // xorps xmm2, [?g_fNegZeros@@3QBKB]
-	eax = M32((( U32(&g_lpMMatrixLookAt) )));                              // mov eax, [?g_lpMMatrixLookAt@@3PAMA]
-	ecx = (uint32_t)(0u);                                                  // mov ecx, 000000000h ; 0.0f
-	edx = (uint32_t)(1065353216u);                                         // mov edx, 03f800000h ; 1.0f
-	_mm_store_ss((float *)P((( eax + ( 0u * 16u ) + ( 0u * 4u ) ))), xmm1); // movss [eax + (0 * 16) + (0 * 4)], xmm1
-	M32((( eax + ( 0u * 16u ) + ( 1u * 4u ) ))) = ecx;                     // mov   [eax + (0 * 16) + (1 * 4)], ecx
-	_mm_store_ss((float *)P((( eax + ( 0u * 16u ) + ( 2u * 4u ) ))), xmm0); // movss [eax + (0 * 16) + (2 * 4)], xmm0
-	M32((( eax + ( 1u * 16u ) + ( 0u * 4u ) ))) = ecx;                     // mov   [eax + (1 * 16) + (0 * 4)], ecx
-	M32((( eax + ( 1u * 16u ) + ( 1u * 4u ) ))) = edx;                     // mov   [eax + (1 * 16) + (1 * 4)], edx
-	M32((( eax + ( 1u * 16u ) + ( 2u * 4u ) ))) = ecx;                     // mov   [eax + (1 * 16) + (2 * 4)], ecx
-	_mm_store_ss((float *)P((( eax + ( 2u * 16u ) + ( 0u * 4u ) ))), xmm2); // movss [eax + (2 * 16) + (0 * 4)], xmm2
-	M32((( eax + ( 2u * 16u ) + ( 1u * 4u ) ))) = ecx;                     // mov   [eax + (2 * 16) + (1 * 4)], ecx
-	_mm_store_ss((float *)P((( eax + ( 2u * 16u ) + ( 2u * 4u ) ))), xmm1); // movss [eax + (2 * 16) + (2 * 4)], xmm1
-	ecx = eax;                                                             // mov ecx, eax
-	MultiMatrixReverse((float *)P(ecx));                                   // call ?MultiMatrixReverse@@YIXPAM@Z
-	xmm0 = _mm_load_ss((const float *)P((( U32(&g_MMatrixScratchVectors) + ( 1u * 16u ) + ( 3u * 4u ) )))); // movss xmm0, [?g_MMatrixScratchVectors@@3PAY03MA + (1 * 16) + (3 * 4)]
-	xmm0 = _mm_add_ss(xmm0, _mm_load_ss((const float *)P((( U32(&g_MMatrixScratchVectors) + ( 0u * 16u ) + ( 2u * 4u ) ))))); // addss xmm0, [?g_MMatrixScratchVectors@@3PAY03MA + (0 * 16) + (2 * 4)]
-	xmm0 = _mm_add_ss(xmm0, _mm_load_ss((const float *)P((( U32(&g_MMatrixScratchVectors) + ( 1u * 16u ) + ( 1u * 4u ) ))))); // addss xmm0, [?g_MMatrixScratchVectors@@3PAY03MA + (1 * 16) + (1 * 4)]
-	xmm0 = _mm_move_ss(xmm0, PiiiRsqrtSS(xmm0));                          // rsqrtss xmm0, xmm0
-	xmm1 = _mm_move_ss(xmm1, xmm0);                                        // movss xmm1, xmm0
-	xmm0 = _mm_mul_ss(xmm0, _mm_load_ss((const float *)P((( U32(&g_MMatrixScratchVectors) + ( 0u * 16u ) + ( 1u * 4u ) ))))); // mulss xmm0, [?g_MMatrixScratchVectors@@3PAY03MA + (0 * 16) + (1 * 4)]
-	xmm1 = _mm_mul_ss(xmm1, _mm_load_ss((const float *)P((( U32(&g_MMatrixScratchVectors) + ( 0u * 16u ) + ( 3u * 4u ) ))))); // mulss xmm1, [?g_MMatrixScratchVectors@@3PAY03MA + (0 * 16) + (3 * 4)]
-	xmm2 = _mm_move_ss(xmm2, xmm0);                                        // movss xmm2, xmm0
-	xmm2 = _mm_xor_ps(xmm2, _mm_loadu_ps((const float *)P((( U32(&g_fNegZeros) ))))); // xorps xmm2, [?g_fNegZeros@@3QBKB]
-	eax = M32((( U32(&g_lpMMatrixLookAt) )));                              // mov eax, [?g_lpMMatrixLookAt@@3PAMA]
-	edx = (uint32_t)(1065353216u);                                         // mov edx, 03f800000h ; 1.0f
-	ecx = (uint32_t)(0u);                                                  // mov ecx, 000000000h ; 0.0f
-	M32((( eax + ( 0u * 16u ) + ( 0u * 4u ) ))) = edx;                     // mov   [eax + (0 * 16) + (0 * 4)], edx
-	M32((( eax + ( 0u * 16u ) + ( 1u * 4u ) ))) = ecx;                     // mov   [eax + (0 * 16) + (1 * 4)], ecx
-	M32((( eax + ( 0u * 16u ) + ( 2u * 4u ) ))) = ecx;                     // mov   [eax + (0 * 16) + (2 * 4)], ecx
-	M32((( eax + ( 1u * 16u ) + ( 0u * 4u ) ))) = ecx;                     // mov   [eax + (1 * 16) + (0 * 4)], ecx
-	_mm_store_ss((float *)P((( eax + ( 1u * 16u ) + ( 1u * 4u ) ))), xmm1); // movss [eax + (1 * 16) + (1 * 4)], xmm1
-	_mm_store_ss((float *)P((( eax + ( 1u * 16u ) + ( 2u * 4u ) ))), xmm0); // movss [eax + (1 * 16) + (2 * 4)], xmm0
-	M32((( eax + ( 2u * 16u ) + ( 0u * 4u ) ))) = ecx;                     // mov   [eax + (2 * 16) + (0 * 4)], ecx
-	_mm_store_ss((float *)P((( eax + ( 2u * 16u ) + ( 1u * 4u ) ))), xmm2); // movss [eax + (2 * 16) + (1 * 4)], xmm2
-	_mm_store_ss((float *)P((( eax + ( 2u * 16u ) + ( 2u * 4u ) ))), xmm1); // movss [eax + (2 * 16) + (2 * 4)], xmm1
-	ecx = eax;                                                             // mov ecx, eax
-	MultiMatrixReverse((float *)P(ecx));                                   // call ?MultiMatrixReverse@@YIXPAM@Z
-	goto L_after_sqrt_check;                                               // jmp after_sqrt_check
-L_above_ten_thirds:;
-	xmm1 = _mm_add_ss(xmm1, xmm2);                                         // addss xmm1, xmm2
-	xmm0 = _mm_move_ss(xmm0, PiiiRsqrtSS(xmm1));                          // rsqrtss xmm0, xmm1
-	xmm2 = _mm_move_ss(xmm2, PiiiRcpSS(xmm0));                            // rcpss xmm2, xmm0
-	xmm1 = _mm_move_ss(xmm1, xmm0);                                        // movss xmm1, xmm0
-	_mm_store_ss((float *)P((( U32(&g_MMatrixScratchVectors) + ( 0u * 16u ) + ( 3u * 4u ) ))), xmm2); // movss [?g_MMatrixScratchVectors@@3PAY03MA + (0 * 16) + (3 * 4)], xmm2
-	xmm0 = _mm_mul_ss(xmm0, _mm_load_ss((const float *)P((( U32(&g_MMatrixScratchVectors) + ( 0u * 16u ) + ( 1u * 4u ) ))))); // mulss xmm0, [?g_MMatrixScratchVectors@@3PAY03MA + (0 * 16) + (1 * 4)]
-	xmm1 = _mm_mul_ss(xmm1, _mm_load_ss((const float *)P((( U32(&g_MMatrixScratchVectors) + ( 1u * 16u ) + ( 0u * 4u ) ))))); // mulss xmm1, [?g_MMatrixScratchVectors@@3PAY03MA + (1 * 16) + (0 * 4)]
-	xmm2 = _mm_move_ss(xmm2, xmm0);                                        // movss xmm2, xmm0
-	xmm2 = _mm_xor_ps(xmm2, _mm_loadu_ps((const float *)P((( U32(&g_fNegZeros) ))))); // xorps xmm2, [?g_fNegZeros@@3QBKB]
-	eax = M32((( U32(&g_lpMMatrixLookAt) )));                              // mov eax, [?g_lpMMatrixLookAt@@3PAMA]
-	edx = (uint32_t)(1065353216u);                                         // mov edx, 03f800000h ; 1.0f
-	ecx = (uint32_t)(0u);                                                  // mov ecx, 000000000h ; 0.0f
-	M32((( eax + ( 0u * 16u ) + ( 0u * 4u ) ))) = edx;                     // mov   [eax + (0 * 16) + (0 * 4)], edx
-	M32((( eax + ( 0u * 16u ) + ( 1u * 4u ) ))) = ecx;                     // mov   [eax + (0 * 16) + (1 * 4)], ecx
-	M32((( eax + ( 0u * 16u ) + ( 2u * 4u ) ))) = ecx;                     // mov   [eax + (0 * 16) + (2 * 4)], ecx
-	M32((( eax + ( 1u * 16u ) + ( 0u * 4u ) ))) = ecx;                     // mov   [eax + (1 * 16) + (0 * 4)], ecx
-	_mm_store_ss((float *)P((( eax + ( 1u * 16u ) + ( 1u * 4u ) ))), xmm1); // movss [eax + (1 * 16) + (1 * 4)], xmm1
-	_mm_store_ss((float *)P((( eax + ( 1u * 16u ) + ( 2u * 4u ) ))), xmm0); // movss [eax + (1 * 16) + (2 * 4)], xmm0
-	M32((( eax + ( 2u * 16u ) + ( 0u * 4u ) ))) = ecx;                     // mov   [eax + (2 * 16) + (0 * 4)], ecx
-	_mm_store_ss((float *)P((( eax + ( 2u * 16u ) + ( 1u * 4u ) ))), xmm2); // movss [eax + (2 * 16) + (1 * 4)], xmm2
-	_mm_store_ss((float *)P((( eax + ( 2u * 16u ) + ( 2u * 4u ) ))), xmm1); // movss [eax + (2 * 16) + (2 * 4)], xmm1
-	ecx = eax;                                                             // mov ecx, eax
-	MultiMatrixReverse((float *)P(ecx));                                   // call ?MultiMatrixReverse@@YIXPAM@Z
-	xmm0 = _mm_load_ss((const float *)P((( U32(&g_MMatrixScratchVectors) + ( 1u * 16u ) + ( 3u * 4u ) )))); // movss xmm0, [?g_MMatrixScratchVectors@@3PAY03MA + (1 * 16) + (3 * 4)]
-	xmm0 = _mm_add_ss(xmm0, _mm_load_ss((const float *)P((( U32(&g_MMatrixScratchVectors) + ( 0u * 16u ) + ( 2u * 4u ) ))))); // addss xmm0, [?g_MMatrixScratchVectors@@3PAY03MA + (0 * 16) + (2 * 4)]
-	xmm0 = _mm_add_ss(xmm0, _mm_load_ss((const float *)P((( U32(&g_MMatrixScratchVectors) + ( 1u * 16u ) + ( 1u * 4u ) ))))); // addss xmm0, [?g_MMatrixScratchVectors@@3PAY03MA + (1 * 16) + (1 * 4)]
-	xmm0 = _mm_move_ss(xmm0, PiiiRsqrtSS(xmm0));                          // rsqrtss xmm0, xmm0
-	xmm1 = _mm_move_ss(xmm1, xmm0);                                        // movss xmm1, xmm0
-	xmm0 = _mm_mul_ss(xmm0, _mm_load_ss((const float *)P((( U32(&g_MMatrixScratchVectors) + ( 1u * 16u ) + ( 2u * 4u ) ))))); // mulss xmm0, [?g_MMatrixScratchVectors@@3PAY03MA + (1 * 16) + (2 * 4)]
-	xmm1 = _mm_mul_ss(xmm1, _mm_load_ss((const float *)P((( U32(&g_MMatrixScratchVectors) + ( 0u * 16u ) + ( 3u * 4u ) ))))); // mulss xmm1, [?g_MMatrixScratchVectors@@3PAY03MA + (0 * 16) + (3 * 4)]
-	xmm2 = _mm_move_ss(xmm2, xmm0);                                        // movss xmm2, xmm0
-	xmm2 = _mm_xor_ps(xmm2, _mm_loadu_ps((const float *)P((( U32(&g_fNegZeros) ))))); // xorps xmm2, [?g_fNegZeros@@3QBKB]
-	eax = M32((( U32(&g_lpMMatrixLookAt) )));                              // mov eax, [?g_lpMMatrixLookAt@@3PAMA]
-	ecx = (uint32_t)(0u);                                                  // mov ecx, 000000000h ; 0.0f
-	edx = (uint32_t)(1065353216u);                                         // mov edx, 03f800000h ; 1.0f
-	_mm_store_ss((float *)P((( eax + ( 0u * 16u ) + ( 0u * 4u ) ))), xmm1); // movss [eax + (0 * 16) + (0 * 4)], xmm1
-	M32((( eax + ( 0u * 16u ) + ( 1u * 4u ) ))) = ecx;                     // mov   [eax + (0 * 16) + (1 * 4)], ecx
-	_mm_store_ss((float *)P((( eax + ( 0u * 16u ) + ( 2u * 4u ) ))), xmm0); // movss [eax + (0 * 16) + (2 * 4)], xmm0
-	M32((( eax + ( 1u * 16u ) + ( 0u * 4u ) ))) = ecx;                     // mov   [eax + (1 * 16) + (0 * 4)], ecx
-	M32((( eax + ( 1u * 16u ) + ( 1u * 4u ) ))) = edx;                     // mov   [eax + (1 * 16) + (1 * 4)], edx
-	M32((( eax + ( 1u * 16u ) + ( 2u * 4u ) ))) = ecx;                     // mov   [eax + (1 * 16) + (2 * 4)], ecx
-	_mm_store_ss((float *)P((( eax + ( 2u * 16u ) + ( 0u * 4u ) ))), xmm2); // movss [eax + (2 * 16) + (0 * 4)], xmm2
-	M32((( eax + ( 2u * 16u ) + ( 1u * 4u ) ))) = ecx;                     // mov   [eax + (2 * 16) + (1 * 4)], ecx
-	_mm_store_ss((float *)P((( eax + ( 2u * 16u ) + ( 2u * 4u ) ))), xmm1); // movss [eax + (2 * 16) + (2 * 4)], xmm1
-	ecx = eax;                                                             // mov ecx, eax
-	MultiMatrixReverse((float *)P(ecx));                                   // call ?MultiMatrixReverse@@YIXPAM@Z
-L_after_sqrt_check:;
-	ecx = M32((( esp + 4u )));                                             // mov ecx, [esp + 04h]
-	fa = (ecx & ecx);                                                      // test ecx, ecx
-	if (fa != 0) goto L_continue;                                          // jne short continue
-	return;                                                                // ret 04h ; clean up angle (from/to are in ecx and edx)
-L_continue:;
-	ecx = (uint32_t)((int32_t)ecx >> (uint32_t)(1u));                      // sar ecx, 01h
-	fa = ecx;                                                              // 
-	ecx = ecx & (uint32_t)(32760u);                                        // and ecx, 07ff8h
-	fa = ecx;                                                              // 
-	ecx = ecx + M32((( U32(&s_lpSinCosTable) )));                          // add ecx, [?s_lpSinCosTable@@3PAUMGLSINCOS@@A]
-	fa = ecx;                                                              // 
-	{ double t = (double)MF((( ecx ))); FPUSH(t); }                        // fld dword ptr [ecx]     ; sine
-	{ double t = (double)MF((( ecx + 4u ))); FPUSH(t); }                   // fld dword ptr [ecx + 4] ; cosine
-	eax = M32((( U32(&g_lpMMatrixLookAt) )));                              // mov eax, [?g_lpMMatrixLookAt@@3PAMA]
-	ecx = (uint32_t)(0u);                                                  // mov ecx, 0
-	edx = (uint32_t)(1065353216u);                                         // mov edx, 03f800000h
-	M32((( eax + ( 0u * 16u ) + ( 2u * 4u ) ))) = ecx;                     // mov  [eax + (0 * 16) + (2 * 4)], ecx
-	M32((( eax + ( 1u * 16u ) + ( 2u * 4u ) ))) = ecx;                     // mov  [eax + (1 * 16) + (2 * 4)], ecx
-	M32((( eax + ( 2u * 16u ) + ( 0u * 4u ) ))) = ecx;                     // mov  [eax + (2 * 16) + (0 * 4)], ecx
-	M32((( eax + ( 2u * 16u ) + ( 1u * 4u ) ))) = ecx;                     // mov  [eax + (2 * 16) + (1 * 4)], ecx
-	M32((( eax + ( 2u * 16u ) + ( 2u * 4u ) ))) = edx;                     // mov  [eax + (2 * 16) + (2 * 4)], edx
-	MF((( eax + ( 0u * 16u ) + ( 0u * 4u ) ))) = (float)fpu[ft & 7];       // fst  dword ptr [eax + (0 * 16) + (0 * 4)] ; cos(a)
-	MF((( eax + ( 1u * 16u ) + ( 1u * 4u ) ))) = (float)fpu[ft & 7]; ft++; // fstp dword ptr [eax + (1 * 16) + (1 * 4)] ; cos(a)
-	MF((( eax + ( 1u * 16u ) + ( 0u * 4u ) ))) = (float)fpu[ft & 7];       // fst  dword ptr [eax + (1 * 16) + (0 * 4)] ; sin(a)
-	fpu[ft & 7] = -fpu[ft & 7];                                            // fchs                            ; <neg>
-	MF((( eax + ( 0u * 16u ) + ( 1u * 4u ) ))) = (float)fpu[ft & 7]; ft++; // fstp dword ptr [eax + (0 * 16) + (1 * 4)] ; -sin(a)
-	ecx = eax;                                                             // mov ecx, eax
-	MultiMatrixReverse((float *)P(ecx));                                   // call ?MultiMatrixReverse@@YIXPAM@Z
-	return;                                                                // ret 4
+// The matrix of g_lpMMatrixLookAt: nine of its floats set (the others kept), then multiplied into the current one
+static void LookAtRotation(float a, float b, float c, float d, float e, float f, float g, float h, float i) {
+	float * l = g_lpMMatrixLookAt;
+	l[0] = a; l[1] = b; l[2] = c;
+	l[4] = d; l[5] = e; l[6] = f;
+	l[8] = g; l[9] = h; l[10] = i;
+	MultiMatrixReverse(l);
 }
 
-// Jet2: ?Scale@@YAXMMM@Z
+// Address: 0x001BAF70
+// Subtracts from from the translation of the current matrix, then multiplies in two or three rotations made in
+// g_lpMMatrixLookAt (which turn the direction to - from toward an axis, by the Pentium III's reciprocal square
+// roots of the squares, kept in the scratch vectors), then the angle about z
+void __fastcall LookAt(float * p0, float * p1, int p2) {
+	float * m = CurrentMatrix();
+	{
+		float x = m[12], y = m[13], z = m[14];
+		x = x - p0[0];
+		y = y - p0[1];
+		z = z - p0[2];
+		m[12] = x; m[13] = y; m[14] = z;
+	}
+	float dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
+	S[1][2] = dx; S[0][1] = dy; S[1][0] = dz;
+	float xx = dx * dx, yy = dy * dy, zz = dz * dz;
+	S[1][3] = xx; S[0][2] = yy; S[1][1] = zz;
+
+	float r = PiiiRsqrt(xx + zz);
+	if (!(r > g_fThrees[0])) {
+		// the direction turns about y first
+		S[0][3] = PiiiRcp(r);
+		float u = r * S[1][2], w = r * S[1][0];
+		LookAtRotation(w, 0.0f, u, 0.0f, 1.0f, 0.0f, -u, 0.0f, w);
+		float t = S[1][3];
+		t = t + S[0][2];
+		t = t + S[1][1];
+		float r2 = PiiiRsqrt(t);
+		float v = r2 * S[0][1], q = r2 * S[0][3];
+		LookAtRotation(1.0f, 0.0f, 0.0f, 0.0f, q, v, 0.0f, -v, q);
+	} else {
+		// the direction turns about x first, from the squares of y and z
+		r = PiiiRsqrt(yy + zz);
+		S[0][3] = PiiiRcp(r);
+		float u = r * S[0][1], w = r * S[1][0];
+		LookAtRotation(1.0f, 0.0f, 0.0f, 0.0f, w, u, 0.0f, -u, w);
+		float t = S[1][3];
+		t = t + S[0][2];
+		t = t + S[1][1];
+		float r2 = PiiiRsqrt(t);
+		float v = r2 * S[1][2], q = r2 * S[0][3];
+		LookAtRotation(q, 0.0f, v, 0.0f, 1.0f, 0.0f, -v, 0.0f, q);
+	}
+
+	if (p2 == 0)
+		return;
+	const MGLSINCOS * sc = SinCosOf(p2);
+	float sn = sc->sin, cs = sc->cos;
+	float * l = g_lpMMatrixLookAt;
+	l[2] = 0.0f; l[6] = 0.0f; l[8] = 0.0f; l[9] = 0.0f; l[10] = 1.0f;
+	l[0] = cs;
+	l[5] = cs;
+	l[4] = sn;
+	l[1] = -sn;
+	MultiMatrixReverse(l);
+}
+
+// Address: 0x001BB230
+// Scale the current matrix by the given value in each dimension
 void __cdecl Scale(float p0, float p1, float p2) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	M32(esp + 4u) = FBITS(p0);
-	M32(esp + 8u) = FBITS(p1);
-	M32(esp + 12u) = FBITS(p2);
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	xmm0 = _mm_load_ss((const float *)P((( esp + 1u * 4u ))));             // movss xmm0, [esp + 1 * 4] ; xmm0 = x
-	xmm1 = _mm_load_ss((const float *)P((( esp + 2u * 4u ))));             // movss xmm1, [esp + 2 * 4] ; xmm1 = y
-	xmm2 = _mm_load_ss((const float *)P((( esp + 3u * 4u ))));             // movss xmm2, [esp + 3 * 4] ; xmm2 = z
-	eax = M32((( eax )));                                                  // mov eax, [eax]            ; eax = *g_lplpCurrentMatrix
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm0 = _mm_mul_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))))); // mulps xmm0, [eax + 0 * 16]
-	xmm1 = _mm_mul_ps(xmm1, _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))))); // mulps xmm1, [eax + 1 * 16]
-	xmm2 = _mm_mul_ps(xmm2, _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))))); // mulps xmm2, [eax + 2 * 16]
-	_mm_storeu_ps((float *)P((( eax + 0u * 16u ))), xmm0);                 // movaps [eax + 0 * 16], xmm0
-	_mm_storeu_ps((float *)P((( eax + 1u * 16u ))), xmm1);                 // movaps [eax + 1 * 16], xmm1
-	_mm_storeu_ps((float *)P((( eax + 2u * 16u ))), xmm2);                 // movaps [eax + 2 * 16], xmm2
-	return;                                                                // ret
+	float * m = CurrentMatrix();
+	__m128 x = Splat(p0), y = Splat(p1), z = Splat(p2);
+	x = _mm_mul_ps(x, Row(m, 0));
+	y = _mm_mul_ps(y, Row(m, 1));
+	z = _mm_mul_ps(z, Row(m, 2));
+	SetRow(m, 0, x); SetRow(m, 1, y); SetRow(m, 2, z);
 }
 
-// Jet2: ?ScaleCoord@@YIXPAM@Z
-void __fastcall ScaleCoord(float *p0) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	ecx = U32(p0);
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	xmm0 = _mm_load_ss((const float *)P((( ecx + 0u * 4u ))));             // movss xmm0, [ecx + 0 * 4] ; xmm0 = v[0]
-	xmm1 = _mm_load_ss((const float *)P((( ecx + 1u * 4u ))));             // movss xmm1, [ecx + 1 * 4] ; xmm1 = v[1]
-	xmm2 = _mm_load_ss((const float *)P((( ecx + 2u * 4u ))));             // movss xmm2, [ecx + 2 * 4] ; xmm2 = v[2]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm0 = _mm_mul_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))))); // mulps xmm0, [eax + 0 * 16]
-	xmm1 = _mm_mul_ps(xmm1, _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))))); // mulps xmm1, [eax + 1 * 16]
-	xmm2 = _mm_mul_ps(xmm2, _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))))); // mulps xmm2, [eax + 2 * 16]
-	_mm_storeu_ps((float *)P((( eax + 0u * 16u ))), xmm0);                 // movaps [eax + 0 * 16], xmm0
-	_mm_storeu_ps((float *)P((( eax + 1u * 16u ))), xmm1);                 // movaps [eax + 1 * 16], xmm1
-	_mm_storeu_ps((float *)P((( eax + 2u * 16u ))), xmm2);                 // movaps [eax + 2 * 16], xmm2
-	return;                                                                // ret
+// Address: 0x001BB270
+void __fastcall ScaleCoord(float * p0) {
+	float * m = CurrentMatrix();
+	__m128 x = Splat(p0[0]), y = Splat(p0[1]), z = Splat(p0[2]);
+	x = _mm_mul_ps(x, Row(m, 0));
+	y = _mm_mul_ps(y, Row(m, 1));
+	z = _mm_mul_ps(z, Row(m, 2));
+	SetRow(m, 0, x); SetRow(m, 1, y); SetRow(m, 2, z);
 }
 
-// Jet2: ?ProportionalScale@@YAXM@Z
+// Address: 0x001BB2B0
+// Scale the current matrix's three rows by the given value
 void __cdecl ProportionalScale(float p0) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	M32(esp + 4u) = FBITS(p0);
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	xmm0 = _mm_load_ss((const float *)P((( esp + 1u * 4u ))));             // movss xmm0, [esp + 1 * 4]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = xmm0;                                                           // movaps xmm1, xmm0
-	xmm2 = xmm0;                                                           // movaps xmm2, xmm0
-	eax = M32((( eax )));                                                  // mov eax, [eax] ; eax = *g_lplpCurrentMatrix
-	xmm0 = _mm_mul_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))))); // mulps xmm0, [eax + 0 * 16]
-	xmm1 = _mm_mul_ps(xmm1, _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))))); // mulps xmm1, [eax + 1 * 16]
-	xmm2 = _mm_mul_ps(xmm2, _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))))); // mulps xmm2, [eax + 2 * 16]
-	_mm_storeu_ps((float *)P((( eax + 0u * 16u ))), xmm0);                 // movaps [eax + 0 * 16], xmm0
-	_mm_storeu_ps((float *)P((( eax + 1u * 16u ))), xmm1);                 // movaps [eax + 1 * 16], xmm1
-	_mm_storeu_ps((float *)P((( eax + 2u * 16u ))), xmm2);                 // movaps [eax + 2 * 16], xmm2
-	return;                                                                // ret
+	float * m = CurrentMatrix();
+	__m128 x = Splat(p0), y = x, z = x;
+	x = _mm_mul_ps(x, Row(m, 0));
+	y = _mm_mul_ps(y, Row(m, 1));
+	z = _mm_mul_ps(z, Row(m, 2));
+	SetRow(m, 0, x); SetRow(m, 1, y); SetRow(m, 2, z);
 }
 
-// Jet2: ?RotateX@@YIXH@Z
+// Address: 0x001BB2E0
+// Rotate the current matrix by the given 16-bit angle about the x-axis: row 1 = cos * row 1 + sin * row 2, row 2 =
+// cos * row 2 - sin * row 1. Zero is no rotation.
 void __fastcall RotateX(int p0) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	ecx = U32(p0);
-	fa = (ecx & ecx);                                                      // test ecx, ecx
-	if (fa == 0) goto L_exit;                                              // je short exit
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	ecx = (uint32_t)((int32_t)ecx >> (uint32_t)(1u));                      // sar ecx, 01h
-	fa = ecx;                                                              // 
-	ecx = ecx & (uint32_t)(32760u);                                        // and ecx, 07ff8h
-	fa = ecx;                                                              // 
-	ecx = ecx + M32((( U32(&s_lpSinCosTable) )));                          // add ecx, [?s_lpSinCosTable@@3PAUMGLSINCOS@@A]
-	fa = ecx;                                                              // 
-	xmm0 = _mm_load_ss((const float *)P((( ecx + 4u ))));                  // movss xmm0, [ecx + 4] ; xmm0 = cos
-	xmm1 = _mm_load_ss((const float *)P((( ecx ))));                       // movss xmm1, [ecx]     ; xmm1 = sin
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = xmm0;                                                           // movaps xmm2, xmm0
-	xmm3 = xmm1;                                                           // movaps xmm3, xmm1
-	xmm0 = _mm_mul_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))))); // mulps xmm0, [eax + 1 * 16]
-	xmm1 = _mm_mul_ps(xmm1, _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))))); // mulps xmm1, [eax + 2 * 16]
-	xmm2 = _mm_mul_ps(xmm2, _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))))); // mulps xmm2, [eax + 2 * 16]
-	xmm3 = _mm_mul_ps(xmm3, _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))))); // mulps xmm3, [eax + 1 * 16]
-	xmm0 = _mm_add_ps(xmm0, xmm1);                                         // addps xmm0, xmm1
-	xmm2 = _mm_sub_ps(xmm2, xmm3);                                         // subps xmm2, xmm3
-	_mm_storeu_ps((float *)P((( eax + 1u * 16u ))), xmm0);                 // movaps [eax + 1 * 16], xmm0
-	_mm_storeu_ps((float *)P((( eax + 2u * 16u ))), xmm2);                 // movaps [eax + 2 * 16], xmm2
-L_exit:;
-	return;                                                                // ret
+	if (p0 == 0)
+		return;
+	const MGLSINCOS * sc = SinCosOf(p0);
+	float * m = CurrentMatrix();
+	__m128 cs = Splat(sc->cos), sn = Splat(sc->sin);
+	__m128 cs2 = cs, sn2 = sn;
+	cs = _mm_mul_ps(cs, Row(m, 1));
+	sn = _mm_mul_ps(sn, Row(m, 2));
+	cs2 = _mm_mul_ps(cs2, Row(m, 2));
+	sn2 = _mm_mul_ps(sn2, Row(m, 1));
+	cs = _mm_add_ps(cs, sn);
+	cs2 = _mm_sub_ps(cs2, sn2);
+	SetRow(m, 1, cs);
+	SetRow(m, 2, cs2);
 }
 
-// Jet2: ?RotateY@@YIXH@Z
+// Address: 0x001BB330
+// About the y-axis: row 0 = cos * row 0 - sin * row 2, row 2 = cos * row 2 + sin * row 0
 void __fastcall RotateY(int p0) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	ecx = U32(p0);
-	fa = (ecx & ecx);                                                      // test ecx, ecx
-	if (fa == 0) goto L_exit;                                              // je short exit
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	ecx = (uint32_t)((int32_t)ecx >> (uint32_t)(1u));                      // sar ecx, 01h
-	fa = ecx;                                                              // 
-	ecx = ecx & (uint32_t)(32760u);                                        // and ecx, 07ff8h
-	fa = ecx;                                                              // 
-	ecx = ecx + M32((( U32(&s_lpSinCosTable) )));                          // add ecx, [?s_lpSinCosTable@@3PAUMGLSINCOS@@A]
-	fa = ecx;                                                              // 
-	xmm0 = _mm_load_ss((const float *)P((( ecx + 4u ))));                  // movss xmm0, [ecx + 4] ; xmm0 = cos
-	xmm1 = _mm_load_ss((const float *)P((( ecx ))));                       // movss xmm1, [ecx]     ; xmm1 = sin
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = xmm0;                                                           // movaps xmm2, xmm0
-	xmm3 = xmm1;                                                           // movaps xmm3, xmm1
-	xmm0 = _mm_mul_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))))); // mulps xmm0, [eax + 0 * 16]
-	xmm1 = _mm_mul_ps(xmm1, _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))))); // mulps xmm1, [eax + 2 * 16]
-	xmm2 = _mm_mul_ps(xmm2, _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))))); // mulps xmm2, [eax + 2 * 16]
-	xmm3 = _mm_mul_ps(xmm3, _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))))); // mulps xmm3, [eax + 0 * 16]
-	xmm0 = _mm_sub_ps(xmm0, xmm1);                                         // subps xmm0, xmm1
-	xmm2 = _mm_add_ps(xmm2, xmm3);                                         // addps xmm2, xmm3
-	_mm_storeu_ps((float *)P((( eax + 0u * 16u ))), xmm0);                 // movaps [eax + 0 * 16], xmm0
-	_mm_storeu_ps((float *)P((( eax + 2u * 16u ))), xmm2);                 // movaps [eax + 2 * 16], xmm2
-L_exit:;
-	return;                                                                // ret
+	if (p0 == 0)
+		return;
+	const MGLSINCOS * sc = SinCosOf(p0);
+	float * m = CurrentMatrix();
+	__m128 cs = Splat(sc->cos), sn = Splat(sc->sin);
+	__m128 cs2 = cs, sn2 = sn;
+	cs = _mm_mul_ps(cs, Row(m, 0));
+	sn = _mm_mul_ps(sn, Row(m, 2));
+	cs2 = _mm_mul_ps(cs2, Row(m, 2));
+	sn2 = _mm_mul_ps(sn2, Row(m, 0));
+	cs = _mm_sub_ps(cs, sn);
+	cs2 = _mm_add_ps(cs2, sn2);
+	SetRow(m, 0, cs);
+	SetRow(m, 2, cs2);
 }
 
-// Jet2: ?RotateZ@@YIXH@Z
+// Address: 0x001BB380
+// About the z-axis: row 0 = cos * row 0 + sin * row 1, row 1 = cos * row 1 - sin * row 0
 void __fastcall RotateZ(int p0) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	ecx = U32(p0);
-	fa = (ecx & ecx);                                                      // test ecx, ecx
-	if (fa == 0) goto L_exit;                                              // je short exit
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	ecx = (uint32_t)((int32_t)ecx >> (uint32_t)(1u));                      // sar ecx, 01h
-	fa = ecx;                                                              // 
-	ecx = ecx & (uint32_t)(32760u);                                        // and ecx, 07ff8h
-	fa = ecx;                                                              // 
-	ecx = ecx + M32((( U32(&s_lpSinCosTable) )));                          // add ecx, [?s_lpSinCosTable@@3PAUMGLSINCOS@@A]
-	fa = ecx;                                                              // 
-	xmm0 = _mm_load_ss((const float *)P((( ecx + 4u ))));                  // movss xmm0, [ecx + 4] ; xmm0 = cos
-	xmm1 = _mm_load_ss((const float *)P((( ecx ))));                       // movss xmm1, [ecx]     ; xmm1 = sin
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm2 = xmm0;                                                           // movaps xmm2, xmm0
-	xmm3 = xmm1;                                                           // movaps xmm3, xmm1
-	xmm0 = _mm_mul_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))))); // mulps xmm0, [eax + 0 * 16]
-	xmm1 = _mm_mul_ps(xmm1, _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))))); // mulps xmm1, [eax + 1 * 16]
-	xmm2 = _mm_mul_ps(xmm2, _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))))); // mulps xmm2, [eax + 1 * 16]
-	xmm3 = _mm_mul_ps(xmm3, _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))))); // mulps xmm3, [eax + 0 * 16]
-	xmm0 = _mm_add_ps(xmm0, xmm1);                                         // addps xmm0, xmm1
-	xmm2 = _mm_sub_ps(xmm2, xmm3);                                         // subps xmm2, xmm3
-	_mm_storeu_ps((float *)P((( eax + 0u * 16u ))), xmm0);                 // movaps [eax + 0 * 16], xmm0
-	_mm_storeu_ps((float *)P((( eax + 1u * 16u ))), xmm2);                 // movaps [eax + 1 * 16], xmm2
-L_exit:;
-	return;                                                                // ret
+	if (p0 == 0)
+		return;
+	const MGLSINCOS * sc = SinCosOf(p0);
+	float * m = CurrentMatrix();
+	__m128 cs = Splat(sc->cos), sn = Splat(sc->sin);
+	__m128 cs2 = cs, sn2 = sn;
+	cs = _mm_mul_ps(cs, Row(m, 0));
+	sn = _mm_mul_ps(sn, Row(m, 1));
+	cs2 = _mm_mul_ps(cs2, Row(m, 1));
+	sn2 = _mm_mul_ps(sn2, Row(m, 0));
+	cs = _mm_add_ps(cs, sn);
+	cs2 = _mm_sub_ps(cs2, sn2);
+	SetRow(m, 0, cs);
+	SetRow(m, 1, cs2);
 }
 
-// Jet2: ?IdentityRotate@@YAXXZ
+// Address: 0x001BB3D0
+// Set the non-translation part of the current matrix (its first three rows) to the identity
 void __cdecl IdentityRotate() {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	ecx = (uint32_t)(0u);                                                  // mov ecx, 000000000h
-	edx = (uint32_t)(1065353216u);                                         // mov edx, 03f800000h
-	M32((( eax + 0u * 4u ))) = edx;                                        // mov [eax + 00h * 4], edx
-	M32((( eax + 1u * 4u ))) = ecx;                                        // mov [eax + 01h * 4], ecx
-	M32((( eax + 2u * 4u ))) = ecx;                                        // mov [eax + 02h * 4], ecx
-	M32((( eax + 3u * 4u ))) = ecx;                                        // mov [eax + 03h * 4], ecx
-	M32((( eax + 4u * 4u ))) = ecx;                                        // mov [eax + 04h * 4], ecx
-	M32((( eax + 5u * 4u ))) = edx;                                        // mov [eax + 05h * 4], edx
-	M32((( eax + 6u * 4u ))) = ecx;                                        // mov [eax + 06h * 4], ecx
-	M32((( eax + 7u * 4u ))) = ecx;                                        // mov [eax + 07h * 4], ecx
-	M32((( eax + 8u * 4u ))) = ecx;                                        // mov [eax + 08h * 4], ecx
-	M32((( eax + 9u * 4u ))) = ecx;                                        // mov [eax + 09h * 4], ecx
-	M32((( eax + 10u * 4u ))) = edx;                                       // mov [eax + 0Ah * 4], edx
-	M32((( eax + 11u * 4u ))) = ecx;                                       // mov [eax + 0Bh * 4], ecx
-	return;                                                                // ret
+	SetIdentityRotation(CurrentMatrix());
 }
 
-// Jet2: ?GetTranslate@@YIXPAM@Z
-void __fastcall GetTranslate(float *p0) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	ecx = U32(p0);
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	{ double t = (double)MF((( eax + ( 3u * 16u ) + ( 0u * 4u ) ))); FPUSH(t); } // fld dword ptr [eax + (3 * 16) + (0 * 4)]      ; st  <- currentMatrix[3][0]
-	edx = M32((( eax + ( 3u * 16u ) + ( 1u * 4u ) )));                     // mov edx, [eax + (3 * 16) + (1 * 4)] ; edx <- currentMatrix[3][1]
-	eax = M32((( eax + ( 3u * 16u ) + ( 2u * 4u ) )));                     // mov eax, [eax + (3 * 16) + (2 * 4)] ; eax <- currentMatrix[3][2]
-	MF((( ecx + ( 0u * 4u ) ))) = (float)fpu[ft & 7]; ft++;                // fstp dword ptr [ecx + (0 * 4)]                ; out[0] = st
-	M32((( ecx + ( 1u * 4u ) ))) = edx;                                    // mov [ecx + (1 * 4)], edx            ; out[1] = edx
-	M32((( ecx + ( 2u * 4u ) ))) = eax;                                    // mov [ecx + (2 * 4)], eax            ; out[2] = eax
-	return;                                                                // ret
+// Address: 0x001BB410
+// Pull the translation vector from the current matrix
+void __fastcall GetTranslate(float * p0) {
+	const float * m = CurrentMatrix();
+	float x = m[12], y = m[13], z = m[14];
+	p0[0] = x; p0[1] = y; p0[2] = z;
 }
 
-// Jet2: ?SetTranslate@@YIXPAM@Z
-void __fastcall SetTranslate(float *p0) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	ecx = U32(p0);
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	fa = (ecx & ecx);                                                      // test ecx, ecx
-	if (fa == 0) goto L_zero_vector;                                       // je short zero_vector
-	{ double t = (double)MF((( ecx + 0u * 4u ))); FPUSH(t); }              // fld dword ptr [ecx + 0 * 4]      ; st  <- v[0]
-	edx = M32((( ecx + 1u * 4u )));                                        // mov edx, [ecx + 1 * 4] ; edx <- v[1]
-	ecx = M32((( ecx + 2u * 4u )));                                        // mov ecx, [ecx + 2 * 4] ; edx <- v[2]
-	MF((( eax + ( 3u * 16u ) + ( 0u * 4u ) ))) = (float)fpu[ft & 7]; ft++; // fstp dword ptr [eax + (3 * 16) + (0 * 4)]
-	M32((( eax + ( 3u * 16u ) + ( 1u * 4u ) ))) = edx;                     // mov [eax + (3 * 16) + (1 * 4)], edx
-	M32((( eax + ( 3u * 16u ) + ( 2u * 4u ) ))) = ecx;                     // mov [eax + (3 * 16) + (2 * 4)], ecx
-	return;                                                                // ret
-L_zero_vector:;
-	M32((( eax + ( 3u * 16u ) + ( 0u * 4u ) ))) = ecx;                     // mov [eax + (3 * 16) + (0 * 4)], ecx
-	M32((( eax + ( 3u * 16u ) + ( 1u * 4u ) ))) = ecx;                     // mov [eax + (3 * 16) + (1 * 4)], ecx
-	M32((( eax + ( 3u * 16u ) + ( 2u * 4u ) ))) = ecx;                     // mov [eax + (3 * 16) + (2 * 4)], ecx
-	return;                                                                // ret
+// Address: 0x001BB430
+// Set the translation part of the current matrix (the zero vector for null)
+void __fastcall SetTranslate(float * p0) {
+	float * m = CurrentMatrix();
+	if (p0 == NULL) {
+		m[12] = 0.0f; m[13] = 0.0f; m[14] = 0.0f;
+		return;
+	}
+	float x = p0[0], y = p0[1], z = p0[2];
+	m[12] = x; m[13] = y; m[14] = z;
 }
 
-// Jet2: ?InverseMatrix@@YAXXZ
+// One step of InverseMatrix's elimination: row k of the matrix, its lanes in the order the shuffle gives, is made
+// -(its first lane * pivot) from its other lanes and zero, and put back in the order it came
+template <int ORDER>
+static inline void Eliminate(float * m, int k, __m128 pivot, __m128 zero) {
+	__m128 row = _mm_shuffle_ps(Row(m, k), Row(m, k), ORDER);
+	__m128 first = _mm_shuffle_ps(row, row, 0);
+	row = _mm_move_ss(row, zero);
+	first = _mm_mul_ps(first, pivot);
+	row = _mm_sub_ps(row, first);
+	SetRow(m, k, _mm_shuffle_ps(row, row, ORDER));
+}
+
+// The pivot row of the elimination: the row in the order the shuffle gives, scaled by the Pentium III's reciprocal
+// of its first lane, which replaces that lane
+template <int ORDER>
+static inline __m128 Pivot(__m128 row) {
+	row = _mm_shuffle_ps(row, row, ORDER);
+	__m128 r = Splat(PiiiRcp(_mm_cvtss_f32(row)));
+	row = _mm_mul_ps(row, r);
+	return _mm_move_ss(row, r);
+}
+
+// Address: 0x001BB460
+// Invert the current matrix in place, by Gauss-Jordan elimination on three lane orders (the Pentium III's reciprocals
+// for the pivots, so the result is an estimate)
 void __cdecl InverseMatrix() {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	xmm7 = _mm_setzero_ps();                                               // xorps xmm7, xmm7
-	xmm0 = _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))));           // movaps xmm0, [eax + 0 * 16]
-	xmm1 = _mm_move_ss(xmm1, PiiiRcpSS(xmm0));                            // rcpss xmm1, xmm0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm0 = _mm_mul_ps(xmm0, xmm1);                                         // mulps xmm0, xmm1
-	xmm0 = _mm_move_ss(xmm0, xmm1);                                        // movss xmm0, xmm1 ; discard multiplication?
-	_mm_storeu_ps((float *)P((( eax + 0u * 16u ))), xmm0);                 // movaps [eax + 0 * 16], xmm0
-	xmm1 = _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))));           // movaps xmm1, [eax + 1 * 16]
-	xmm2 = _mm_move_ss(xmm2, xmm1);                                        // movss xmm2, xmm1
-	xmm1 = _mm_move_ss(xmm1, xmm7);                                        // movss xmm1, xmm7
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm2 = _mm_mul_ps(xmm2, xmm0);                                         // mulps xmm2, xmm0
-	xmm1 = _mm_sub_ps(xmm1, xmm2);                                         // subps xmm1, xmm2
-	_mm_storeu_ps((float *)P((( eax + 1u * 16u ))), xmm1);                 // movaps [eax + 1 * 16], xmm1
-	xmm1 = _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))));           // movaps xmm1, [eax + 2 * 16]
-	xmm2 = _mm_move_ss(xmm2, xmm1);                                        // movss xmm2, xmm1
-	xmm1 = _mm_move_ss(xmm1, xmm7);                                        // movss xmm1, xmm7
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm2 = _mm_mul_ps(xmm2, xmm0);                                         // mulps xmm2, xmm0
-	xmm1 = _mm_sub_ps(xmm1, xmm2);                                         // subps xmm1, xmm2
-	_mm_storeu_ps((float *)P((( eax + 2u * 16u ))), xmm1);                 // movaps [eax + 2 * 16], xmm1
-	xmm1 = _mm_loadu_ps((const float *)P((( eax + 3u * 16u ))));           // movaps xmm1, [eax + 3 * 16]
-	xmm2 = _mm_move_ss(xmm2, xmm1);                                        // movss xmm2, xmm1
-	xmm1 = _mm_move_ss(xmm1, xmm7);                                        // movss xmm1, xmm7
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm2 = _mm_mul_ps(xmm2, xmm0);                                         // mulps xmm2, xmm0
-	xmm1 = _mm_sub_ps(xmm1, xmm2);                                         // subps xmm1, xmm2
-	_mm_storeu_ps((float *)P((( eax + 3u * 16u ))), xmm1);                 // movaps [eax + 3 * 16], xmm1
-	xmm0 = _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))));           // movaps xmm0, [eax + 1 * 16]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (225u));                             // shufps xmm0, xmm0, 0e1h
-	xmm1 = _mm_move_ss(xmm1, PiiiRcpSS(xmm0));                            // rcpss xmm1, xmm0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm0 = _mm_mul_ps(xmm0, xmm1);                                         // mulps xmm0, xmm1
-	xmm0 = _mm_move_ss(xmm0, xmm1);                                        // movss xmm0, xmm1 ; discard multiplication?
-	xmm1 = _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))));           // movaps xmm1, [eax + 0 * 16]
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (225u));                             // shufps xmm1, xmm1, 0e1h
-	xmm2 = _mm_move_ss(xmm2, xmm1);                                        // movss xmm2, xmm1
-	xmm1 = _mm_move_ss(xmm1, xmm7);                                        // movss xmm1, xmm7
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm2 = _mm_mul_ps(xmm2, xmm0);                                         // mulps xmm2, xmm0
-	xmm1 = _mm_sub_ps(xmm1, xmm2);                                         // subps xmm1, xmm2
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (225u));                             // shufps xmm1, xmm1, 0e1h
-	_mm_storeu_ps((float *)P((( eax + 0u * 16u ))), xmm1);                 // movaps [eax + 0 * 16], xmm1
-	xmm1 = _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))));           // movaps xmm1, [eax + 2 * 16]
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (225u));                             // shufps xmm1, xmm1, 0e1h
-	xmm2 = _mm_move_ss(xmm2, xmm1);                                        // movss xmm2, xmm1
-	xmm1 = _mm_move_ss(xmm1, xmm7);                                        // movss xmm1, xmm7
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm2 = _mm_mul_ps(xmm2, xmm0);                                         // mulps xmm2, xmm0
-	xmm1 = _mm_sub_ps(xmm1, xmm2);                                         // subps xmm1, xmm2
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (225u));                             // shufps xmm1, xmm1, 0e1h
-	_mm_storeu_ps((float *)P((( eax + 2u * 16u ))), xmm1);                 // movaps [eax + 2 * 16], xmm1
-	xmm1 = _mm_loadu_ps((const float *)P((( eax + 3u * 16u ))));           // movaps xmm1, [eax + 3 * 16]
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (225u));                             // shufps xmm1, xmm1, 0e1h
-	xmm2 = _mm_move_ss(xmm2, xmm1);                                        // movss xmm2, xmm1
-	xmm1 = _mm_move_ss(xmm1, xmm7);                                        // movss xmm1, xmm7
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm2 = _mm_mul_ps(xmm2, xmm0);                                         // mulps xmm2, xmm0
-	xmm1 = _mm_sub_ps(xmm1, xmm2);                                         // subps xmm1, xmm2
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (225u));                             // shufps xmm1, xmm1, 0e1h
-	_mm_storeu_ps((float *)P((( eax + 3u * 16u ))), xmm1);                 // movaps [eax + 3 * 16], xmm1
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (225u));                             // shufps xmm0, xmm0, 0e1h
-	_mm_storeu_ps((float *)P((( eax + 1u * 16u ))), xmm0);                 // movaps [eax + 1 * 16], xmm0
-	xmm0 = _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))));           // movaps xmm0, [eax + 2 * 16]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (198u));                             // shufps xmm0, xmm0, 0c6h
-	xmm1 = _mm_move_ss(xmm1, PiiiRcpSS(xmm0));                            // rcpss xmm1, xmm0
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (0u));                               // shufps xmm1, xmm1, 0
-	xmm0 = _mm_mul_ps(xmm0, xmm1);                                         // mulps xmm0, xmm1
-	xmm0 = _mm_move_ss(xmm0, xmm1);                                        // movss xmm0, xmm1 ; discard multiplication?
-	xmm1 = _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))));           // movaps xmm1, [eax + 0 * 16]
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (198u));                             // shufps xmm1, xmm1, 0c6h
-	xmm2 = _mm_move_ss(xmm2, xmm1);                                        // movss xmm2, xmm1
-	xmm1 = _mm_move_ss(xmm1, xmm7);                                        // movss xmm1, xmm7
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm2 = _mm_mul_ps(xmm2, xmm0);                                         // mulps xmm2, xmm0
-	xmm1 = _mm_sub_ps(xmm1, xmm2);                                         // subps xmm1, xmm2
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (198u));                             // shufps xmm1, xmm1, 0c6h
-	_mm_storeu_ps((float *)P((( eax + 0u * 16u ))), xmm1);                 // movaps [eax + 0 * 16], xmm1
-	xmm1 = _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))));           // movaps xmm1, [eax + 1 * 16]
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (198u));                             // shufps xmm1, xmm1, 0c6h
-	xmm2 = _mm_move_ss(xmm2, xmm1);                                        // movss xmm2, xmm1
-	xmm1 = _mm_move_ss(xmm1, xmm7);                                        // movss xmm1, xmm7
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm2 = _mm_mul_ps(xmm2, xmm0);                                         // mulps xmm2, xmm0
-	xmm1 = _mm_sub_ps(xmm1, xmm2);                                         // subps xmm1, xmm2
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (198u));                             // shufps xmm1, xmm1, 0c6h
-	_mm_storeu_ps((float *)P((( eax + 1u * 16u ))), xmm1);                 // movaps [eax + 1 * 16], xmm1
-	xmm1 = _mm_loadu_ps((const float *)P((( eax + 3u * 16u ))));           // movaps xmm1, [eax + 3 * 16]
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (198u));                             // shufps xmm1, xmm1, 0c6h
-	xmm2 = _mm_move_ss(xmm2, xmm1);                                        // movss xmm2, xmm1
-	xmm1 = _mm_move_ss(xmm1, xmm7);                                        // movss xmm1, xmm7
-	xmm2 = _mm_shuffle_ps(xmm2, xmm2, (0u));                               // shufps xmm2, xmm2, 0
-	xmm2 = _mm_mul_ps(xmm2, xmm0);                                         // mulps xmm2, xmm0
-	xmm1 = _mm_sub_ps(xmm1, xmm2);                                         // subps xmm1, xmm2
-	xmm1 = _mm_shuffle_ps(xmm1, xmm1, (198u));                             // shufps xmm1, xmm1, 0c6h
-	_mm_storeu_ps((float *)P((( eax + 3u * 16u ))), xmm1);                 // movaps [eax + 3 * 16], xmm1
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (198u));                             // shufps xmm0, xmm0, 0c6h
-	_mm_storeu_ps((float *)P((( eax + 2u * 16u ))), xmm0);                 // movaps [eax + 2 * 16], xmm0
-	return;                                                                // ret
+	float * m = CurrentMatrix();
+	__m128 zero = _mm_setzero_ps();
+
+	__m128 p = Pivot<0xe4>(Row(m, 0));
+	SetRow(m, 0, p);
+	Eliminate<0xe4>(m, 1, p, zero);
+	Eliminate<0xe4>(m, 2, p, zero);
+	Eliminate<0xe4>(m, 3, p, zero);
+
+	p = Pivot<0xe1>(Row(m, 1));
+	Eliminate<0xe1>(m, 0, p, zero);
+	Eliminate<0xe1>(m, 2, p, zero);
+	Eliminate<0xe1>(m, 3, p, zero);
+	SetRow(m, 1, _mm_shuffle_ps(p, p, 0xe1));
+
+	p = Pivot<0xc6>(Row(m, 2));
+	Eliminate<0xc6>(m, 0, p, zero);
+	Eliminate<0xc6>(m, 1, p, zero);
+	Eliminate<0xc6>(m, 3, p, zero);
+	SetRow(m, 2, _mm_shuffle_ps(p, p, 0xc6));
 }
 
-// Jet2: ?TransposeMatrix@@YAXXZ
+// Address: 0x001BB5E0
+// Turn the current matrix into its transpose
 void __cdecl TransposeMatrix() {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	ecx = M32((( eax + ( 0u * 16u ) + ( 1u * 4u ) )));                     // mov ecx, [eax + (0 * 16) + (1 * 4)]      ; ecx = currentMatrix[0][1]
-	edx = M32((( eax + ( 1u * 16u ) + ( 0u * 4u ) )));                     // mov edx, [eax + (1 * 16) + (0 * 4)]      ; edx = currentMatrix[1][0]
-	M32((( eax + ( 1u * 16u ) + ( 0u * 4u ) ))) = ecx;                     // mov      [eax + (1 * 16) + (0 * 4)], ecx ; currentMatrix[1][0] = ecx
-	M32((( eax + ( 0u * 16u ) + ( 1u * 4u ) ))) = edx;                     // mov      [eax + (0 * 16) + (1 * 4)], edx ; currentMatrix[0][1] = edx
-	ecx = M32((( eax + ( 0u * 16u ) + ( 2u * 4u ) )));                     // mov ecx, [eax + (0 * 16) + (2 * 4)]      ; ecx = currentMatrix[0][2]
-	edx = M32((( eax + ( 2u * 16u ) + ( 0u * 4u ) )));                     // mov edx, [eax + (2 * 16) + (0 * 4)]      ; edx = currentMatrix[2][0]
-	M32((( eax + ( 2u * 16u ) + ( 0u * 4u ) ))) = ecx;                     // mov      [eax + (2 * 16) + (0 * 4)], ecx ; currentMatrix[2][0] = ecx
-	M32((( eax + ( 0u * 16u ) + ( 2u * 4u ) ))) = edx;                     // mov      [eax + (0 * 16) + (2 * 4)], edx ; currentMatrix[0][2] = edx
-	ecx = M32((( eax + ( 0u * 16u ) + ( 3u * 4u ) )));                     // mov ecx, [eax + (0 * 16) + (3 * 4)]      ; ecx = currentMatrix[0][3]
-	edx = M32((( eax + ( 3u * 16u ) + ( 0u * 4u ) )));                     // mov edx, [eax + (3 * 16) + (0 * 4)]      ; edx = currentMatrix[3][0]
-	M32((( eax + ( 3u * 16u ) + ( 0u * 4u ) ))) = ecx;                     // mov      [eax + (3 * 16) + (0 * 4)], ecx ; currentMatrix[3][0] = ecx
-	M32((( eax + ( 0u * 16u ) + ( 3u * 4u ) ))) = edx;                     // mov      [eax + (0 * 16) + (3 * 4)], edx ; currentMatrix[0][3] = edx
-	ecx = M32((( eax + ( 1u * 16u ) + ( 2u * 4u ) )));                     // mov ecx, [eax + (1 * 16) + (2 * 4)]      ; ecx = currentMatrix[1][2]
-	edx = M32((( eax + ( 2u * 16u ) + ( 1u * 4u ) )));                     // mov edx, [eax + (2 * 16) + (1 * 4)]      ; edx = currentMatrix[2][1]
-	M32((( eax + ( 2u * 16u ) + ( 1u * 4u ) ))) = ecx;                     // mov      [eax + (2 * 16) + (1 * 4)], ecx ; currentMatrix[2][1] = ecx
-	M32((( eax + ( 1u * 16u ) + ( 2u * 4u ) ))) = edx;                     // mov      [eax + (1 * 16) + (2 * 4)], edx ; currentMatrix[1][2] = edx
-	ecx = M32((( eax + ( 1u * 16u ) + ( 3u * 4u ) )));                     // mov ecx, [eax + (1 * 16) + (3 * 4)]      ; ecx = currentMatrix[1][3]
-	edx = M32((( eax + ( 3u * 16u ) + ( 1u * 4u ) )));                     // mov edx, [eax + (3 * 16) + (1 * 4)]      ; edx = currentMatrix[3][1]
-	M32((( eax + ( 3u * 16u ) + ( 1u * 4u ) ))) = ecx;                     // mov      [eax + (3 * 16) + (1 * 4)], ecx ; currentMatrix[3][1] = ecx
-	M32((( eax + ( 1u * 16u ) + ( 3u * 4u ) ))) = edx;                     // mov      [eax + (1 * 16) + (3 * 4)], edx ; currentMatrix[1][3] = edx
-	ecx = M32((( eax + ( 2u * 16u ) + ( 3u * 4u ) )));                     // mov ecx, [eax + (2 * 16) + (3 * 4)]      ; ecx = currentMatrix[2][3]
-	edx = M32((( eax + ( 3u * 16u ) + ( 2u * 4u ) )));                     // mov edx, [eax + (3 * 16) + (2 * 4)]      ; edx = currentMatrix[3][2]
-	M32((( eax + ( 3u * 16u ) + ( 2u * 4u ) ))) = ecx;                     // mov      [eax + (3 * 16) + (2 * 4)], ecx ; currentMatrix[3][2] = ecx
-	M32((( eax + ( 2u * 16u ) + ( 3u * 4u ) ))) = edx;                     // mov      [eax + (2 * 16) + (3 * 4)], edx ; currentMatrix[2][3] = edx
-	return;                                                                // ret
+	float * m = CurrentMatrix();
+	for (int i = 0; i < 4; i++) {
+		for (int j = i + 1; j < 4; j++) {
+			float a = m[i * 4 + j], b = m[j * 4 + i];
+			m[j * 4 + i] = a;
+			m[i * 4 + j] = b;
+		}
+	}
 }
 
-// Jet2: ?TranslateX@@YAXM@Z
-void __cdecl TranslateX(float p0) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	M32(esp + 4u) = FBITS(p0);
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	xmm0 = _mm_load_ss((const float *)P((( esp + 1u * 4u ))));             // movss xmm0, [esp + 1 * 4]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm0 = _mm_mul_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 0u * 16u ))))); // mulps xmm0, [eax + 0 * 16]
-	xmm0 = _mm_add_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 3u * 16u ))))); // addps xmm0, [eax + 3 * 16]
-	_mm_storeu_ps((float *)P((( eax + 3u * 16u ))), xmm0);                 // movaps [eax + 3 * 16], xmm0
-	return;                                                                // ret
+// Address: 0x001BB630
+// Shift the current matrix's translation by a along its x, y or z axis: row 3 = a * row k + row 3
+static inline void TranslateAlong(float a, int k) {
+	float * m = CurrentMatrix();
+	__m128 v = _mm_mul_ps(Splat(a), Row(m, k));
+	SetRow(m, 3, _mm_add_ps(v, Row(m, 3)));
 }
 
-// Jet2: ?TranslateY@@YAXM@Z
-void __cdecl TranslateY(float p0) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	M32(esp + 4u) = FBITS(p0);
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	xmm0 = _mm_load_ss((const float *)P((( esp + 1u * 4u ))));             // movss xmm0, [esp + 1 * 4]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm0 = _mm_mul_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 1u * 16u ))))); // mulps xmm0, [eax + 1 * 16]
-	xmm0 = _mm_add_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 3u * 16u ))))); // addps xmm0, [eax + 3 * 16]
-	_mm_storeu_ps((float *)P((( eax + 3u * 16u ))), xmm0);                 // movaps [eax + 3 * 16], xmm0
-	return;                                                                // ret
-}
-
-// Jet2: ?TranslateZ@@YAXM@Z
-void __cdecl TranslateZ(float p0) {
-	uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0, esi = 0, edi = 0, ebp = 0;
-	uint32_t fa = 0, fb = 0; float ffa = 0, ffb = 0;
-	__m128 xmm0 = _mm_setzero_ps(), xmm1 = xmm0, xmm2 = xmm0, xmm3 = xmm0, xmm4 = xmm0, xmm5 = xmm0, xmm6 = xmm0, xmm7 = xmm0;
-	double fpu[8] = { 0 }; unsigned ft = 0;
-	uint32_t stk[64]; uint32_t esp = U32(&stk[56]);
-	M32(esp) = 0;   // the return address
-	M32(esp + 4u) = FBITS(p0);
-	eax = M32((( U32(&g_lplpCurrentMatrix) )));                            // mov eax, [?g_lplpCurrentMatrix@@3PAPAMA]
-	eax = M32((( eax )));                                                  // mov eax, [eax]
-	xmm0 = _mm_load_ss((const float *)P((( esp + 1u * 4u ))));             // movss xmm0, [esp + 1 * 4]
-	xmm0 = _mm_shuffle_ps(xmm0, xmm0, (0u));                               // shufps xmm0, xmm0, 0
-	xmm0 = _mm_mul_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 2u * 16u ))))); // mulps xmm0, [eax + 2 * 16]
-	xmm0 = _mm_add_ps(xmm0, _mm_loadu_ps((const float *)P((( eax + 3u * 16u ))))); // addps xmm0, [eax + 3 * 16]
-	_mm_storeu_ps((float *)P((( eax + 3u * 16u ))), xmm0);                 // movaps [eax + 3 * 16], xmm0
-	return;                                                                // ret
-}
+void __cdecl TranslateX(float p0) { TranslateAlong(p0, 0); }   // Address: 0x001BB630
+void __cdecl TranslateY(float p0) { TranslateAlong(p0, 1); }   // Address: 0x001BB650
+void __cdecl TranslateZ(float p0) { TranslateAlong(p0, 2); }   // Address: 0x001BB670
