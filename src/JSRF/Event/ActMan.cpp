@@ -147,7 +147,7 @@ static void SkipPromptRing() {
 
 // Address: 0x00012210
 // Status: matching
-CActMan::CActMan(unsigned * instance, unsigned window) {
+CActMan::CActMan(unsigned * instance, HWND window) {
 	// params to CMusashi::Init()
 	this->m_musashiWindow = window;
 	this->m_musashiInstance = instance;

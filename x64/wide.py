@@ -180,6 +180,84 @@ WIDE = {
         ('\tvoid *    commonSfxFileID;', '\tUINT      commonSfxFileID;'),
         ('\tvoid *    playerSfxFileID;', '\tUINT      playerSfxFileID;'),
     ],
+    'MUSASHI/DeviceSetup.cpp': [
+        ('void * window = (void *)this->window;', 'void * window = this->window;'),
+    ],
+    'MUSASHI/MGLCLASS.hpp': [
+        ('DWORD window;', 'HWND__ * window;'),
+    ],
+    'JSRF/CMusashi.hpp': [
+        ('UINT           window; ', 'HWND__ *       window; '),
+        ('int Init(UINT * instance, UINT window);', 'int Init(UINT * instance, HWND window);'),
+    ],
+    'JSRF/Sound/SoundBankPlay.cpp': [
+        ('descs[0].headFormat_MAYBE = (DWORD)&g_pcmStereo22050_16;', 'descs[0].headFormat_MAYBE = (void *)&g_pcmStereo22050_16;'),
+        ('desc->soundFormat_MAYBE = (DWORD)wav->formats[j];', 'desc->soundFormat_MAYBE = wav->formats[j];'),
+    ],
+    'MUSASHI/RiffReader.cpp': [
+        ('OpenStream(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, IFileStream * * out, DWORD f);', 'OpenStream(DWORD a, size_t b, size_t c, DWORD d, DWORD e, IFileStream * * out, DWORD f);'),
+        ('CRiffFile::Open(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e) {', 'CRiffFile::Open(DWORD a, size_t b, size_t c, DWORD d, DWORD e) {'),
+        ('CWave::OpenWave(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e) {', 'CWave::OpenWave(DWORD a, size_t b, size_t c, DWORD d, DWORD e) {'),
+    ],
+    'MUSASHI/LibraryFactory.cpp': [
+        ('OpenWave(DWORD a, void * b, void * c, DWORD d, DWORD e, WaveStream * * out,', 'OpenWave(DWORD a, size_t b, size_t c, DWORD d, DWORD e, WaveStream * * out,'),
+        ('->OpenWave(a, (DWORD)b, (DWORD)c, d, e);', '->OpenWave(a, b, c, d, e);'),
+    ],
+    'MUSASHI/CStreamSound.cpp': [
+        ('this->bufferDesc.dwFlags = this->description.bufferOrFlags_MAYBE;', 'this->bufferDesc.dwFlags = (DWORD)(size_t)this->description.bufferOrFlags_MAYBE;'),
+        ('OpenWave(0, &block->source, &block->secondName_MAYBE, 0, 0xC, &block->stream, 0)', 'OpenWave(0, (size_t)&block->source, (size_t)&block->secondName_MAYBE, 0, 0xC, &block->stream, 0)'),
+        ('OpenWave(block->source, (void *)block->sourceStart_MAYBE, (void *)block->sourceEnd_MAYBE, block->sourceFlags_MAYBE, 1,', 'OpenWave((DWORD)(size_t)block->source, (size_t)block->sourceStart_MAYBE, (size_t)block->sourceEnd_MAYBE, block->sourceFlags_MAYBE, 1,'),
+        ('OpenWave(0, NULL, (void *)block->source, block->sourceStart_MAYBE, 2,', 'OpenWave(0, 0, (size_t)block->source, (DWORD)(size_t)block->sourceStart_MAYBE, 2,'),
+    ],
+    'MUSASHI/SoundBufferPlayback.cpp': [
+        ('this->bufferDesc.lpwfxFormat = format;\n\t\t\t\tif ((this->creation.flags & 2) != 0) {\n\t\t\t\t\tthis->bufferDesc.dwFlags = this->creation.bufferOrFlags_MAYBE;', 'this->bufferDesc.lpwfxFormat = format;\n\t\t\t\tif ((this->creation.flags & 2) != 0) {\n\t\t\t\t\tthis->bufferDesc.dwFlags = (DWORD)(size_t)this->creation.bufferOrFlags_MAYBE;'),
+        ('format;\n\t\t\t\t\tif ((this->creation.flags & 2) != 0) {\n\t\t\t\t\t\tthis->bufferDesc.dwFlags = this->creation.bufferOrFlags_MAYBE;', 'format;\n\t\t\t\t\tif ((this->creation.flags & 2) != 0) {\n\t\t\t\t\t\tthis->bufferDesc.dwFlags = (DWORD)(size_t)this->creation.bufferOrFlags_MAYBE;'),
+        ('first->format;\n\t\t\tif ((this->creation.flags & 2) != 0) {\n\t\t\t\tthis->bufferDesc.dwFlags = this->creation.bufferOrFlags_MAYBE;', 'first->format;\n\t\t\tif ((this->creation.flags & 2) != 0) {\n\t\t\t\tthis->bufferDesc.dwFlags = (DWORD)(size_t)this->creation.bufferOrFlags_MAYBE;'),
+        ('(this->creation.bufferOrFlags_MAYBE & 1) != 0) {\n\t\thr = S_OK;\n\t\tthis->bufferDesc.dwFlags = this->creation.bufferOrFlags_MAYBE;', '((size_t)this->creation.bufferOrFlags_MAYBE & 1) != 0) {\n\t\thr = S_OK;\n\t\tthis->bufferDesc.dwFlags = (DWORD)(size_t)this->creation.bufferOrFlags_MAYBE;'),
+        ('this->bufferDesc.dwSize = sizeof(DSBUFFERDESC);\n\t\tif ((this->creation.flags & 2) != 0) {\n\t\t\tthis->bufferDesc.dwFlags = this->creation.bufferOrFlags_MAYBE;', 'this->bufferDesc.dwSize = sizeof(DSBUFFERDESC);\n\t\tif ((this->creation.flags & 2) != 0) {\n\t\t\tthis->bufferDesc.dwFlags = (DWORD)(size_t)this->creation.bufferOrFlags_MAYBE;'),
+        ('OpenWave(0, &block->source, &block->secondName_MAYBE, 0, 4, &block->stream, 0)', 'OpenWave(0, (size_t)&block->source, (size_t)&block->secondName_MAYBE, 0, 4, &block->stream, 0)'),
+        ('OpenWave(block->source, (void *)block->sourceStart_MAYBE, (void *)block->sourceEnd_MAYBE, block->sourceFlags_MAYBE, 1,', 'OpenWave((DWORD)(size_t)block->source, (size_t)block->sourceStart_MAYBE, (size_t)block->sourceEnd_MAYBE, block->sourceFlags_MAYBE, 1,'),
+        ('OpenWave(0, NULL, (void *)block->source, block->sourceStart_MAYBE, 2,', 'OpenWave(0, 0, (size_t)block->source, (DWORD)(size_t)block->sourceStart_MAYBE, 2,'),
+    ],
+    'MUSASHI/SoundCreationEntry.hpp': [
+        ('DWORD headFormat_MAYBE;', 'void * headFormat_MAYBE;'),
+        ('DWORD name_MAYBE;', 'void * name_MAYBE;'),
+        ('DWORD soundFormat_MAYBE;', 'void * soundFormat_MAYBE;'),
+    ],
+    'MUSASHI/CSoundBuffer.hpp': [
+        ('DWORD          bufferOrFlags_MAYBE;', 'void *         bufferOrFlags_MAYBE;'),
+        ('DWORD          source;          // 0x010', 'void *         source;          // 0x010'),
+        ('DWORD          sourceStart_MAYBE;', 'void *         sourceStart_MAYBE;'),
+        ('DWORD          sourceEnd_MAYBE;', 'void *         sourceEnd_MAYBE;'),
+        ('OpenWave(DWORD a, void * b, void * c, DWORD d,', 'OpenWave(DWORD a, size_t b, size_t c, DWORD d,'),
+    ],
+    # words that are a pointer for one selector and a number for another: size_t as parameter, return value or local
+    'MUSASHI/DeviceCaps.cpp': [
+        ('DWORD __stdcall CBufferBase::GetBufferProperty(UINT query) {', 'size_t __stdcall CBufferBase::GetBufferProperty(UINT query) {'),
+        ('return (DWORD)this->vertexBuffer;', 'return (size_t)this->vertexBuffer;'),
+        ('return (DWORD)this->indexBuffer;', 'return (size_t)this->indexBuffer;'),
+    ],
+    'MUSASHI/CVertexBuffer.hpp': [
+        ('virtual DWORD   __stdcall GetBufferProperty(UINT query);', 'virtual size_t  __stdcall GetBufferProperty(UINT query);'),
+    ],
+    'MUSASHI/DeviceLights.cpp': [
+        ('CDeviceLights::SetLightProperty(UINT index, UINT what, DWORD data) {', 'CDeviceLights::SetLightProperty(UINT index, UINT what, size_t data) {'),
+    ],
+    'MUSASHI/CVertexShader.hpp': [
+        ('DWORD                    declaration;', 'void *                   declaration;'),
+        ('HRESULT LoadShader(DWORD declaration, DWORD * function, DWORD mode);', 'HRESULT LoadShader(size_t declaration, DWORD * function, DWORD mode);'),
+    ],
+    'JSRF/Musashi.cpp': [
+        ('g_inputManager->FindDevice((void *)4, (BYTE)connectedIndex, &device)', 'g_inputManager->FindDevice(4, (BYTE)connectedIndex, &device)'),
+        ('int CMusashi::Init(UINT * instance, UINT window) {', 'int CMusashi::Init(UINT * instance, HWND window) {'),
+        ('CreateInputManager((UINT)this->instance, this->window, 0,', 'CreateInputManager((UINT)this->instance, (DWORD)(size_t)this->window, 0,'),
+    ],
+    'MUSASHI/ControllerItemTypes.hpp': [
+        ('DWORD key;           // the first argument of slot 6 of the device source', 'void * key;          // the first argument of slot 6 of the device source: a name, a product id or a type number'),
+    ],
+    'JSRF/Graffiti/GraffitiTagSave.cpp': [
+        ('g_pMGameGLInterface->LoadTexture((UINT)out, &desc);', 'g_pMGameGLInterface->LoadTexture((size_t)out, &desc);'),
+    ],
     'JSRF/Files/MotionFile.cpp': [
         ('\tvoid * block = operator new(size + 0x14);\n\tif (block != NULL) {\n\t\tvoid * aligned = (void *)(((DWORD)block + 0x13) & ~0xF);\n\t\t((void **)aligned)[-1] = block;\n\t\tresult = aligned;',
          '\tvoid * block = operator new(size + 0x10 + sizeof(void *));\n\tif (block != NULL) {\n\t\tvoid * aligned = (void *)(((size_t)block + sizeof(void *) + 0xF) & ~(size_t)0xF);\n\t\tmemcpy((char *)aligned - sizeof(void *), &block, sizeof(void *));\n\t\tresult = aligned;'),
@@ -201,6 +279,12 @@ WIDE = {
     ],
     'MUSASHI/CMGameGL.hpp': [
         ('DWORD vertexMemory;', 'void * vertexMemory;'),
+        ('virtual DWORD   __stdcall getManyThings(UINT type, void * outOrIndex);', 'virtual size_t  __stdcall getManyThings(UINT type, size_t outOrIndex);'),
+        ('LoadTexture(UINT slot, TextureDesc * desc);', 'LoadTexture(size_t slot, TextureDesc * desc);'),
+        ('CreateVertexShader(DWORD declaration, DWORD * function,', 'CreateVertexShader(size_t declaration, DWORD * function,'),
+        ('setTextureOps(UINT stage, DWORD setting);', 'setTextureOps(UINT stage, size_t setting);'),
+        ('SetMaterialPart(int index, UINT what, UINT data);', 'SetMaterialPart(int index, UINT what, size_t data);'),
+        ('DWORD                          window;', 'HWND__ *                       window;'),
     ],
     'MUSASHI/ShadowVolumes.cpp': [
         ('(((DWORD)g_lightVectorStorage + 15) & ~15)', '(((size_t)g_lightVectorStorage + 15) & ~(size_t)15)'),
@@ -218,21 +302,28 @@ WIDE = {
     'MUSASHI/ControllerCOM_MAYBEInterface.hpp': [
         ('Initialize(DWORD manager, DWORD window, IDirectInputDevice8 * device) = 0;', 'Initialize(void * manager, DWORD window, IDirectInputDevice8 * device) = 0;'),
         ('CreateController(void * entry, DWORD * out) = 0;', 'CreateController(void * entry, CController * * out) = 0;'),
+        ('FindDevice(void * key, UINT kindAndIndex, IInputDevice * * out) = 0;', 'FindDevice(size_t key, UINT kindAndIndex, IInputDevice * * out) = 0;'),
     ],
     'MUSASHI/CInputManager.hpp': [
         ('CreateController(void * entry, DWORD * out);', 'CreateController(void * entry, CController * * out);'),
+        ('FindDevice(void * key, UINT kindAndIndex, IInputDevice * * out);', 'FindDevice(size_t key, UINT kindAndIndex, IInputDevice * * out);'),
     ],
     'MUSASHI/CInputManager.cpp': [
         ('object->Initialize((DWORD)con, con->window, lower);', 'object->Initialize(con, con->window, lower);'),
         ('CInputManager::CreateController(void * entry, DWORD * out) {', 'CInputManager::CreateController(void * entry, CController * * out) {'),
         ('*out = (DWORD)object;', '*out = object;'),
         ('this->CreateController(&setup->entries[i],(DWORD *)&this->controllers[i]);', 'this->CreateController(&setup->entries[i], &this->controllers[i]);'),
+        ('CInputManager::FindDevice(void * key, UINT kindAndIndex, IInputDevice * * out) {', 'CInputManager::FindDevice(size_t key, UINT kindAndIndex, IInputDevice * * out) {'),
+        ('if (key != NULL) {\n\t\t\t\t\tif ((BYTE)(kindAndIndex >> 8) == 1) {', 'if (key != 0) {\n\t\t\t\t\tif ((BYTE)(kindAndIndex >> 8) == 1) {'),
     ],
     'MUSASHI/CController.hpp': [
         ('DWORD           initialized;', 'IUnknown *      initialized;'),
+        ('GetDevice(DWORD key, UINT kindAndIndex, CInputDevice * * out);', 'GetDevice(size_t key, UINT kindAndIndex, CInputDevice * * out);'),
     ],
     'MUSASHI/Controller.cpp': [
         ('this->initialized = (DWORD)source;', 'this->initialized = source;'),
+        ('CController::GetDevice(DWORD key, UINT kindAndIndex, CInputDevice * * out) {', 'CController::GetDevice(size_t key, UINT kindAndIndex, CInputDevice * * out) {'),
+        ('FindDevice((void *)g->key, g->kindAndIndex,', 'FindDevice((size_t)g->key, g->kindAndIndex,'),
     ],
     'MUSASHI/SoundSystemFactory.hpp': [
         ('MakeCopy(DWORD a) = 0;', 'MakeCopy(IUnknown * * a) = 0;'),
@@ -240,6 +331,10 @@ WIDE = {
         ('CreateSoundSystem(DWORD window, IUnknown', 'CreateSoundSystem(HWND window, IUnknown'),
         ('CreateDirectSound(DWORD window);', 'CreateDirectSound(HWND window);'),
         ('DWORD window;                     // 0x10', 'HWND window;                      // 0x10'),
+        ('DWORD formatOrSource_MAYBE;', 'void * formatOrSource_MAYBE;'),
+        ('DWORD valueOrSize_MAYBE;', 'void * valueOrSize_MAYBE;'),
+        ('DWORD soundFormat_MAYBE;', 'void * soundFormat_MAYBE;'),
+        ('DWORD streamFormat_MAYBE;', 'void * streamFormat_MAYBE;'),
     ],
     'MUSASHI/CSoundManager.hpp': [
         ('CreateDirectSound(DWORD window) = 0;', 'CreateDirectSound(HWND window) = 0;'),
@@ -249,6 +344,7 @@ WIDE = {
     ],
     'MUSASHI/SoundManager.cpp': [
         ('CSoundManager::MakeCopy(SoundObject * item, DWORD out) {', 'CSoundManager::MakeCopy(SoundObject * item, IUnknown * * out) {'),
+        ('record.valueOrSize_MAYBE = desc->dataSize_MAYBE;', 'record.valueOrSize_MAYBE = (void *)(size_t)desc->dataSize_MAYBE;'),
     ],
     'MUSASHI/CSoundSystem.cpp': [
         ('CreateSoundSystem(DWORD window, IUnknown', 'CreateSoundSystem(HWND window, IUnknown'),
@@ -280,6 +376,8 @@ WIDE = {
         ('SetLength(DWORD a) = 0;', 'SetLength(ULONGLONG * a) = 0;'),
         ('SetLength(DWORD a) { if (stream != NULL)', 'SetLength(ULONGLONG * a) { if (stream != NULL)'),
         ('SetLength(DWORD a) { if (reader != NULL)', 'SetLength(ULONGLONG * a) { if (reader != NULL)'),
+        ('Open(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e);', 'Open(DWORD a, size_t b, size_t c, DWORD d, DWORD e);'),
+        ('OpenWave(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e);', 'OpenWave(DWORD a, size_t b, size_t c, DWORD d, DWORD e);'),
     ],
     'JSRF/Mission/CMission.hpp': [
         ('	DWORD * portalsAllocated;', '	struct Portal ** portalsAllocated;'),
@@ -302,6 +400,7 @@ WIDE = {
     ],
     'MUSASHI/MGameGL.hpp': [
         ('extern DWORD          g_device;', 'extern D3DDevice *   g_device;'),
+        ('SetLightProperty(UINT index, UINT what, DWORD data);', 'SetLightProperty(UINT index, UINT what, size_t data);'),
     ],
     'MUSASHI/MGameGL.cpp': [
         ('extern DWORD g_device;', 'extern D3DDevice * g_device;'),
@@ -309,10 +408,33 @@ WIDE = {
         ('(BYTE *)(((DWORD)mem + 0x1F) & 0xFFFFFFE0);\n\t\t\t\tReadBytes((HANDLE)desc->data, aligned, size);\n\t\t\t\tSwizzleLevel((BYTE *)rect', '(BYTE *)(((size_t)mem + 0x1F) & ~(size_t)0x1F);\n\t\t\t\tReadBytes((HANDLE)desc->data, aligned, size);\n\t\t\t\tSwizzleLevel((BYTE *)rect'),
         ('(BYTE *)(((DWORD)mem + 0x1F) & 0xFFFFFFE0);\n\t\t\tReadBytes((HANDLE)desc->data, aligned, size);\n\t\t\tSwizzleLevel((BYTE *)box', '(BYTE *)(((size_t)mem + 0x1F) & ~(size_t)0x1F);\n\t\t\tReadBytes((HANDLE)desc->data, aligned, size);\n\t\t\tSwizzleLevel((BYTE *)box'),
         ('(BYTE *)(((UINT)mem + 0x1F) & 0xFFFFFFE0);', '(BYTE *)(((size_t)mem + 0x1F) & ~(size_t)0x1F);'),
+        ('CMGameGL::setTextureOps(UINT stage, DWORD setting) {', 'CMGameGL::setTextureOps(UINT stage, size_t setting) {'),
+        ('CMGameGL::SetMaterialPart(int index, UINT what, UINT data) {', 'CMGameGL::SetMaterialPart(int index, UINT what, size_t data) {'),
+        ('CMGameGL::CreateVertexShader(DWORD declaration, DWORD * function,', 'CMGameGL::CreateVertexShader(size_t declaration, DWORD * function,'),
+        ('CMGameGL::LoadTexture(UINT slot, TextureDesc * desc) {', 'CMGameGL::LoadTexture(size_t slot, TextureDesc * desc) {'),
+        ('} else if (slot & 0xFFFF0000) {', '} else if (slot & ~(size_t)0xFFFF) {'),
+        ('HRESULT CVertexShader::LoadShader(DWORD declaration, DWORD * function, DWORD mode) {', 'HRESULT CVertexShader::LoadShader(size_t declaration, DWORD * function, DWORD mode) {'),
+        ('this->declaration = declaration;\n\tif (declaration & 0xFFFF0000) {', 'this->declaration = (void *)declaration;\n\tif (declaration & ~(size_t)0xFFFF) {'),
+        ('this->sub.GetVertexSize(declaration);', 'this->sub.GetVertexSize((DWORD)declaration);'),
+        ('if (mode == 1) {\n\t\tDWORD handle = this->declaration;', 'if (mode == 1) {\n\t\tDWORD handle = (DWORD)(size_t)this->declaration;'),
+        ('ReadBytes(hFile, mem, size);\n\t\t\t\tDWORD handle = this->declaration;', 'ReadBytes(hFile, mem, size);\n\t\t\t\tDWORD handle = (DWORD)(size_t)this->declaration;'),
+        ('DWORD value = this->declaration;\n\t\tif (value & 0xFFFF0000) {', 'size_t value = (size_t)this->declaration;\n\t\tif (value & ~(size_t)0xFFFF) {'),
+        ('this->sub.WriteVertexDeclaration(value, declaration,', 'this->sub.WriteVertexDeclaration((DWORD)value, declaration,'),
     ],
     'MUSASHI/GraphicsInitialize.cpp': [
         ('DWORD g_device = 0;', 'D3DDevice * g_device = 0;'),
         ('D3DDevice_AddRef(); return g_device;', 'D3DDevice_AddRef(); return (DWORD)g_device;'),
+        ('DWORD __stdcall CMGameGL::getManyThings(UINT type, void * outOrIndex) {', 'size_t __stdcall CMGameGL::getManyThings(UINT type, size_t outOrIndex) {'),
+        ('case 0: return (DWORD)g_direct3D;', 'case 0: return (size_t)g_direct3D;'),
+        ('D3DDevice_AddRef(); return (DWORD)g_device;', 'D3DDevice_AddRef(); return (size_t)g_device;'),
+        ('return (DWORD)surface;\n\tcase 3:', 'return (size_t)surface;\n\tcase 3:'),
+        ('return (DWORD)surface;\n\tcase 4:', 'return (size_t)surface;\n\tcase 4:'),
+        ('if ((UINT)outOrIndex < g_lenOfSomeTextureArray) {\n\t\t\tD3DTexture * texture = g_someTextureArray[(UINT)outOrIndex];', 'if (outOrIndex < g_lenOfSomeTextureArray) {\n\t\t\tD3DTexture * texture = g_someTextureArray[outOrIndex];'),
+        ('return (DWORD)texture;', 'return (size_t)texture;'),
+        ('case 5: if (outOrIndex != NULL) *(D3DLIGHT8 *)outOrIndex = g_sceneLighting.light; return (DWORD)&g_sceneLighting.light;', 'case 5: if (outOrIndex != 0) *(D3DLIGHT8 *)outOrIndex = g_sceneLighting.light; return (size_t)&g_sceneLighting.light;'),
+        ('case 6: if (outOrIndex != NULL) *(D3DMATERIAL8 *)outOrIndex = *g_material; return (DWORD)g_material;', 'case 6: if (outOrIndex != 0) *(D3DMATERIAL8 *)outOrIndex = *g_material; return (size_t)g_material;'),
+        ('case 7: if (outOrIndex != NULL) *(D3DVECTOR *)outOrIndex = *(D3DVECTOR *)&g_sceneLighting.direction; return (DWORD)&g_sceneLighting.direction;', 'case 7: if (outOrIndex != 0) *(D3DVECTOR *)outOrIndex = *(D3DVECTOR *)&g_sceneLighting.direction; return (size_t)&g_sceneLighting.direction;'),
+        ('case 8: if (outOrIndex != NULL) *(D3DVECTOR *)outOrIndex = *(D3DVECTOR *)&g_sceneLighting.halfVector_MAYBE; return (DWORD)&g_sceneLighting.halfVector_MAYBE;', 'case 8: if (outOrIndex != 0) *(D3DVECTOR *)outOrIndex = *(D3DVECTOR *)&g_sceneLighting.halfVector_MAYBE; return (size_t)&g_sceneLighting.halfVector_MAYBE;'),
     ],
     # the action manager's globals that hold a pointer: a table of pointers beside the numbers (SetGlobalPointer, GetGlobalPointer)
     'JSRF/Event/Action.hpp': [
@@ -320,6 +442,8 @@ WIDE = {
          '	unsigned     m_depthBufferKey1_MAYBE;\n	void *        m_GlobalPointers[GLOBAL_CNT];   // the pointers kept by SetGlobalPointer; last, so that no member moves\n\n	CActMan(unsigned *, unsigned);'),
         ('	DWORD GetGlobal(eGLOBAL Index);\n',
          '	DWORD GetGlobal(eGLOBAL Index);\n	void  SetGlobalPointer(eGLOBAL Index, void * p);\n	void * GetGlobalPointer(eGLOBAL Index);\n'),
+        ('unsigned     m_musashiWindow;', 'HWND__ *     m_musashiWindow;'),
+        ('CActMan(unsigned *, unsigned);', 'CActMan(unsigned *, HWND);'),
     ],
     'JSRF/Stage/CFallingStageObjects.cpp': [
         ('SomePerPlayerObjMember * src = (SomePerPlayerObjMember *)g_lpActMan->GetGlobal((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + i));',
