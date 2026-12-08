@@ -68,13 +68,17 @@ extern "C" void HostHoldLow() {}
 #endif
 
 #ifdef JET_WIDE
-// The lowest address handed to the game (logged when it goes lower, by more than a megabyte)
-static volatile unsigned long long s_lowest = ~0ull;
+// The lowest and the highest address handed to the game (logged when either goes further, by more than a megabyte)
+static volatile unsigned long long s_lowest = ~0ull, s_highest = 0;
 static void NoteLowest(void * p, SIZE_T bytes) {
 	unsigned long long a = (unsigned long long)p;
 	if (p && a + (1ull << 20) < s_lowest) {
 		s_lowest = a;
 		HostLog("wide: lowest address handed out 0x%llx (%llu bytes)", a, (unsigned long long)bytes);
+	}
+	if (p && a + bytes > s_highest + (1ull << 20)) {
+		s_highest = a + bytes;
+		HostLog("wide: highest address handed out 0x%llx (%llu bytes)", a + bytes, (unsigned long long)bytes);
 	}
 }
 #endif
@@ -84,14 +88,15 @@ extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD p
 #ifdef JET_WIDE
 	if (!address) {
 		MEM_ADDRESS_REQUIREMENTS where = {};
-		where.LowestStartingAddress = (void *)0x100000000ull;   // above 4 GB, in the window to 8 GB (host/xd3d.h's XAddr)
-		where.HighestEndingAddress = (void *)0x1FFFFFFFFull;
+		// anywhere above 4 GB, from the top of the address space down: the game's pointers are whole, with nothing assumed
+		// of their upper half but that it is not zero
+		where.LowestStartingAddress = (void *)0x100000000ull;
 		MEM_EXTENDED_PARAMETER parameter = {};
 		parameter.Type = MemExtendedParameterAddressRequirements;
 		parameter.Pointer = &where;
 		typedef void * (WINAPI * VirtualAlloc2Type)(HANDLE, void *, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER *, ULONG);
 		static VirtualAlloc2Type allocate = (VirtualAlloc2Type)GetProcAddress(GetModuleHandleA("kernelbase.dll"), "VirtualAlloc2");
-		void * got = allocate(GetCurrentProcess(), nullptr, bytes, type, protect, &parameter, 1);
+		void * got = allocate(GetCurrentProcess(), nullptr, bytes, type | MEM_TOP_DOWN, protect, &parameter, 1);
 		NoteLowest(got, bytes);
 		return got;
 	}

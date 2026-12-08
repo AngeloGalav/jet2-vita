@@ -74,8 +74,8 @@ struct Target {
 	UINT samples = 1;                          // multisampled when more (anti-aliasing): the targets as large as the screen
 	bool wide = false;
 };
-static std::unordered_map<DWORD, Target *> s_colourTargets;
-static std::map<std::pair<DWORD, unsigned long long>, Target *> s_depthTargets;
+static std::unordered_map<size_t, Target *> s_colourTargets;
+static std::map<std::pair<size_t, unsigned long long>, Target *> s_depthTargets;
 // Moves on when a target is made or let go: what a draw remembers of the targets (CurrentTargets, the textures of
 // Prepare) is of this.
 static unsigned s_targetEpoch = 1;
@@ -101,13 +101,43 @@ extern "C" int HostPlayerState(float * f, int * i);   // x64/edits.py
 extern "C" unsigned HostStateHash(unsigned * parts);   // x64/edits.py
 extern "C" void * HostWatchAlloc(SIZE_T bytes);   // host/watch.cpp
 extern "C" bool HostWatchFree(void * base);
-#ifdef JET_WIDE
-// A handle the game keeps is 32 bits (the Xbox's DWORD): a host object's address as its low half, the upper half being the
-// window the wide build serves memory from (host/lowmem.cpp): a stand-in until the game's handles are wide
-static void * HandleToPointer(size_t handle) { return handle ? (void *)(0x100000000ull | (DWORD)handle) : nullptr; }
-#else
-static void * HandleToPointer(size_t handle) { return (void *)handle; }
-#endif
+// The shader handles the game keeps are 32 bits (the Xbox's DWORD): an index into a table of the host's shader objects.
+// Index 0 is not used, so that a handle is never 0; a vertex shader's handle has bit 0 set, as Xbox D3D tells it from an
+// FVF code (the game and SetVertexShader test that bit); the objects are 16 bytes apart in the numbering, as they were in
+// memory, so the handles stay apart from the FVF codes' range and a pixel shader's handle is neither 0 nor odd.
+static SRWLOCK s_handleLock = SRWLOCK_INIT;
+static std::vector<void *> s_handleObjects(1);
+static std::vector<size_t> s_handleFree;
+static DWORD NewHandle(void * object, DWORD tag) {
+	AcquireSRWLockExclusive(&s_handleLock);
+	size_t index;
+	if (!s_handleFree.empty()) {
+		index = s_handleFree.back();
+		s_handleFree.pop_back();
+		s_handleObjects[index] = object;
+	} else {
+		index = s_handleObjects.size();
+		s_handleObjects.push_back(object);
+	}
+	ReleaseSRWLockExclusive(&s_handleLock);
+	return (DWORD)(index << 4) | tag;
+}
+static void * HandleObject(DWORD handle) {
+	size_t index = handle >> 4;
+	AcquireSRWLockShared(&s_handleLock);
+	void * object = index && index < s_handleObjects.size() ? s_handleObjects[index] : nullptr;
+	ReleaseSRWLockShared(&s_handleLock);
+	return object;
+}
+static void ForgetHandle(DWORD handle) {
+	size_t index = handle >> 4;
+	AcquireSRWLockExclusive(&s_handleLock);
+	if (index && index < s_handleObjects.size() && s_handleObjects[index]) {
+		s_handleObjects[index] = nullptr;
+		s_handleFree.push_back(index);
+	}
+	ReleaseSRWLockExclusive(&s_handleLock);
+}
 void HostWatchFrame();
 
 // The memory of textures and buffers. Blocks of 8 KB and more are write-watched, page aligned (64 KB, Windows's
@@ -127,7 +157,7 @@ static void ContiguousFree(void * memory) {
 
 struct Target;
 static void ShownForget(Target * t);   // the render scale's second back buffer, below
-static void ForgetTargets(DWORD data) {
+static void ForgetTargets(size_t data) {
 	auto it = s_colourTargets.find(data);
 	if (it != s_colourTargets.end()) {
 		Target * t = it->second;
@@ -143,7 +173,7 @@ static void ForgetTargets(DWORD data) {
 // Textures the game made to render into (D3DUSAGE_RENDERTARGET), by their memory: the scene goes into them, as the boost
 // effect draws it into a 512x512 and a 128x128 one and lays those over the screen. The graffiti editor's targets are
 // plain textures and stay as they are.
-static std::unordered_map<DWORD, bool> s_sceneTargets;
+static std::unordered_map<size_t, bool> s_sceneTargets;
 
 extern "C" volatile long g_hostHoldingLow;   // host/crt.cpp
 extern "C" void HostHoldLow();                // host/lowmem.cpp
@@ -203,7 +233,7 @@ static Target * ColourTarget(const XPixelContainer * surface) {
 	// anti-aliasing: every target of the back buffer's size has its samples, and shares its depth buffer
 	if (t->hostWidth == s_backWidth && t->hostHeight == s_backHeight && !g_options.authentic) t->samples = desc.samples = SamplesNow();
 	if (getenv("JSRF_TARGETLOG")) HostLogAddressSpace("before a target");
-	if (getenv("JSRF_TARGETLOG")) HostLog("colour target %08X: %ux%u, %u samples", surface->Data, t->hostWidth, t->hostHeight, desc.samples);
+	if (getenv("JSRF_TARGETLOG")) HostLog("colour target %zX: %ux%u, %u samples", surface->Data, t->hostWidth, t->hostHeight, desc.samples);
 	t->texture = g_gpu->CreateTexture(desc, nullptr);
 	if (!t->texture && desc.samples > 1) {
 		HostLog("render target %ux%u with %u samples failed: anti-aliasing off", t->hostWidth, t->hostHeight, desc.samples);
@@ -245,15 +275,15 @@ struct Bound {
 // The targets of the draws now: found once, and again when the game's surfaces or the targets change.
 static Bound CurrentTargets() {
 	static Bound bound;
-	static struct { const XPixelContainer * colour, * depth; DWORD colourData, colourFormat, colourSize, depthData; unsigned epoch; } of;
+	static struct { const XPixelContainer * colour, * depth; size_t colourData; DWORD colourFormat, colourSize; size_t depthData; unsigned epoch; } of;
 	const XPixelContainer * c = s_renderTarget, * d = s_depthStencil;
-	if (of.colour == c && of.depth == d && of.colourData == (DWORD)(size_t)c->Data && of.colourFormat == c->Format && of.colourSize == c->Size &&
-	    of.depthData == (d ? (DWORD)(size_t)d->Data : 0) && of.epoch == s_targetEpoch)
+	if (of.colour == c && of.depth == d && of.colourData == c->Data && of.colourFormat == c->Format && of.colourSize == c->Size &&
+	    of.depthData == (d ? d->Data : 0) && of.epoch == s_targetEpoch)
 		return bound;
 	bound = {};
 	bound.colour = ColourTarget(c);
 	if (d) bound.depth = DepthTarget(d, bound.colour->hostWidth, bound.colour->hostHeight, bound.colour->samples)->texture;
-	of = { c, d, (DWORD)(size_t)c->Data, c->Format, c->Size, d ? (DWORD)(size_t)d->Data : 0u, s_targetEpoch };
+	of = { c, d, c->Data, c->Format, c->Size, d ? d->Data : 0, s_targetEpoch };
 	return bound;
 }
 
@@ -305,7 +335,7 @@ static XHostResource * NewTexture(DWORD type, UINT width, UINT height, UINT dept
 	EncodeTexture(t, width, height, depth, levels, format, 0);
 	XTextureInfo info = XDecodeTexture(t);
 	t->memory = ContiguousAlloc(XTextureBytes(info));
-	t->Data = (DWORD)t->memory;
+	t->Data = (size_t)t->memory;
 	ForgetTargets(t->Data);
 	s_sceneTargets.erase(t->Data);
 	return t;
@@ -333,8 +363,8 @@ ULONG __stdcall D3DResource_Release(XResource * r) {
 		for (int i = 0; i < 4; i++)
 			if (s_textures[i] == (XPixelContainer *)r) s_textures[i] = nullptr;
 		if (host->memory) {
-			ForgetTargets((DWORD)host->memory);
-			s_sceneTargets.erase((DWORD)host->memory);
+			ForgetTargets((size_t)host->memory);
+			s_sceneTargets.erase((size_t)host->memory);
 			ContiguousFree(host->memory);
 		}
 		XHostResource * parent = host->parent;
@@ -359,7 +389,7 @@ DWORD __stdcall D3DResource_GetType(XResource * r) {
 }
 
 void __stdcall D3DResource_Register(XResource * r, void * base) {
-	r->Data += (DWORD)base;
+	r->Data += (size_t)base;
 	ForgetTargets(r->Data);
 	HostTextureTouched(r->Data);
 }
@@ -367,7 +397,7 @@ void __stdcall D3DResource_Register(XResource * r, void * base) {
 void * __stdcall D3D_AllocContiguousMemory(DWORD bytes, DWORD alignment) { return ContiguousAlloc(bytes, alignment); }
 
 void __stdcall D3D_FreeContiguousMemory(void * memory) {
-	ForgetTargets((DWORD)memory);
+	ForgetTargets((size_t)memory);
 	ContiguousFree(memory);
 }
 
@@ -391,7 +421,7 @@ HRESULT __stdcall D3DDevice_CreateImageSurface(UINT width, UINT height, DWORD fo
 static HRESULT NewBuffer(DWORD type, UINT bytes, XHostResource ** out) {
 	XHostResource * b = NewResource(type);
 	b->memory = ContiguousAlloc(bytes);
-	b->Data = (DWORD)b->memory;
+	b->Data = (size_t)b->memory;
 	b->Format = bytes;
 	*out = b;
 	return S_OK;
@@ -971,9 +1001,9 @@ static void NextScene();
 static float s_hdrPeak = 1000;   // the brightest the display shows, nits
 
 static void ForgetColourTargets() {
-	std::vector<DWORD> all;
+	std::vector<size_t> all;
 	for (auto & target : s_colourTargets) all.push_back(target.first);
-	for (DWORD data : all) ForgetTargets(data);
+	for (size_t data : all) ForgetTargets(data);
 }
 
 static gpu::Texture * s_hdrPicture, * s_hdrView;
@@ -1528,9 +1558,9 @@ static void ApplyDisplaySettings() {
 	}
 	s_depthTargets.clear();
 	s_targetEpoch++;
-	std::vector<DWORD> scenes;
+	std::vector<size_t> scenes;
 	for (auto & target : s_colourTargets) if (s_sceneTargets.count(target.first) || target.second->wide) scenes.push_back(target.first);
-	for (DWORD data : scenes) ForgetTargets(data);
+	for (size_t data : scenes) ForgetTargets(data);
 	ResizeSwapBuffers();
 	UpdateHdr();
 	HostSaveDisplayOptions();
@@ -1881,18 +1911,19 @@ extern "C" {
 HRESULT __stdcall D3DDevice_CreatePixelShader(const DWORD * definition, DWORD * handle) {
 	PixelShaderObject * shader = new PixelShaderObject;
 	memcpy(shader->definition, definition, sizeof shader->definition);
-	*handle = (DWORD)shader;
+	*handle = NewHandle(shader, 8);
 	return S_OK;
 }
 
 void __stdcall D3DDevice_DeletePixelShader(DWORD handle) {
-	PixelShaderObject * shader = (PixelShaderObject *)HandleToPointer(handle);
+	PixelShaderObject * shader = (PixelShaderObject *)HandleObject(handle);
 	if (shader && s_pixelShader == shader->definition) s_pixelShader = nullptr;
+	if (shader) ForgetHandle(handle);
 	delete shader;
 }
 
 void __stdcall D3DDevice_SetPixelShader(DWORD handle) {
-	PixelShaderObject * shader = (PixelShaderObject *)HandleToPointer(handle);
+	PixelShaderObject * shader = (PixelShaderObject *)HandleObject(handle);
 	s_pixelShader = shader ? shader->definition : nullptr;
 	if (shader) {
 		// the definition's leading words are the render states of the same order
@@ -2027,7 +2058,7 @@ static void LayoutFromFvf(DWORD fvf, VertexLayout & layout) {
 }
 
 static VertexShaderObject * CurrentProgramObject() {
-	return (s_vertexHandle & 1) ? (VertexShaderObject *)HandleToPointer(s_vertexHandle - 1) : nullptr;
+	return (s_vertexHandle & 1) ? (VertexShaderObject *)HandleObject(s_vertexHandle - 1) : nullptr;
 }
 
 static const VertexLayout & CurrentLayout() {
@@ -2054,12 +2085,14 @@ HRESULT __stdcall D3DDevice_CreateVertexShader(const DWORD * declaration, const 
 		shader->id = hash;
 		shader->constantCount = ProgramConstantCount(shader->program.data(), length);
 	}
-	*handle = (DWORD)shader | 1;
+	*handle = NewHandle(shader, 0) | 1;
 	return S_OK;
 }
 
 void __stdcall D3DDevice_DeleteVertexShader(DWORD handle) {
-	VertexShaderObject * shader = (VertexShaderObject *)HandleToPointer(handle - 1);
+	VertexShaderObject * shader = (VertexShaderObject *)HandleObject(handle - 1);
+	if (!shader) return;
+	ForgetHandle(handle - 1);
 	if (s_vertexHandle == handle) s_vertexHandle = 2;
 	shader->~VertexShaderObject();
 	AlignedFree(shader);
@@ -2595,7 +2628,8 @@ static void DumpDraw(const VertexShaderObject * program, const uint32_t * fixed,
 // epochs): a draw's four stages are then looked up without the texture cache's table.
 struct TextureMemo {
 	const XPixelContainer * texture;
-	DWORD data, format, size;
+	size_t data;
+	DWORD format, size;
 	unsigned textureEpoch, targetEpoch;
 	bool found;
 	HostTexture host;
@@ -3618,7 +3652,7 @@ static uint64_t Sample(const void * data, size_t bytes) {
 uint32_t HostWatchGeneration(const void * data, SIZE_T bytes);   // host/watch.cpp
 
 struct GeometryKey {
-	DWORD indices, vertices;   // the game's index data (0 for a draw without) and the data of stream 0
+	size_t indices, vertices;   // the game's index data (0 for a draw without) and the data of stream 0
 	uint64_t layout;           // the vertex shader object (its serial, odd) or the FVF (even)
 	UINT count, first;         // the indices (or vertices) drawn; the first vertex, or the base of the indices
 	UINT stride, type;
@@ -3626,7 +3660,7 @@ struct GeometryKey {
 };
 struct GeometryKeyHash {
 	size_t operator()(const GeometryKey & k) const {
-		uint64_t h = Mix(k.indices | (uint64_t)k.vertices << 32);
+		uint64_t h = Mix(k.indices ^ Mix(k.vertices));
 		h = Mix(h ^ k.layout);
 		h = Mix(h ^ (k.count | (uint64_t)k.first << 32));
 		return (size_t)Mix(h ^ (k.stride | (uint64_t)k.type << 32));
@@ -3697,7 +3731,7 @@ static bool DrawKept(DWORD type, UINT count, const WORD * indices, UINT first) {
 	const XResource * buffer = s_streams[0].buffer;
 	UINT stride = s_streams[0].stride;
 	if (layout.streams != 1 || !buffer || !stride) return false;
-	GeometryKey key = { (DWORD)(size_t)indices, buffer->Data, (s_vertexHandle & 1) ? CurrentProgramObject()->serial << 1 | 1 : (uint64_t)s_vertexHandle << 1,
+	GeometryKey key = { (size_t)indices, buffer->Data, (s_vertexHandle & 1) ? CurrentProgramObject()->serial << 1 | 1 : (uint64_t)s_vertexHandle << 1,
 	                    count, first, stride, type };
 	GeometryEntry & e = s_geometry[key];
 	e.frame = s_drawFrame;

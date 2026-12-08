@@ -406,7 +406,8 @@ static bool CreateReplacement(const XTextureInfo & info, uint64_t hash, gpu::Tex
 }
 
 struct CacheKey {
-	DWORD data, format, size;
+	size_t data;
+	DWORD format, size;
 	bool operator==(const CacheKey & o) const { return data == o.data && format == o.format && size == o.size; }
 };
 struct CacheHash {
@@ -426,7 +427,7 @@ struct CacheEntry {
 };
 static std::unordered_map<CacheKey, CacheEntry, CacheHash> s_cache;
 
-void HostTextureTouched(DWORD data) {
+void HostTextureTouched(size_t data) {
 	g_textureEpoch++;
 	for (auto & [key, entry] : s_cache)
 		if (key.data == data) entry.checked = 0, entry.written = ~0u;   // hashed again, written or not

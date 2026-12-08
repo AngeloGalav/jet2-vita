@@ -2423,15 +2423,17 @@ WIDE = {
         ('(((DWORD)this + 0x13) & 0xFFFFFFF0)', '(((size_t)this + 0x13) & ~(size_t)0xF)'),
         ('(((DWORD)this->stateStorage + 15) & ~15)', '(((size_t)this->stateStorage + 15) & ~(size_t)15)'),
         ('SetWorldMatrix_MAYBE(DWORD matrix) {\n\tg_drawGraphics->setTransform(7, (D3DMATRIX *)matrix);', 'SetWorldMatrix_MAYBE(D3DMATRIX * matrix) {\n\tg_drawGraphics->setTransform(7, matrix);'),
-        ('CBufferEntryList::SetMemory(DWORD vertexData, DWORD indexData) {', 'CBufferEntryList::SetMemory(void * vertexData, DWORD indexData) {'),
+        ('CBufferEntryList::SetMemory(DWORD vertexData, DWORD indexData) {', 'CBufferEntryList::SetMemory(void * vertexData, void * indexData) {'),
     ],
     'MUSASHI/CBufferEntryList.hpp': [
         ('SetWorldMatrix_MAYBE(DWORD matrix);', 'SetWorldMatrix_MAYBE(D3DMATRIX * matrix);'),
-        ('SetMemory(DWORD vertexData, DWORD indexData);', 'SetMemory(void * vertexData, DWORD indexData);'),
+        ('SetMemory(DWORD vertexData, DWORD indexData);', 'SetMemory(void * vertexData, void * indexData);'),
         ('DWORD vertexMemory;  ', 'void * vertexMemory;'),
+        ('DWORD indexMemory;  ', 'void * indexMemory;'),
     ],
     'MUSASHI/CMGameGL.hpp': [
         ('DWORD vertexMemory;', 'void * vertexMemory;'),
+        ('DWORD indexMemory;', 'void * indexMemory;'),
         ('virtual DWORD   __stdcall getManyThings(UINT type, void * outOrIndex);', 'virtual size_t  __stdcall getManyThings(UINT type, size_t outOrIndex);'),
         ('LoadTexture(UINT slot, TextureDesc * desc);', 'LoadTexture(size_t slot, TextureDesc * desc);'),
         ('CreateVertexShader(DWORD declaration, DWORD * function,', 'CreateVertexShader(size_t declaration, DWORD * function,'),
@@ -2613,6 +2615,7 @@ WIDE = {
     'MUSASHI/MGameGL.cpp': [
         ('extern DWORD g_device;', 'extern D3DDevice * g_device;'),
         ('D3DResource_Register(vertexBuffer, (PVOID)desc->vertexMemory);', 'D3DResource_Register(vertexBuffer, desc->vertexMemory);'),
+        ('indexBuffer->Data = desc->indexMemory;', 'indexBuffer->Data = (size_t)desc->indexMemory;'),
         ('(BYTE *)(((DWORD)mem + 0x1F) & 0xFFFFFFE0);\n\t\t\t\tReadBytes((HANDLE)desc->data, aligned, size);\n\t\t\t\tSwizzleLevel((BYTE *)rect', '(BYTE *)(((size_t)mem + 0x1F) & ~(size_t)0x1F);\n\t\t\t\tReadBytes((HANDLE)desc->data, aligned, size);\n\t\t\t\tSwizzleLevel((BYTE *)rect'),
         ('(BYTE *)(((DWORD)mem + 0x1F) & 0xFFFFFFE0);\n\t\t\tReadBytes((HANDLE)desc->data, aligned, size);\n\t\t\tSwizzleLevel((BYTE *)box', '(BYTE *)(((size_t)mem + 0x1F) & ~(size_t)0x1F);\n\t\t\tReadBytes((HANDLE)desc->data, aligned, size);\n\t\t\tSwizzleLevel((BYTE *)box'),
         ('(BYTE *)(((UINT)mem + 0x1F) & 0xFFFFFFE0);', '(BYTE *)(((size_t)mem + 0x1F) & ~(size_t)0x1F);'),

@@ -346,10 +346,11 @@ def xdk64_headers():
         texts[name], n = re.subn(old, new, texts[name], count=1)
         if not n:
             sys.exit(f'xdk64: {name} has no {old[:40]!r}')
-    if WIDE:   # (D3DAddr: x64/wide/ptr32.h)
-        texts['D3D8.h'], n = re.subn(r'    DWORD Data;             // Offset to the data held by this resource', '    D3DAddr Data;           // Offset to the data held by this resource', texts['D3D8.h'], count=1)
-        if not n:
-            sys.exit('xdk64: D3D8.h has no D3DResource::Data')
+    # D3DResource::Data is the address of the resource's memory (the offset of it until the resource is registered): as wide
+    # as a pointer (host/xd3d.h's XResource is the host's twin)
+    texts['D3D8.h'], n = re.subn(r'    DWORD Data;             // Offset to the data held by this resource', '    SIZE_T Data;            // Offset to the data held by this resource', texts['D3D8.h'], count=1)
+    if not n:
+        sys.exit('xdk64: D3D8.h has no D3DResource::Data')
     XDK64.mkdir(parents=True, exist_ok=True)
     for name, text in texts.items():
         to = XDK64 / name

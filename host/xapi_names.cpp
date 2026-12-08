@@ -1,5 +1,6 @@
 // The Win32 names whose paths are Xbox paths. This unit does not see windows.h, whose declarations are imports: the
 // game's references bind to these definitions, which hand over to files.cpp.
+#include <stddef.h>
 extern "C" {
 
 void * __stdcall HostCreateFile(const char *, unsigned, unsigned, void *, unsigned, unsigned, void *);
@@ -15,16 +16,16 @@ void * __stdcall HostCreateThread(void *, unsigned, void *, void *, unsigned, un
 unsigned __stdcall HostInputGetState(void *, void *);
 unsigned __stdcall HostInputGetCapabilities(void *, void *);
 unsigned __stdcall HostInputSetState(void *, void *);
-void * __stdcall HostVirtualAlloc(void *, unsigned, unsigned, unsigned);
-int __stdcall HostVirtualFree(void *, unsigned, unsigned);
+void * __stdcall HostVirtualAlloc(void *, size_t, unsigned, unsigned);
+int __stdcall HostVirtualFree(void *, size_t, unsigned);
 void * __stdcall HostHeapAlloc(void *, unsigned, unsigned);
 int __stdcall HostHeapFree(void *, unsigned, void *);
 
 // The game's large blocks are write-watched (watch.cpp), so its textures are hashed only when written.
-void * __stdcall VirtualAlloc(void * address, unsigned bytes, unsigned type, unsigned protect) {
+void * __stdcall VirtualAlloc(void * address, size_t bytes, unsigned type, unsigned protect) {
 	return HostVirtualAlloc(address, bytes, type, protect);
 }
-int __stdcall VirtualFree(void * address, unsigned bytes, unsigned type) { return HostVirtualFree(address, bytes, type); }
+int __stdcall VirtualFree(void * address, size_t bytes, unsigned type) { return HostVirtualFree(address, bytes, type); }
 void * __stdcall HeapAlloc(void * heap, unsigned flags, unsigned bytes) { return HostHeapAlloc(heap, flags, bytes); }
 int __stdcall HeapFree(void * heap, unsigned flags, void * p) { return HostHeapFree(heap, flags, p); }
 #if defined(_WIN64) || !defined(_WIN32)
