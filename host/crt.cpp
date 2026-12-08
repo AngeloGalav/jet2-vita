@@ -46,7 +46,11 @@ extern "C" {
 void __real_free(void * p);
 void * __real_realloc(void * p, size_t bytes);
 }
+#ifdef JET_WIDE
+static bool Foreign(void * p) { return !HostOwns(p); }
+#else
 static bool Foreign(void * p) { return (char *)p < p32_arena || (char *)p >= p32_arena + P32_ARENA_BYTES; }
+#endif
 #else
 static bool Foreign(void *) { return false; }
 #endif

@@ -406,6 +406,7 @@ def posix_command(target, suffix, flags):
     """clang's command for a unit of the game on another system: the language as build.py's clang-cl has it for
     Windows, and VC7's flags of the unit (as x64_flags made them) in clang's words."""
     own = []
+    wide = [f'-I{X64_FUNCS / "wide"}'] if WIDE else []   # --wide: its ptr32.h is found before x64/include's
     for f in flags:
         own += {'/O2': ['-O2'], '/O1': ['-Os'], '/Ob0': ['-fno-inline'], '/Ob1': ['-finline-hint-functions'],
                 '/Zp4': ['-fpack-struct=4']}.get(f, [])
@@ -413,7 +414,7 @@ def posix_command(target, suffix, flags):
             '-c', '-g', '-fPIC', *(['-std=gnu++17', '-stdlib=libc++'] if suffix == '.cpp' else ['-std=gnu99']),
             '-fms-extensions', '-fms-compatibility', '-fms-compatibility-version=19.40', '-fdeclspec', '-fshort-wchar',
             '-Xclang', '-fno-wchar', '-mms-bitfields', *[f[len('/clang:'):] for f in CLANG_CL], '-ferror-limit=30', *own,
-            '-include', 'posix.h', '-include', 'ptr32.h', f'-I{X64_FUNCS / "posix"}', f'-I{X64_FUNCS / "include"}',
+            '-include', 'posix.h', '-include', 'ptr32.h', *wide, f'-I{X64_FUNCS / "posix"}', f'-I{X64_FUNCS / "include"}',
             '-idirafter', str(XDK64)]
 
 
@@ -452,7 +453,7 @@ def compile_game(env, clang=False, based=False, target=None):
     its static data rewritten between them (tools/p32ir.py). With based, the step between is tools/p32pass: the
     32-bit pointers are offsets from the host's bases in place of addresses. With target, the objects are another
     system's (SYSROOTS), and based."""
-    out = BUILD / ('wide/obj' if WIDE else f'obj-{target}' if target else 'obj-based' if based else 'obj-clang' if clang else 'obj')
+    out = BUILD / (f'wide/obj-{target}' if WIDE and target else 'wide/obj' if WIDE else f'obj-{target}' if target else 'obj-based' if based else 'obj-clang' if clang else 'obj')
     to = (lambda path: ['-o', str(path)]) if target else (lambda path: [f'/Fo{path}'])
     p32pass = build_p32pass(env) if based else None
     out.mkdir(parents=True, exist_ok=True)
@@ -493,6 +494,15 @@ def compile_game(env, clang=False, based=False, target=None):
         key = digest.hexdigest()
         if based:
             return build_based(unit, rel, obj, key, command)
+        if target:   # --wide with a target: clang's code generation of the unit as it is, no p32pass
+            if obj.exists() and stamp.exists() and stamp.read_text() == key:
+                return obj, False
+            r = subprocess.run([*command, *to(obj), str(unit)], cwd=unit.parent, env=cl_env, capture_output=True, text=True, errors='replace')
+            if r.returncode:
+                obj.unlink(missing_ok=True)
+                return f'{rel}:\n{(r.stdout + r.stderr)[-3000:]}', False
+            stamp.write_text(key)
+            return obj, True
         if obj.exists() and stamp.exists() and stamp.read_text() == key:
             return obj, False
         if unit.suffix == '.asm':
@@ -683,12 +693,12 @@ def virtual_aliases():
 def link_posix(env, target, objs):
     """The host's units for another system and the link: jsrf in the repository root."""
     sysroot = SYSROOTS[target]
-    out = BUILD / f'host-{target}'
-    out.mkdir(exist_ok=True)
-    p32pass = build_p32pass(env)
+    out = BUILD / (f'wide/host-{target}' if WIDE else f'host-{target}')
+    out.mkdir(parents=True, exist_ok=True)
+    p32pass = None if WIDE else build_p32pass(env)
     clang = [str(CLANG / 'clang++.exe'), f'--target={target}', f'--sysroot={sysroot}', '-stdlib=libc++']
     common = [*clang, '-c', '-g', '-O2', '-fPIC', '-std=c++20', '-fms-extensions', '-fdeclspec', '-ffp-contract=off', '-w',
-              '-ferror-limit=40', '-DP32_BASED', '-DNOMINMAX', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"',
+              '-ferror-limit=40', *(['-DJET_WIDE'] if WIDE else ['-DP32_BASED']), '-DNOMINMAX', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"',
               f'-I{HOST / "posix"}', f'-I{HOST}']
     headers = max(p.stat().st_mtime for p in [*HOST.glob('*.h'), *(HOST / 'posix').glob('*.h')])
     sources = [s for s in sorted(HOST.glob('*.cpp')) if s.name not in WINDOWS_ONLY] + sorted((HOST / 'posix').glob('*.cpp'))
@@ -698,7 +708,7 @@ def link_posix(env, target, objs):
         obj = out / (('posix_' if src.parent.name == 'posix' else '') + src.stem + '.o')
         if obj.exists() and obj.stat().st_mtime >= max(src.stat().st_mtime, headers):
             return obj
-        if src.parent.name == 'posix' and src.name in POSIX_NATIVE:
+        if WIDE or (src.parent.name == 'posix' and src.name in POSIX_NATIVE):   # --wide: nothing is converted
             r = subprocess.run([*common, '-o', str(obj), str(src)], capture_output=True, text=True, errors='replace')
         else:
             ir, bc = obj.with_suffix('.ll'), obj.with_suffix('.bc')
@@ -735,7 +745,7 @@ def link_posix(env, target, objs):
     # The first definition of a name is the one linked, and the host's units come first: the host has its own of
     # some functions the game defines. malloc and free are the host's (crt.cpp) for the program's own objects, and
     # the C library's for the system's libraries.
-    exe = PORT / 'jsrf'
+    exe = PORT / ('jsrf_wide' if WIDE else 'jsrf')
     link = [*clang, '-fuse-ld=lld', '-static-libstdc++', '-o', str(exe), '-Wl,--allow-multiple-definition', '-Wl,--error-limit=0', '-Wl,--no-demangle',
             *[f'-Wl,--wrap={n}' for n in ('malloc', 'free', 'calloc', 'realloc')]]
     libs = ['-lSDL3', '-lvulkan', '-lssl', '-lcrypto', '-lm']
@@ -791,8 +801,8 @@ def link_posix(env, target, objs):
         if s.returncode:
             sys.exit(s.stderr[-3000:])
         r = run_link([*extra, str(out / 'missing.o')])
-    (BUILD / f'link-{target}.log').write_text(r.stderr)
-    (BUILD / f'stubbed-{target}.txt').write_text('\n'.join(missing))
+    (out / f'link-{target}.log' if WIDE else BUILD / f'link-{target}.log').write_text(r.stderr)
+    (out / f'stubbed-{target}.txt' if WIDE else BUILD / f'stubbed-{target}.txt').write_text('\n'.join(missing))
     if r.returncode:
         print('\n'.join(r.stderr.splitlines()[-40:]))
         sys.exit(1)
@@ -889,15 +899,15 @@ def main():
     parser.add_argument('--wide', action='store_true', help='64-bit Windows with no __ptr32 marking: native pointers everywhere, the game above 4 GB (jsrf_wide.exe, build/wide)')
     args = parser.parse_args()
     if args.wide:
-        if args.clang or args.based or args.target:
-            sys.exit('--wide is its own build: with MSVC, without --clang, --based and --target')
+        if args.clang or args.based:
+            sys.exit('--wide is its own build: with MSVC (or, with --target, clang), without --clang and --based')
         global WIDE, OUT, EXE
         global XDK64
         WIDE, OUT, EXE, XDK64 = True, BUILD / 'wide', 'jsrf_wide.exe', BUILD / 'wide/xdk64'
         args.no_x86 = True
         OUT.mkdir(parents=True, exist_ok=True)
-    args.based |= bool(args.target)
-    args.clang |= args.based
+    args.based |= bool(args.target) and not args.wide
+    args.clang |= args.based or (args.wide and bool(args.target))
     based = args.based
     build_x86_too = not args.no_x86
     if args.xdk:

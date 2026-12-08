@@ -39,11 +39,30 @@ namespace {
 // used: an offset below 64 KB is a number, not a pointer (p32.h).
 
 const size_t PIECE = 0x10000;
+#ifdef JET_WIDE
+// The wide build (build.py --wide, JET_WIDE): no arena. Each run of pieces is a mapping of its own, wherever the
+// system puts it (above 4 GB, from the top of the address space down). Which pieces are the game's is two bitmaps
+// over the 47 bits of address (mapped when first used): one bit a piece that is taken, one at each run's first.
+const uint64_t PIECES = 1ull << (47 - 16);
+uint8_t * s_taken;   // PIECES bits
+uint8_t * s_first;   // PIECES bits
+uint32_t s_from = 1;
+pthread_mutex_t s_pagesLock = PTHREAD_MUTEX_INITIALIZER;
+
+bool Bit(const uint8_t * map, uint64_t piece) { return map && piece < PIECES && (__atomic_load_n(&map[piece >> 3], __ATOMIC_RELAXED) >> (piece & 7) & 1); }
+void SetBits(uint8_t * map, uint64_t piece, uint64_t count, bool on) {
+	for (uint64_t i = piece; i < piece + count; i++) {
+		if (on) __atomic_fetch_or(&map[i >> 3], (uint8_t)(1u << (i & 7)), __ATOMIC_RELAXED);
+		else __atomic_fetch_and(&map[i >> 3], (uint8_t)~(1u << (i & 7)), __ATOMIC_RELAXED);
+	}
+}
+#else
 const uint32_t PIECES = (uint32_t)(P32_ARENA_BYTES / PIECE);
 uint32_t s_run[PIECES];     // at a run's first piece, its length in pieces
 uint8_t s_taken[PIECES];
 uint32_t s_from = 1;        // where the search starts
 pthread_mutex_t s_pagesLock = PTHREAD_MUTEX_INITIALIZER;
+#endif
 
 struct Locked {
 	pthread_mutex_t * lock;
@@ -57,6 +76,63 @@ struct Locked {
 	}
 };
 
+#ifdef JET_WIDE
+void Reserve() {
+	if (s_first) return;
+	const size_t BYTES = (size_t)PIECES / 8;
+	void * taken = mmap(nullptr, BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	void * first = mmap(nullptr, BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if (taken == MAP_FAILED || first == MAP_FAILED) {
+		fprintf(stderr, "no room for the maps of the game's memory (%d)\n", errno);
+		_exit(3);
+	}
+	s_taken = (uint8_t *)taken;
+	__atomic_store_n(&s_first, (uint8_t *)first, __ATOMIC_RELEASE);
+}
+
+bool InArena(const void * address) { return Bit(s_taken, (uint64_t)(uintptr_t)address >> 16); }
+extern "C" bool HostOwns(const void * address) { return InArena(address); }
+
+// the bytes of the run that starts at base, 0 when none does
+size_t RunBytes(const void * base) {
+	uint64_t piece = (uint64_t)(uintptr_t)base >> 16;
+	if ((uintptr_t)base & (PIECE - 1) || !Bit(s_first, piece)) return 0;
+	uint64_t end = piece + 1;
+	while (Bit(s_taken, end) && !Bit(s_first, end)) end++;
+	return (size_t)(end - piece) * PIECE;
+}
+
+// The lowest and the highest address handed out (logged when either goes further, by more than a megabyte)
+void Note(void * p, size_t bytes) {
+	static volatile unsigned long long lowest = ~0ull, highest = 0;
+	unsigned long long a = (unsigned long long)(uintptr_t)p;
+	bool low = a + (1ull << 20) < lowest, high = a + bytes > highest + (1ull << 20);
+	if (low) lowest = a;
+	if (high) highest = a + bytes;
+	if (low) HostLog("wide: lowest address handed out 0x%llx (%llu bytes)", a, (unsigned long long)bytes);
+	if (high) HostLog("wide: highest address handed out 0x%llx (%llu bytes)", a + bytes, (unsigned long long)bytes);
+}
+
+void * TakePages(size_t bytes) {
+	size_t size = (bytes + PIECE - 1) & ~(PIECE - 1);
+	if (!size || size > ((size_t)1 << 40)) return nullptr;
+	char * base;
+	{
+	Locked locked(&s_pagesLock);
+	Reserve();
+	char * raw = (char *)mmap(nullptr, size + PIECE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if (raw == MAP_FAILED) return nullptr;
+	base = (char *)(((uintptr_t)raw + PIECE - 1) & ~(uintptr_t)(PIECE - 1));
+	if (base > raw) munmap(raw, (size_t)(base - raw));
+	if (base + size < raw + size + PIECE) munmap(base + size, (size_t)(raw + size + PIECE - (base + size)));
+	uint64_t piece = (uint64_t)(uintptr_t)base >> 16;
+	SetBits(s_taken, piece, size / PIECE, true);
+	SetBits(s_first, piece, 1, true);
+	}
+	Note(base, size);   // (outside the lock: logging may allocate)
+	return base;
+}
+#else
 void Reserve() {
 	if (p32_arena) return;
 	void * arena = mmap(nullptr, P32_ARENA_BYTES, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -68,6 +144,8 @@ void Reserve() {
 }
 
 bool InArena(const void * address) { return (const char *)address >= p32_arena && (const char *)address < p32_arena + P32_ARENA_BYTES; }
+
+size_t RunBytes(const void * base) { return InArena(base) ? (size_t)s_run[((const char *)base - p32_arena) / PIECE] * PIECE : 0; }
 
 void * TakePages(size_t bytes) {
 	uint32_t count = (uint32_t)((bytes + PIECE - 1) / PIECE);
@@ -95,7 +173,21 @@ void * TakePages(size_t bytes) {
 	return nullptr;
 }
 
+#endif
+
 // The pages go back to the system, and are zeros when the address space is handed out again.
+#ifdef JET_WIDE
+bool GivePages(void * base) {
+	Locked locked(&s_pagesLock);
+	size_t bytes = RunBytes(base);
+	if (!bytes) return false;
+	uint64_t piece = (uint64_t)(uintptr_t)base >> 16;
+	SetBits(s_first, piece, 1, false);
+	SetBits(s_taken, piece, bytes / PIECE, false);
+	munmap(base, bytes);
+	return true;
+}
+#else
 bool GivePages(void * base) {
 	Locked locked(&s_pagesLock);
 	size_t first = ((char *)base - p32_arena) / PIECE;
@@ -107,6 +199,7 @@ bool GivePages(void * base) {
 	if (first < s_from) s_from = (uint32_t)first;
 	return true;
 }
+#endif
 
 // ---- the arena's heap --------------------------------------------------------------------------------------------------
 //
@@ -253,7 +346,7 @@ void * KernelVirtualAlloc(void * address, SIZE_T bytes, DWORD type, DWORD protec
 
 BOOL KernelVirtualFree(void * address, SIZE_T bytes, DWORD type) {
 	if (type & MEM_RELEASE) {
-		if (InArena(address) && s_run[((char *)address - p32_arena) / PIECE]) WideBlockFreed(address, (size_t)s_run[((char *)address - p32_arena) / PIECE] * PIECE);
+		if (size_t run = RunBytes(address)) WideBlockFreed(address, run);
 		return GivePages(address);
 	}
 	if (!InArena(address)) return FALSE;
@@ -272,7 +365,11 @@ BOOL VirtualProtect(void * address, SIZE_T bytes, DWORD protect, DWORD * old) {
 }
 
 static bool Mapped(const void * address) {
+#ifdef JET_WIDE
+	if (InArena(address)) return true;
+#else
 	if (InArena(address)) return s_taken[((const char *)address - p32_arena) / PIECE] != 0;
+#endif
 	void * page = (void *)((uintptr_t)address & ~(uintptr_t)4095);
 #ifdef __APPLE__
 	char in;
@@ -369,14 +466,18 @@ extern void (* const s_constructorsLast[])() __asm("section$end$__DATA$__p32init
 extern "C" const char s_imageFirst __asm("__mh_execute_header");
 #else
 extern "C" {
+#ifndef JET_WIDE
 extern const void * const __start_p32fix[], * const __stop_p32fix[];
 extern void (* const __start_p32init[])(), (* const __stop_p32init[])();
+#endif
 extern const char __executable_start, _end;
 }
+#ifndef JET_WIDE
 #define s_fixupsFirst __start_p32fix
 #define s_fixupsLast __stop_p32fix
 #define s_constructorsFirst __start_p32init
 #define s_constructorsLast __stop_p32init
+#endif
 #endif
 
 // Before any constructor of the program's: the bases are set and the tables' pointers filled in, so the host's own
@@ -386,6 +487,11 @@ __attribute__((constructor(101))) static void Bases() {
 		Locked locked(&s_pagesLock);
 		Reserve();
 	}
+#ifdef JET_WIDE
+	p32_image = (char *)&__executable_start;   // (for the crash log's offsets)
+	p32_image_bytes = (uint64_t)(&_end - &__executable_start);
+	return;
+#endif
 #ifdef __APPLE__
 	p32_image = (char *)&s_imageFirst;
 	p32_image_bytes = 0x7FFF0000;   // the image's segments follow its header
@@ -393,7 +499,9 @@ __attribute__((constructor(101))) static void Bases() {
 	p32_image = (char *)&__executable_start;
 	p32_image_bytes = (uint64_t)(&_end - &__executable_start);
 #endif
+#ifndef JET_WIDE
 	for (const void * const * at = s_fixupsFirst; at + 1 < s_fixupsLast; at += 2) *(uint32_t *)at[0] = P32Encode(at[1]);
+#endif
 }
 
 int game_main();   // the game's main (x64/include/posix.h)
@@ -443,6 +551,11 @@ _HostCallOnStack:
 )");
 #endif
 
+#ifdef JET_WIDE
+// The game's constructors are the program's own (no section of them), run before main; main runs the game on the
+// thread's own stack
+int main() { return game_main(); }
+#else
 static DWORD Game(void *) {
 	for (void (* const * constructor)() = s_constructorsFirst; constructor < s_constructorsLast; constructor++) (*constructor)();
 	return (DWORD)game_main();
@@ -457,3 +570,4 @@ int main() {
 	HostCallOnStack(stack + STACK_BYTES - 64, Game, nullptr, &result);
 	return (int)result;
 }
+#endif

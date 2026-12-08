@@ -31,6 +31,11 @@ inline uint32_t P32Encode(const void * pointer) {
 	if (address + 0x10000 < 0x100010000ull) return (uint32_t)address;
 	return p32_bad((void *)pointer);
 }
+#elif defined(JET_WIDE)
+// The wide builds (build.py --wide): the game's pointers are native, whole; nothing is converted
+inline void * P32Decode(uintptr_t value) { return (void *)value; }
+inline uintptr_t P32Encode(const void * pointer) { return (uintptr_t)pointer; }
+extern "C" bool HostOwns(const void * address);   // host/posix/memory.cpp: is the address in memory the game's allocations were made of
 #else
 inline void * P32Decode(uint32_t value) { return (void *)(uintptr_t)value; }
 inline uint32_t P32Encode(const void * pointer) { return (uint32_t)(uintptr_t)pointer; }
