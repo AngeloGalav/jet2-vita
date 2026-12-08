@@ -87,7 +87,7 @@ void wxci_wait(void)
 
 // Address: 0x00140190
 // Status: matching
-void wxci_call_errfn(Sint32 code, const char *msg)
+void wxci_call_errfn(void *code, const char *msg)
 {
 	if (wxg_ci_err_func != 0)
 		wxg_ci_err_func(wxg_ci_err_obj, msg, code);
@@ -269,7 +269,7 @@ Sint32 wxCiReqRd(WXCI *h, Sint32 nsct, void *buf)
 			wxci_call_errfn(0, "E0109152:illegal seek position.");
 			return 0;
 		}
-		if (((Sint32)buf & 3) != 0) {
+		if (((size_t)buf & 3) != 0) {
 			wxci_call_errfn(0, "E0109153:illegal buffer alignment.");
 			return 0;
 		}
@@ -409,7 +409,7 @@ Uint32 wxci_filesize_lower(const char *fname)
 Sint32 wxci_start_trans(WXCI *h)
 {
 	Sint32 r;
-	Uint32 nread;
+	DWORD nread;
 	wxCrsLock();
 	h->started = 0;
 	h->busy = 1;
@@ -495,7 +495,7 @@ WXCI *wxCiOpen(const char *fname, Sint32 unused, Sint32 rw)
 		hf = wxci_get_finfo(path, &size);
 		if (hf == 0) {
 			wsprintf(wxci_err_str, "E0109141:'%s' is not in cache.(wxCiOpen)", path);
-			wxci_call_errfn((Sint32)hf, wxci_err_str);
+			wxci_call_errfn(hf, wxci_err_str);
 		} else {
 			h->incache = 1;
 			goto opened;
