@@ -615,7 +615,7 @@ extern "C" unsigned HostStateHash(unsigned * parts) {
 	parts[1] = 2166136261u;
 	for (int g = 0; g < GLOBAL_CNT; g++) {
 		if (g >= eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER && g < eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + 4) continue;   // addresses
-		DWORD value = g_lpActMan->GetGlobal((eGLOBAL)g);
+		DWORD value = g_lpActMan->GetGlobalPointer((eGLOBAL)g) ? 1 : g_lpActMan->GetGlobal((eGLOBAL)g);   // a pointer is an address too: only that there is one
 		parts[1] = HashWords(parts[1], &value, sizeof value);
 	}
 	parts[2] = 2166136261u;

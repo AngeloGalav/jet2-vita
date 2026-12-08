@@ -842,7 +842,7 @@ void CMission::RankByFlags() {
 				member->inputRecord = NULL;
 				member->path = path;
 				child->perPlayer[index] = *member;
-				g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + index), (DWORD)member);
+				g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + index), member);
 				g_lpActMan->SetGlobal((eGLOBAL)(205 + index), 1);
 			}
 		}
@@ -1051,7 +1051,7 @@ void CMission::RankByTags() {
 				member->inputRecord = NULL;
 				member->path = path;
 				child->perPlayer[index] = *member;
-				g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + index), (DWORD)member);
+				g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + index), member);
 				g_lpActMan->SetGlobal((eGLOBAL)(205 + index), 1);
 			}
 		}
@@ -1147,7 +1147,7 @@ void CMission::endTestRun_3() {
 		vCopy(&member->startPosMaybe, &coord->startPos);
 		vCopy(&member->startAngleX, coord->startAngles);
 	}
-	g_lpActMan->SetGlobal(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER, (DWORD)&includesPosAndAngles);
+	g_lpActMan->SetGlobalPointer(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER, &includesPosAndAngles);
 	g_lpActMan->SetGlobal(eGLOBAL_ENDPOS, 0);
 	CPlayerInput * state = (CPlayerInput *)g_lpActMan->GetAction(eACTID_SOMEPLAYERSTATE_MIN);
 	if (state != NULL) {
@@ -1679,7 +1679,7 @@ void CMission::victoryDance_5() {
 			vCopy(&member->startPosMaybe, &coord->startPos);
 			vCopy(&member->startAngleX, coord->startAngles);
 		}
-		g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + slot), (DWORD)member);
+		g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + slot), member);
 		g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_ENDPOS + slot), 0);
 		CPlayer * player = (CPlayer *)g_lpActMan->GetAction(state->childActID);
 		if (player != NULL) {
@@ -1801,7 +1801,7 @@ void CMission::ResultsStep1() {
 					vCopy(&member->startPosMaybe, &coord->startPos);
 					vCopy(&member->startAngleX, coord->startAngles);
 				}
-				g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + slot), (DWORD)member);
+				g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + slot), member);
 				g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_ENDPOS + slot), 0);
 				PlayerCamera * camera = (PlayerCamera *)g_lpActMan->GetAction(state->cameraActID);
 				if (camera != NULL) {
@@ -1924,7 +1924,7 @@ void CMission::ResultsStep2() {
 					vCopy(&member->startPosMaybe, &coord->startPos);
 					vCopy(&member->startAngleX, coord->startAngles);
 				}
-				g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + slot), (DWORD)member);
+				g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + slot), member);
 				g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_ENDPOS + slot), 0);
 				PlayerCamera * camera = (PlayerCamera *)g_lpActMan->GetAction(state->cameraActID);
 				if (camera != NULL) {
@@ -2024,7 +2024,7 @@ void CMission::SendPlayersAlongPath() {
 		member->inputRecord = NULL;
 		member->path = path;
 		child->perPlayer[slot] = *member;
-		g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + slot), (DWORD)member);
+		g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + slot), member);
 		g_lpActMan->SetGlobal((eGLOBAL)(205 + slot), 1);
 		PlayerCamera * camera = (PlayerCamera *)g_lpActMan->GetAction(state->cameraActID);
 		if (camera != NULL) {
@@ -2075,7 +2075,7 @@ void CMission::PlaceResultPlayers() {
 					vCopy(&member->startPosMaybe, &coord->startPos);
 					vCopy(&member->startAngleX, coord->startAngles);
 				}
-				g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + slot), (DWORD)member);
+				g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + slot), member);
 				g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_ENDPOS + slot), 0);
 				PlayerCamera * camera = (PlayerCamera *)g_lpActMan->GetAction(state->cameraActID);
 				if (camera != NULL) {
@@ -2140,7 +2140,7 @@ void CMission::ResultsStep3() {
 					vCopy(&member->startPosMaybe, &coord->startPos);
 					vCopy(&member->startAngleX, coord->startAngles);
 				}
-				g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + slot), (DWORD)member);
+				g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + slot), member);
 				g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_ENDPOS + slot), 0);
 				PlayerCamera * camera = (PlayerCamera *)g_lpActMan->GetAction(state->cameraActID);
 				if (camera != NULL) {
@@ -2217,7 +2217,7 @@ void CMission::ResultsStep4() {
 					vCopy(&member->startPosMaybe, &coord->startPos);
 					vCopy(&member->startAngleX, coord->startAngles);
 				}
-				g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + slot), (DWORD)member);
+				g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + slot), member);
 				g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_ENDPOS + slot), 0);
 				PlayerCamera * camera = (PlayerCamera *)g_lpActMan->GetAction(state->cameraActID);
 				if (camera != NULL) {
@@ -3776,7 +3776,7 @@ BOOL CMission::CheckLapsComplete(int lapCount, DWORD dwPathIndex) {
 						member->inputRecord = NULL;
 						member->path = path;
 						child->perPlayer[i] = *member;
-						g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + i), (DWORD)member);
+						g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + i), member);
 						g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + 0x60 + i), 1);
 						player->m_dwSomeOnscreenTimerTimestamp_MAYBE = m_dwOnscreenTimerFrames;
 						PlayerCamera * camera = (PlayerCamera *)g_lpActMan->GetAction(state->cameraActID);
@@ -3809,7 +3809,7 @@ BOOL CMission::CheckLapsComplete(int lapCount, DWORD dwPathIndex) {
 					member->inputRecord = NULL;
 					member->path = path;
 					child->perPlayer[slot] = *member;
-					g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + slot), (DWORD)member);
+					g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + slot), member);
 					g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + 0x60 + slot), 1);
 					player->m_dwSomeOnscreenTimerTimestamp_MAYBE = 0;
 					player->finished = 1;
@@ -6281,7 +6281,7 @@ void __fastcall missionSteps::runDebugKeyEditor_MAYBE(CMissionManager * manager)
 					} else {
 						failed = TRUE;
 					}
-					g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_SETBYMSSNMGR_BASE + i), (DWORD)mgr->playerBlocks[i]);
+					g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_SETBYMSSNMGR_BASE + i), mgr->playerBlocks[i]);
 				} else {
 					g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_SETBYMSSNMGR_BASE + i), 0);
 				}
@@ -6353,7 +6353,7 @@ void __fastcall missionSteps::startKeyEditorMission_MAYBE(CMissionManager * mana
 					block->inputRecord = (DWORD *)((SomePerPlayerObjMember *)mgr->playerBlocks[i] + 1);
 					block->path = NULL;
 				}
-				g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_SETBYMSSNMGR_BASE + i), (DWORD)mgr->playerBlocks[i]);
+				g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_SETBYMSSNMGR_BASE + i), mgr->playerBlocks[i]);
 			}
 		}
 		g_lpActMan->SetGlobal((eGLOBAL)11, 3);
@@ -6773,8 +6773,8 @@ void CCharacterSelect::PlaceSelectedPlayer(int entry) {
 			}
 			member->inputRecord = NULL;
 			member->path = NULL;
-			g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + slot), (DWORD)member);
-			g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_ENDPOS + slot), (DWORD)endPos);
+			g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER + slot), member);
+			g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_ENDPOS + slot), endPos);
 			CActBase * linked = g_lpActMan->GetAction(((CPlayerInput *)player)->childActID);
 			if (linked != NULL) {
 				((CPlayer *)linked)->PlaySelectVoice();
@@ -6849,8 +6849,8 @@ int CCharacterSelect::AssignFreeSlot(int preview) {
 		member->inputRecord = NULL;
 		member->path = path;
 		child->perPlayer[slot] = *member;
-		g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), (DWORD)member);
-		g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_ENDPOS), (DWORD)endPosition);
+		g_lpActMan->SetGlobalPointer((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), member);
+		g_lpActMan->SetGlobalPointer((eGLOBAL)(slot + eGLOBAL_ENDPOS), endPosition);
 		g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_CONTROLLER_BASE), 0xFFFFFFFF);
 		g_lpActMan->SetGlobal((eGLOBAL)(slot + 0xED), 0xFFFFFFFF);
 		g_lpActMan->SetGlobal((eGLOBAL)(slot + 0x10D), 0);
@@ -8420,7 +8420,7 @@ void CMission::runNonblockingCmd(Cmd * calls, UINT index) {
 		UINT mode = g_lpActMan->GetGlobal((eGLOBAL)0xB);
 		slot = cmd->args[0].i;
 		int charId;
-		SomePerPlayerObjMember * preset = (SomePerPlayerObjMember *)g_lpActMan->GetGlobal((eGLOBAL)(slot + eGLOBAL_SETBYMSSNMGR_BASE));
+		SomePerPlayerObjMember * preset = (SomePerPlayerObjMember *)g_lpActMan->GetGlobalPointer((eGLOBAL)(slot + eGLOBAL_SETBYMSSNMGR_BASE));
 		child = (CPlayerSlots *)g_lpActMan->GetAction(eACTID_MISSIONMANAGERCHILD_0xB);
 		SomePerPlayerObjMember * member = &perPlayer[slot];
 		*member = child->perPlayer[slot];
@@ -8435,7 +8435,7 @@ void CMission::runNonblockingCmd(Cmd * calls, UINT index) {
 			if (preset != NULL) {
 				member = preset;
 				g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_CHARID_ALSO_MAYBE), charId);
-				g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), (DWORD)preset);
+				g_lpActMan->SetGlobalPointer((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), preset);
 				g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_ENDPOS), 0);
 				g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_CONTROLLER_BASE), 0xFFFFFFFF);
 				g_lpActMan->SetGlobal((eGLOBAL)(slot + 0xCD), (UINT)cmd->args[5].i >> 16);
@@ -8451,7 +8451,7 @@ void CMission::runNonblockingCmd(Cmd * calls, UINT index) {
 			if (preset != NULL) {
 				member = preset;
 				preset->path = NULL;
-				g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), (DWORD)preset);
+				g_lpActMan->SetGlobalPointer((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), preset);
 				g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_ENDPOS), 0);
 				if (preset->state == 2) {
 					if (layout->multipleControllers != 0) {
@@ -8488,8 +8488,8 @@ void CMission::runNonblockingCmd(Cmd * calls, UINT index) {
 				member->movementState = 0;
 				member->inputRecord = NULL;
 				member->path = NULL;
-				g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), (DWORD)member);
-				g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_ENDPOS), (DWORD)endPosition);
+				g_lpActMan->SetGlobalPointer((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), member);
+				g_lpActMan->SetGlobalPointer((eGLOBAL)(slot + eGLOBAL_ENDPOS), endPosition);
 				if (layout->multipleControllers != 0) {
 					g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_CONTROLLER_BASE), cmd->args[1].i);
 				} else if (cmd->args[1].i < 0) {
@@ -8555,8 +8555,8 @@ void CMission::runNonblockingCmd(Cmd * calls, UINT index) {
 						freeMember->inputRecord = NULL;
 						freeMember->path = &((BinPlayerPath *)layout->playerPaths.offset.p)[preview->pathIndex];
 						freeChild->perPlayer[freeSlot] = *freeMember;
-						g_lpActMan->SetGlobal((eGLOBAL)(freeSlot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), (DWORD)freeMember);
-						g_lpActMan->SetGlobal((eGLOBAL)(freeSlot + eGLOBAL_ENDPOS), (DWORD)freeEndPosition);
+						g_lpActMan->SetGlobalPointer((eGLOBAL)(freeSlot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), freeMember);
+						g_lpActMan->SetGlobalPointer((eGLOBAL)(freeSlot + eGLOBAL_ENDPOS), freeEndPosition);
 						g_lpActMan->SetGlobal((eGLOBAL)(freeSlot + eGLOBAL_CONTROLLER_BASE), 0xFFFFFFFF);
 						g_lpActMan->SetGlobal((eGLOBAL)(freeSlot + 0xCD), 1);
 						g_lpActMan->SetGlobal((eGLOBAL)(freeSlot + 0x10D), 0);
@@ -8613,8 +8613,8 @@ void CMission::runNonblockingCmd(Cmd * calls, UINT index) {
 		member->inputRecord = NULL;
 		member->path = NULL;
 		child->perPlayer[slot] = *member;
-		g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), (DWORD)member);
-		g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_ENDPOS), (DWORD)endPosition);
+		g_lpActMan->SetGlobalPointer((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), member);
+		g_lpActMan->SetGlobalPointer((eGLOBAL)(slot + eGLOBAL_ENDPOS), endPosition);
 		if (layout->multipleControllers != 0) {
 			g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_CONTROLLER_BASE), cmd->args[3].i);
 		} else if (cmd->args[3].i < 0) {
@@ -8660,8 +8660,8 @@ void CMission::runNonblockingCmd(Cmd * calls, UINT index) {
 		member->inputRecord = NULL;
 		member->path = NULL;
 		child->perPlayer[slot] = *member;
-		g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), (DWORD)member);
-		g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_ENDPOS), (DWORD)endPosition);
+		g_lpActMan->SetGlobalPointer((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), member);
+		g_lpActMan->SetGlobalPointer((eGLOBAL)(slot + eGLOBAL_ENDPOS), endPosition);
 		g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_CONTROLLER_BASE), 0xFFFFFFFF);
 		g_lpActMan->SetGlobal((eGLOBAL)(slot + 0x10D), cmd->args[3].i);
 		g_lpActMan->SetGlobal((eGLOBAL)(slot + 0x12D), cmd->args[4].i);
@@ -8702,8 +8702,8 @@ void CMission::runNonblockingCmd(Cmd * calls, UINT index) {
 			member->inputRecord = NULL;
 			member->path = NULL;
 			child->perPlayer[slot] = *member;
-			g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), (DWORD)member);
-			g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_ENDPOS), (DWORD)endPosition);
+			g_lpActMan->SetGlobalPointer((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), member);
+			g_lpActMan->SetGlobalPointer((eGLOBAL)(slot + eGLOBAL_ENDPOS), endPosition);
 			g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_CONTROLLER_BASE), 0xFFFFFFFF);
 			g_lpActMan->SetGlobal((eGLOBAL)(slot + 0xED), 0xFFFFFFFF);
 			g_lpActMan->SetGlobal((eGLOBAL)(slot + 0x10D), cmd->args[2].i);
@@ -8744,8 +8744,8 @@ void CMission::runNonblockingCmd(Cmd * calls, UINT index) {
 		member->inputRecord = NULL;
 		member->path = NULL;
 		child->perPlayer[slot] = *member;
-		g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), (DWORD)member);
-		g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_ENDPOS), (DWORD)endPosition);
+		g_lpActMan->SetGlobalPointer((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), member);
+		g_lpActMan->SetGlobalPointer((eGLOBAL)(slot + eGLOBAL_ENDPOS), endPosition);
 		if (cmd->args[2].i != 0 && IsPlayerSettingOn(1, 0x200) != 0) {
 			CPlayerInput * state = (CPlayerInput *)g_lpActMan->GetAction(eACTID_SOMEPLAYERSTATE_MIN);
 			if (state != NULL) {
@@ -8772,7 +8772,7 @@ void CMission::runNonblockingCmd(Cmd * calls, UINT index) {
 		member->inputRecord = NULL;
 		member->path = path;
 		child->perPlayer[slot] = *member;
-		g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), (DWORD)member);
+		g_lpActMan->SetGlobalPointer((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), member);
 		WriteListenerFlags(cmd);
 		break;
 	}
@@ -8784,7 +8784,7 @@ void CMission::runNonblockingCmd(Cmd * calls, UINT index) {
 		SomePerPlayerObjMember * recording = ((SomePerPlayerObjMember * *)layout->recordings.offset.p)[calls[index].args[1].i];
 		*member = *recording;
 		child->perPlayer[slot] = *recording;
-		g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), (DWORD)member);
+		g_lpActMan->SetGlobalPointer((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), member);
 		WriteListenerFlags(cmd);
 		break;
 	}

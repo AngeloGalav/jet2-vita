@@ -120,7 +120,7 @@ static BOOL Alive(Ghost & g) {
 			g.input = state;
 			return TRUE;
 		}
-		return g_lpActMan->GetGlobal((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER)) == (DWORD)(size_t)g.holder->record;
+		return g_lpActMan->GetGlobalPointer((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER)) == g.holder->record;
 	}
 	return state == g.input;
 }
