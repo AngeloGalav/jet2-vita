@@ -5400,7 +5400,7 @@ static __forceinline void ResolveCmdArgs(MissionBin * bin, int opcode, CmdArg * 
 
 // Quality: stand-in (a static __forceinline helper; plain inline does not give the bytes, and a macro whose test and rebase read the list's offset takes the helper's copy out of the fold)
 static __forceinline void ResolveCmdList(MissionBin * bin, OffCnt & header) {
-	if (header.offset.p > 0) {
+	if (header.offset.p != NULL) {
 		RebaseOff(bin, header.offset);
 		for (UINT i = 0; i < header.count; i++) {
 			Cmd * cmd = &((Cmd *)header.offset.p)[i];

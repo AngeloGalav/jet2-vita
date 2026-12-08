@@ -207,8 +207,8 @@ void PauseSettingsOverlay() {
 	sprintf(effectText, "%d%%", (int)(effects * 100.0f + 0.5f));
 	DWORD shuffle = g_SaveData.GetMusicShuffle();
 	char * values[GRAPHICS] = {
-		g_SaveData.GetRumbleEnabled() ? "On" : "Off", musicText, effectText,
-		s_shuffleNames[shuffle <= 2 ? shuffle : 0], resolution, HostIsFullscreen() ? "On" : "Off"
+		g_SaveData.GetRumbleEnabled() ? (char *)"On" : (char *)"Off", musicText, effectText,
+		s_shuffleNames[shuffle <= 2 ? shuffle : 0], resolution, HostIsFullscreen() ? (char *)"On" : (char *)"Off"
 	};
 	char graphics[ITEMS - GRAPHICS][32];
 	Text(90.0f, 60.0f, 0xFFFFFFFF, 0.9f, "Settings");

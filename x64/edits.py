@@ -243,6 +243,31 @@ EDITS = {
     'JSRF/Files/PlayerFileLoaders.cpp': [
         ('UINT g_PlayerSoundFileMap[24] = { 0xb, 0xd, 0xc, 0xe, 0x11, 0x14, 0x13, 0x13,',
          'UINT g_PlayerSoundFileMap[24] = { 0xb, 0xd, 0xc, 0xe, 0x11, 0x14, 0x13, 57,'),
+        # the loops after this one use its i, as VC7's for scope lets them: clang has the standard's scope only
+        ('		for (UINT i = 0; i < this->pendingCharacter->textureCount; i++) {',
+         '		UINT i;\n		for (i = 0; i < this->pendingCharacter->textureCount; i++) {'),
+    ],
+    # CRI's shared header declares these three with other parameter types than their definitions have, which MSVC's C
+    # lets pass and clang does not: the unit that defines one does not see the header's declaration of it.
+    'CRI/adx_sjd.c': [('#include "cri_ext.h"', '#define ADXSJD_Destroy ADXSJD_Destroy_declared\n#include "cri_ext.h"\n#undef ADXSJD_Destroy')],
+    'CRI/lsc.c': [('#include "cri_lsc.h"', '#define LSC_Destroy LSC_Destroy_declared\n#include "cri_lsc.h"\n#undef LSC_Destroy')],
+    'CRI/mw_rna.c': [('#include "cri_ext.h"', '#define mwRnaSetupSnd mwRnaSetupSnd_declared\n#include "cri_ext.h"\n#undef mwRnaSetupSnd')],
+    # The chunk lists' heads are native pointers and a chunk's next is a 32-bit one, so one pointer cannot walk
+    # both as the Xbox's `SJUNI_CK **link` does: through a next it would read and write eight bytes, the chunk's
+    # data pointer among them. The walk keeps the last chunk instead and appends after it.
+    'CRI/sj_uni.c': [
+        ('	for (link = &sj->list[id]; *link != 0; link = &(*link)->next)\n		last = *link;',
+         '	for (node = sj->list[id]; node != 0; node = node->next)\n		last = node;\n	link = 0;'),
+        ('			*link = node;', '			if (last != 0)\n				last->next = node;\n			else\n				sj->list[id] = node;'),
+    ],
+    # SJUNI's vtable with the text ahead of it: the functions' addresses as 32-bit pointers, which both compilers
+    # put in static data (an address cast to an integer of 32 bits is no constant to clang)
+    'CRI/mw_snd.c': [
+        ('unsigned long sjuni_class_MAYBE[16] = {\n	0x4b52414d, 0x63736c3a, 0x6a626f5f, 0, 0, 0, 0, (unsigned long)SJUNI_Destroy,\n'
+         '	(unsigned long)SJUNI_GetUuid, (unsigned long)SJUNI_Reset, (unsigned long)SJUNI_GetChunk, (unsigned long)SJUNI_UngetChunk, (unsigned long)SJUNI_PutChunk, (unsigned long)SJUNI_GetNumData, (unsigned long)SJUNI_IsGetChunk, (unsigned long)SJUNI_EntryErrFunc\n',
+         '#define P32V (void * __ptr32)\n'
+         'void * __ptr32 sjuni_class_MAYBE[16] = {\n	P32V 0x4b52414d, P32V 0x63736c3a, P32V 0x6a626f5f, 0, 0, 0, 0, P32V SJUNI_Destroy,\n'
+         '	P32V SJUNI_GetUuid, P32V SJUNI_Reset, P32V SJUNI_GetChunk, P32V SJUNI_UngetChunk, P32V SJUNI_PutChunk, P32V SJUNI_GetNumData, P32V SJUNI_IsGetChunk, P32V SJUNI_EntryErrFunc\n'),
     ],
     'JSRF/Sound/TrtSoundXbox.cpp': [
         ('\twsprintf(g_soundEffectFilepathBuf, "%s%s", g_soundEffectDir, g_pczSoundEffectFilenames[language][id]);',

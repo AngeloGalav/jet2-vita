@@ -8,6 +8,14 @@ so it can sit in unions and in memory the game fills itself. */
 #ifndef PTR32_H
 #define PTR32_H
 
+/* INLINE_EMITTED: what build.py makes of the `inline` of a function defined at the top level of a file. clang
+   emits the function whether its unit calls it or not, as other units may (build.py's X64_REWRITES). */
+#ifdef __clang__
+#define INLINE_EMITTED __attribute__((used)) inline
+#else
+#define INLINE_EMITTED inline
+#endif
+
 #ifdef __cplusplus
 #include <stddef.h>
 #include <type_traits>
@@ -90,6 +98,15 @@ template <class F, class T> inline decltype(auto) OUT32_CALL(T * __ptr32 * slot,
 	}
 }
 template <class F, class P> inline decltype(auto) OUT32_CALL(P * slot, F && f) { return f(slot); }
+#ifdef __clang__
+/* clang: the address of a member reached through a 32-bit pointer, &p->x, is a 32-bit pointer itself (to MSVC it is
+   a native one). Where x is a 32-bit pointer that address is a P32<P32<T>>, which is taken here as the native
+   pointer to x it stands for. */
+template <class T> using P32 = T * __ptr32;
+template <class F, class T> inline decltype(auto) OUT32_CALL(const P32<P32<T>> & slot, F && f) {
+	return OUT32_CALL((T * __ptr32 *)slot, (F &&)f);
+}
+#endif
 
 /* OUT32_CALLP: the same for an argument the game cast to a pointer's pointer, (T **)&x: there x may also be a 32-bit
    integer the game keeps a pointer in, which is then given to the function as a native pointer too. */
@@ -117,6 +134,9 @@ template <class F, class P> inline decltype(auto) OUT32_CALLP(P * slot, F && f) 
 struct P32P {
 	template <class F> void * __ptr32 * operator*(F * __ptr32 * p) const { return (void * __ptr32 *)p; }
 	template <class F> void * __ptr32 * operator*(F * p) const = delete;
+#ifdef __clang__
+	template <class F> void * __ptr32 * operator*(const P32<P32<F>> & p) const { return (void * __ptr32 *)p; }
+#endif
 	// a pointer the game keeps in a 32-bit integer
 	void * __ptr32 * operator*(unsigned long * p) const { return (void * __ptr32 *)p; }
 	void * __ptr32 * operator*(unsigned int * p) const { return (void * __ptr32 *)p; }
@@ -135,6 +155,18 @@ template <class To> struct PPCAST {
 	To operator*(long * p) const = delete;
 	To operator*(int * p) const = delete;
 };
+
+/* P64(p): what build.py makes of the operand of every delete and of every cast to a pointer: a 32-bit pointer as
+   the native pointer it stands for, anything else as it is. MSVC needs neither. clang refuses to delete through a
+   pointer of another address space, and it casts a 32-bit pointer to a base class down to a derived class without
+   widening it (x64rewrite.py's pointer_cast_operands). */
+#ifdef __clang__
+template <class T> constexpr T * P64(T * const & p) { return p; }
+template <class T> constexpr T * P64(T * __ptr32 const & p) { return p; }
+template <class T> constexpr typename std::enable_if<!std::is_pointer<T>::value, const T &>::type P64(const T & v) { return v; }
+#else
+#define P64(p) (p)
+#endif
 #else
 /* C: the address as a number; the C units read such fields through their own casts */
 #define PTR32(T) unsigned int

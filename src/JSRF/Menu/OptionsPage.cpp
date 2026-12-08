@@ -35,8 +35,8 @@ void DrawTitleSettingsOverlay() {
 	int shuffle = menu->ItemValue(13, 3);
 	if (shuffle < 0 || shuffle > 2) shuffle = 0;
 	char * values[6] = {
-		menu->ItemValue(13, 0) ? "On" : "Off", musicVolume, effectVolume,
-		g_musicShuffleModeNames[shuffle], resolution, HostIsFullscreen() ? "On" : "Off"
+		menu->ItemValue(13, 0) ? (char *)"On" : (char *)"Off", musicVolume, effectVolume,
+		g_musicShuffleModeNames[shuffle], resolution, HostIsFullscreen() ? (char *)"On" : (char *)"Off"
 	};
 	drawText(244.0f, 72.0f, 1.1f, 0xFFFFFFFF, 0.8f, 0.8f, "Settings");
 	for (int i = 0; i < 6; i++) {
@@ -218,7 +218,7 @@ void COptionsPage::DrawListDefault(unsigned pass) {
 			drawText(42.0f, 155.0f, 1.1f, resolutionColour, 0.65f, 0.65f, "Resolution");
 			drawText(42.0f, 174.0f, 1.1f, resolutionColour, 0.65f, 0.65f, resolution);
 			drawText(42.0f, 205.0f, 1.1f, fullscreenColour, 0.65f, 0.65f, "Fullscreen");
-			drawText(42.0f, 224.0f, 1.1f, fullscreenColour, 0.65f, 0.65f, HostIsFullscreen() ? "On" : "Off");
+			drawText(42.0f, 224.0f, 1.1f, fullscreenColour, 0.65f, 0.65f, HostIsFullscreen() ? (char *)"On" : (char *)"Off");
 			drawText(42.0f, 255.0f, 1.1f, shuffleColour, 0.65f, 0.65f, "Music Shuffle");
 			drawText(42.0f, 274.0f, 1.1f, shuffleColour, 0.65f, 0.65f, g_musicShuffleModeNames[shuffle]);
 		}

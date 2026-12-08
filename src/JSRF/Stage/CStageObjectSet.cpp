@@ -246,7 +246,8 @@ CStageObjectSet::CStageObjectSet(CActBase * lpParent, eACTID ActID, eACTFLAG Fla
 					StageObjectPlacement * spawns = (StageObjectPlacement *)operator new(childCount * sizeof(StageObjectPlacement));
 					if (spawns != NULL) {
 						UINT made = 0;
-						for (int k = 0; k < 16; k++) {
+						int k;
+						for (k = 0; k < 16; k++) {
 							if (this->items[i].record.children[k] != -1) {
 								spawns[made] = this->items[i].placement;
 								spawns[made].id = this->items[i].record.children[k];

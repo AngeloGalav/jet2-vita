@@ -117,7 +117,23 @@ X64_REWRITES = [
     (re.compile(r'\(char \*\)this - 4\)'), r'(char *)this - sizeof(void *))'),
     # the current library's list iterator holds its node as _Ptr
     (re.compile(r'\._Mynode\(\)'), r'._Ptr'),
+    # CRI declares the library's memory and string functions itself, with the x86's 32-bit sizes: here a size is
+    # 64 bits, as the compilers know these functions
+    (re.compile(r'^(extern [\w \*]*\b(?:memset|memcpy|memcmp|memmove|strncpy|strncat|strlen|strncmp)\([^;\n]*;)', re.M),
+     lambda m: m.group(1).replace('unsigned int', 'unsigned __int64')),
+    # Jet2 defines some functions inline in one unit that other units call. MSVC emits such a function where its own
+    # unit calls it without inlining it; clang inlines every call and would emit none (INLINE_EMITTED, ptr32.h)
+    (re.compile(r'^inline (?=[\w:~*& ]+\()', re.M), r'INLINE_EMITTED '),
+    # main returns nothing in Jet2, which clang does not take
+    (re.compile(r'^void main\(void\)', re.M), r'int main(void)'),
 ]
+# The units whose tables hold strings in 32-bit `char *` members: their literals are cast (x64rewrite.py's
+# literal_elements), which clang needs. A unit that is not here and needs it does not compile with clang.
+X64_LITERAL_TABLES = {
+    'JSRF/data_001CC118.cpp', 'JSRF/data_0021D5D0.cpp', 'JSRF/Files/EventFiles.cpp', 'JSRF/Files/TalkEventFiles.cpp',
+    'JSRF/Graffiti/GraffitiEditor.cpp', 'JSRF/Menu/CharacterGridMenu.cpp', 'JSRF/Menu/VersusModeSelect.cpp',
+    'JSRF/Menu/VersusTagSaves.cpp', 'JSRF/Sound/CTrtADXStreamManagerXbox.cpp',
+}
 
 
 X64_FUNCS = PORT / 'x64'
@@ -215,7 +231,8 @@ def x64_edits():
 
 
 sys.path.insert(0, str(PORT / 'tools'))
-from x64rewrite import ptr32_members, out_arguments, deref_casts
+from x64rewrite import ptr32_members, out_arguments, deref_casts, delete_operands, literal_elements, pointer_cast_operands
+from p32ir import static_pointers
 
 
 def x64_rewrite(rel, text, edits, fixes={}):
@@ -233,6 +250,11 @@ def x64_rewrite(rel, text, edits, fixes={}):
             text = DOUBLE_CAST.sub(r'PPCAST<\1>() * &', text)
             text = out_arguments(text, X64_OUT_FUNCTIONS)
             text = out_arguments(text, X64_KEEP_FUNCTIONS, keep=True)
+            # what clang needs said of a 32-bit pointer, and MSVC takes too (x64rewrite.py)
+            text = delete_operands(text)
+            text = pointer_cast_operands(text)
+            if rel in X64_LITERAL_TABLES:
+                text = literal_elements(text)
     for pattern, replacement in X64_REWRITES:
         text = pattern.sub(replacement, text)
     return text
@@ -334,18 +356,35 @@ X64_CL = ['/Zc:wchar_t-', '/Zc:forScope-', '/permissive', '/GS-', '/Zc:threadSaf
           '/wd4311', '/wd4312', '/wd4302', '/wd4267', '/wd4244', '/wd4996']
 
 
-def compile_game(env):
-    """Compiles every game, MUSASHI and CRI unit of build/src, C and C++ by VC7 and assembly by MASM, each with its
-    own flags. An object is kept while its unit, the files it includes and its flags are unchanged. Returns the
-    objects, in the order of their paths."""
-    out = BUILD / 'obj'
+# clang, for the builds of the other systems (and, with --clang, of this one): the language as MSVC compiles it.
+# The game's code was written for a compiler that takes it at its word: integers wrap, a pointer may be read as
+# another type, a null pointer is tested after it was used, a function may end without returning its value. clang
+# is told to do the same. Products are not fused into the sums after them, which an ARM would do and the Xbox's
+# processor cannot. Loops are not vectorized: LLVM's code generator fails on a vector of 32-bit pointers made from
+# native ones, which a loop that fills a table of them becomes.
+CLANG = PORT / '.local/llvm/bin'
+CLANG_CL = [f'/clang:{f}' for f in (
+    '-fno-strict-aliasing', '-fwrapv', '-fno-delete-null-pointer-checks', '-fno-strict-return', '-ffp-contract=off',
+    '-fno-vectorize', '-fno-slp-vectorize', '-Wno-c++11-narrowing', '-Wno-incompatible-pointer-types',
+    '-Wno-implicit-function-declaration', '-Wno-int-conversion', '-w')]
+JOBS = int(os.environ.get('JOBS', os.cpu_count()))   # compilers at a time
+
+
+def compile_game(env, clang=False):
+    """Compiles every game, MUSASHI and CRI unit of build/src, each with its own flags, by the current MSVC or by
+    clang. An object is kept while its unit, the files it includes and its flags are unchanged. Returns the objects,
+    in the order of their paths.
+
+    clang compiles a unit in two steps, to LLVM assembly and from it to the object, with the 32-bit pointers of
+    its static data rewritten between them (tools/p32ir.py)."""
+    out = BUILD / ('obj-clang' if clang else 'obj')
     out.mkdir(exist_ok=True)
     xdk64_headers()
     include = [p for p in env['INCLUDE'].split(';') if p and not re.search(r'[\\/](um|shared|winrt|cppwinrt)[\\/]?$', p)]
     # x64/include: the port's own headers for x64 (ptr32.h), searched first
     cl_env = dict(env, INCLUDE=';'.join([str(X64_FUNCS / 'include')] + include + [str(XDK64)]), TMP=str(out), TEMP=str(out))
     own_headers = b''.join(f.read_bytes() for f in sorted((X64_FUNCS / 'include').glob('*')))
-    CL = shutil.which('cl', path=next(v for k, v in env.items() if k.upper() == 'PATH'))
+    CL = str(CLANG / 'clang-cl.exe') if clang else shutil.which('cl', path=next(v for k, v in env.items() if k.upper() == 'PATH'))
     COMPILER = json.loads((JET2 / 'config/project.json').read_text())['compiler']
     units = sorted(u for u in SHADOW.rglob('*') if u.suffix in ('.cpp', '.c')
                    and u.relative_to(SHADOW).as_posix().startswith(UNITS))
@@ -361,8 +400,10 @@ def compile_game(env):
         flags += COMPILER['flags_game'].split()
         flags += ['/FIptr32.h']
         files = {unit.resolve()} if unit.suffix == '.asm' else closure(unit.resolve(), set())
-        digest = hashlib.sha256(json.dumps([CL, *flags]).encode())
+        digest = hashlib.sha256(json.dumps([CL, *flags, *(CLANG_CL if clang else [])]).encode())
         digest.update(own_headers)
+        if clang:
+            digest.update((PORT / 'tools/p32ir.py').read_bytes())
         for f in sorted(files):
             digest.update(str(f.relative_to(SHADOW.resolve())).encode()); digest.update(f.read_bytes())
         obj = out / (rel.replace('/', '__') + '.obj')
@@ -374,16 +415,27 @@ def compile_game(env):
             r = subprocess.run([str(ML), '/nologo', *flags, f'/Fo{obj}', str(unit)], cwd=unit.parent,
                                env=dict(os.environ, TMP=str(out), TEMP=str(out)), capture_output=True, text=True,
                                errors='replace')
+        elif clang:
+            ir = obj.with_suffix('.ll')
+            common = [CL, '/nologo', '/c', *X64_CL, *flags, *CLANG_CL]
+            r = subprocess.run([*common, '-Xclang', '-emit-llvm', '-Xclang', '-disable-llvm-passes', f'/Fo{ir}', str(unit)],
+                               cwd=unit.parent, env=cl_env, capture_output=True, text=True, errors='replace')
+            if not r.returncode:
+                ir.write_text(static_pointers(ir.read_text(encoding='utf-8')), encoding='utf-8')
+                r = subprocess.run([*common, f'/Fo{obj}', str(ir)], cwd=unit.parent, env=cl_env, capture_output=True,
+                                   text=True, errors='replace')
+                if not r.returncode:
+                    ir.unlink()
         else:
             r = subprocess.run([CL, '/nologo', '/c', '/W3', '/wd4103', *X64_CL, *flags, f'/Fo{obj}', str(unit)],
                                cwd=unit.parent, env=cl_env, capture_output=True, text=True, errors='replace')
         if r.returncode:
             obj.unlink(missing_ok=True)
-            return f'{rel}:\n{r.stdout[-3000:]}', False
+            return f'{rel}:\n{(r.stdout + r.stderr)[-3000:]}', False
         stamp.write_text(key)
         return obj, True
 
-    with ThreadPoolExecutor(os.cpu_count()) as pool:
+    with ThreadPoolExecutor(JOBS) as pool:
         results = list(pool.map(build, units))
     failed = [r for r, _ in results if isinstance(r, str)]
     if failed:
@@ -476,6 +528,7 @@ def main():
     parser.add_argument('--xdk', help='the XDK 4361 installation, copied to .local/xdk the first time')
     parser.add_argument('--masm', help='ml.exe of MASM 6.15.8803, copied to .local/masm the first time')
     parser.add_argument('--no-x86', action='store_true', help='leave out jsrf_x86.exe, the build of the Classic mode')
+    parser.add_argument('--clang', action='store_true', help='compile the game with clang (.local/llvm) in place of MSVC')
     args = parser.parse_args()
     build_x86_too = not args.no_x86
     if args.xdk:
@@ -489,7 +542,7 @@ def main():
     overlaid = sync_shadow()
     if overlaid:
         print(f'{len(overlaid)} files of src/')
-    objs = compile_game(env)
+    objs = compile_game(env, args.clang)
     hosts = []
     headers = max((p.stat().st_mtime for p in HOST.glob('*.h')), default=0)
     host_includes = [f'/I{VULKAN_HEADERS}', f'/I{DXC / "inc"}', f'/I{DLSS / "include"}',
