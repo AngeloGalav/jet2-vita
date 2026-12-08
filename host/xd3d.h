@@ -3,17 +3,40 @@
 #include <windows.h>
 #include <stdint.h>
 #include <string>
+#include <type_traits>
 #include "gpu.h"
 
 // The XDK's D3D8Types.h packs its structures by 4, and on x64 the game's units are compiled packed by 4: the
 // structures the game and the host share (pointers after 4-byte fields) are laid out the same here.
 #pragma pack(push, 4)
 
+#ifdef JET_WIDE
+// build.py --wide: the field is 32 bits in the game's own D3D structures (the XDK's headers, the files' resources),
+// whose layout the game shares. The wide build serves the game's memory from the one window 4 GB to 8 GB (host/lowmem.cpp),
+// so the field holds the low half of an address and the upper half is that window's: a stand-in until the
+// structure can hold the address.
+struct XAddr {
+	DWORD v;
+	XAddr() = default;
+	template <class T> XAddr & operator=(T * p) { v = (DWORD)(size_t)p; return *this; }
+	template <class I, class = typename std::enable_if<std::is_integral<I>::value>::type> XAddr & operator=(I x) { v = (DWORD)x; return *this; }
+	operator size_t() const { return v ? 0x100000000ull | v : 0; }
+	template <class T> operator T *() const { return (T *)(size_t)(size_t(*this)); }
+	XAddr & operator+=(size_t n) { v += (DWORD)n; return *this; }
+};
+static_assert(sizeof(XAddr) == 4, "XAddr");
+struct XResource {
+	DWORD Common;
+	XAddr Data;
+	DWORD Lock;
+};
+#else
 struct XResource {
 	DWORD Common;
 	DWORD Data;
 	DWORD Lock;
 };
+#endif
 
 struct XPixelContainer : XResource {
 	DWORD Format;

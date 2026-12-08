@@ -2508,6 +2508,7 @@ WIDE = {
     ],
     'MUSASHI/AsyncFile.hpp': [
         ('MakeNamedEvent(DWORD a, DWORD b, DWORD c, DWORD d, CEventGroup', 'MakeNamedEvent(void * a, DWORD b, DWORD c, const char * d, CEventGroup'),
+        ('CEventGroup * * out, DWORD e);', 'CEventGroup * * out, IUnknown * e);'),
     ],
     'MUSASHI/CAlertableThread.hpp': [
         ('MakeNamedEvent(DWORD a, DWORD b, DWORD c, DWORD d, void * * out', 'MakeNamedEvent(void * a, DWORD b, DWORD c, const char * d, void * * out'),
@@ -2520,6 +2521,7 @@ WIDE = {
     'MUSASHI/FileStream.hpp': [
         ('SetLength(DWORD a) = 0;', 'SetLength(ULONGLONG * a) = 0;'),
         ('SetLength(DWORD a);', 'SetLength(ULONGLONG * a);'),
+        ('MakeNamedEvent(DWORD a, DWORD b, DWORD c, DWORD d, ISyncObject * * out, DWORD e);', 'MakeNamedEvent(void * a, DWORD b, DWORD c, const char * d, ISyncObject * * out, IUnknown * e);'),
     ],
     'MUSASHI/FileStream.cpp': [
         ('CFileStream::SetLength(DWORD a) {', 'CFileStream::SetLength(ULONGLONG * a) {'),
