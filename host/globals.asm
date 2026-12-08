@@ -23,6 +23,8 @@ D3D__RenderState LABEL DWORD
 ; the deferred states are the render states from D3DRS_FOGENABLE on
 ?D3D_g_DeferredRenderState@D3D8@@3PAKA LABEL DWORD
 	dd 64 dup(0)
+; clang takes an array of sixteen bytes or more to be aligned to sixteen, and stores to it with aligned moves
+ALIGN 16
 D3D__TextureState	dd 128 dup(0)
 D3D__DirtyFlags	dd 0
 ALIGN 8

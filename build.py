@@ -547,17 +547,28 @@ def main():
     headers = max((p.stat().st_mtime for p in HOST.glob('*.h')), default=0)
     host_includes = [f'/I{VULKAN_HEADERS}', f'/I{DXC / "inc"}', f'/I{DLSS / "include"}',
                      f'/DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"']
-    for src in sorted(HOST.glob('*.cpp')):
-        obj = BUILD / (src.stem + '.obj')
+    host_out = BUILD / 'host-clang' if args.clang else BUILD
+    host_out.mkdir(exist_ok=True)
+    host_cl = [str(CLANG / 'clang-cl.exe'), '/Z7', '/clang:-ffp-contract=off'] if args.clang else ['cl', '/Zi', f'/Fd{BUILD / "host.pdb"}']
+
+    def host_unit(src):
+        obj = host_out / (src.stem + '.obj')
         if not obj.exists() or obj.stat().st_mtime < max(src.stat().st_mtime, headers):
-            r = run(env, ['cl', '/nologo', '/c', '/O2', '/MT', '/EHsc', '/W3', '/Zi', '/std:c++20', 
+            r = run(env, [*host_cl, '/nologo', '/c', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20',
                           '/DWIN32_LEAN_AND_MEAN', '/DNOMINMAX', '/D_CRT_SECURE_NO_WARNINGS', *host_includes, f'/Fo{obj}',
-                          f'/Fd{BUILD / "host.pdb"}', str(src)])
+                          str(src)])
             if r.returncode:
-                print(r.stdout)
                 obj.unlink(missing_ok=True)
-                sys.exit(1)
-        hosts.append(str(obj))
+                return src.name + ':\n' + (r.stdout + r.stderr)[-6000:]
+        return obj
+
+    with ThreadPoolExecutor(JOBS if args.clang else 1) as pool:   # MSVC's units share one host.pdb
+        results = list(pool.map(host_unit, sorted(HOST.glob('*.cpp'))))
+    failed = [r for r in results if isinstance(r, str)]
+    if failed:
+        print('\n'.join(failed))
+        sys.exit(1)
+    hosts += [str(r) for r in results]
     for src in sorted(HOST.glob('*.asm')):
         obj = BUILD / (src.stem + '_asm.obj')
         r = run(env, ['ml64', '/nologo', '/c', '/Cx', f'/Fo{obj}', str(src)], cwd=BUILD)
