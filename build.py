@@ -377,6 +377,25 @@ CLANG_CL = [f'/clang:{f}' for f in (
     '-fno-vectorize', '-fno-slp-vectorize', '-Wno-c++11-narrowing', '-Wno-incompatible-pointer-types',
     '-Wno-implicit-function-declaration', '-Wno-int-conversion', '-w')]
 JOBS = int(os.environ.get('JOBS', os.cpu_count()))   # compilers at a time
+# The other systems, each by the name clang knows it by. A build for one of them is made here, on Windows, by the
+# same clang: SYSROOTS has the system's headers and libraries (.local/sysroot-linux-x64 is a copy of Ubuntu's
+# /usr/include and of the libraries the game links with).
+SYSROOTS = {'x86_64-linux-gnu': PORT / '.local/sysroot-linux-x64'}
+
+
+def posix_command(target, suffix, flags):
+    """clang's command for a unit of the game on another system: the language as build.py's clang-cl has it for
+    Windows, and VC7's flags of the unit (as x64_flags made them) in clang's words."""
+    own = []
+    for f in flags:
+        own += {'/O2': ['-O2'], '/O1': ['-Os'], '/Ob0': ['-fno-inline'], '/Ob1': ['-finline-hint-functions'],
+                '/Zp4': ['-fpack-struct=4']}.get(f, [])
+    return [str(CLANG / ('clang++.exe' if suffix == '.cpp' else 'clang.exe')), f'--target={target}', f'--sysroot={SYSROOTS[target]}',
+            '-c', '-g', '-fPIC', *(['-std=gnu++17', '-stdlib=libc++'] if suffix == '.cpp' else ['-std=gnu99']),
+            '-fms-extensions', '-fms-compatibility', '-fms-compatibility-version=19.40', '-fdeclspec', '-fshort-wchar',
+            '-Xclang', '-fno-wchar', '-mms-bitfields', *[f[len('/clang:'):] for f in CLANG_CL], '-ferror-limit=30', *own,
+            '-include', 'posix.h', '-include', 'ptr32.h', f'-I{X64_FUNCS / "posix"}', f'-I{X64_FUNCS / "include"}',
+            '-idirafter', str(XDK64)]
 
 
 def build_p32pass(env):
@@ -405,22 +424,24 @@ def build_p32pass(env):
     return exe
 
 
-def compile_game(env, clang=False, based=False):
+def compile_game(env, clang=False, based=False, target=None):
     """Compiles every game, MUSASHI and CRI unit of build/src, each with its own flags, by the current MSVC or by
     clang. An object is kept while its unit, the files it includes and its flags are unchanged. Returns the objects,
     in the order of their paths.
 
     clang compiles a unit in two steps, to LLVM assembly and from it to the object, with the 32-bit pointers of
     its static data rewritten between them (tools/p32ir.py). With based, the step between is tools/p32pass: the
-    32-bit pointers are offsets from the host's bases in place of addresses."""
-    out = BUILD / ('obj-based' if based else 'obj-clang' if clang else 'obj')
+    32-bit pointers are offsets from the host's bases in place of addresses. With target, the objects are another
+    system's (SYSROOTS), and based."""
+    out = BUILD / (f'obj-{target}' if target else 'obj-based' if based else 'obj-clang' if clang else 'obj')
+    to = (lambda path: ['-o', str(path)]) if target else (lambda path: [f'/Fo{path}'])
     p32pass = build_p32pass(env) if based else None
     out.mkdir(exist_ok=True)
     xdk64_headers()
     include = [p for p in env['INCLUDE'].split(';') if p and not re.search(r'[\\/](um|shared|winrt|cppwinrt)[\\/]?$', p)]
     # x64/include: the port's own headers for x64 (ptr32.h), searched first
     cl_env = dict(env, INCLUDE=';'.join([str(X64_FUNCS / 'include')] + include + [str(XDK64)]), TMP=str(out), TEMP=str(out))
-    own_headers = b''.join(f.read_bytes() for f in sorted((X64_FUNCS / 'include').glob('*')))
+    own_headers = b''.join(f.read_bytes() for f in sorted([*(X64_FUNCS / 'include').glob('*'), *(X64_FUNCS / 'posix').glob('*')]))
     CL = str(CLANG / 'clang-cl.exe') if clang else shutil.which('cl', path=next(v for k, v in env.items() if k.upper() == 'PATH'))
     COMPILER = json.loads((JET2 / 'config/project.json').read_text())['compiler']
     units = sorted(u for u in SHADOW.rglob('*') if u.suffix in ('.cpp', '.c')
@@ -437,7 +458,8 @@ def compile_game(env, clang=False, based=False):
         flags += COMPILER['flags_game'].split()
         flags += ['/FIptr32.h']
         files = {unit.resolve()} if unit.suffix == '.asm' else closure(unit.resolve(), set())
-        digest = hashlib.sha256(json.dumps([CL, *flags, *(CLANG_CL if clang else [])]).encode())
+        command = posix_command(target, unit.suffix, flags) if target else [CL, '/nologo', '/c', *X64_CL, *flags, *CLANG_CL]
+        digest = hashlib.sha256(json.dumps([CL, *flags, *(command if target else CLANG_CL if clang else [])]).encode())
         digest.update(own_headers)
         if clang:
             digest.update((PORT / 'tools/p32ir.py').read_bytes())
@@ -445,11 +467,11 @@ def compile_game(env, clang=False, based=False):
             digest.update(p32pass.read_bytes())
         for f in sorted(files):
             digest.update(str(f.relative_to(SHADOW.resolve())).encode()); digest.update(f.read_bytes())
-        obj = out / (rel.replace('/', '__') + '.obj')
+        obj = out / (rel.replace('/', '__') + ('.o' if target else '.obj'))
         stamp = obj.with_suffix('.key')
         key = digest.hexdigest()
         if based:
-            return build_based(unit, rel, obj, key, [CL, '/nologo', '/c', *X64_CL, *flags, *CLANG_CL])
+            return build_based(unit, rel, obj, key, command)
         if obj.exists() and stamp.exists() and stamp.read_text() == key:
             return obj, False
         if unit.suffix == '.asm':
@@ -488,7 +510,7 @@ def compile_game(env, clang=False, based=False):
         if 'key' not in conform:
             if ir.exists() and sig.exists() and front.exists() and front.read_text() == key:
                 return obj, False
-            r = subprocess.run([*common, '-Xclang', '-emit-llvm', '-Xclang', '-disable-llvm-passes', f'/Fo{ir}', str(unit)],
+            r = subprocess.run([*common, '-Xclang', '-emit-llvm', '-Xclang', '-disable-llvm-passes', *to(ir), str(unit)],
                                cwd=unit.parent, env=cl_env, capture_output=True, text=True, errors='replace')
             if not r.returncode:
                 ir.write_text(NULL_COMPARE.sub(r'\1null', ir.read_text(encoding='utf-8')), encoding='utf-8')
@@ -505,7 +527,7 @@ def compile_game(env, clang=False, based=False):
         r = subprocess.run([str(p32pass), str(ir), str(bc), str(out / 'conform.txt')], capture_output=True, text=True,
                            errors='replace')
         if not r.returncode:
-            r = subprocess.run([*common, f'/Fo{obj}', str(bc)], cwd=unit.parent, env=cl_env, capture_output=True,
+            r = subprocess.run([*common, *to(obj), str(bc)], cwd=unit.parent, env=cl_env, capture_output=True,
                                text=True, errors='replace')
         bc.unlink(missing_ok=True)
         if r.returncode:
@@ -653,7 +675,9 @@ def main():
     parser.add_argument('--no-x86', action='store_true', help='leave out jsrf_x86.exe, the build of the Classic mode')
     parser.add_argument('--clang', action='store_true', help='compile the game with clang (.local/llvm) in place of MSVC')
     parser.add_argument('--based', action='store_true', help="with clang, the game's 32-bit pointers as offsets from the host's bases (tools/p32pass)")
+    parser.add_argument('--target', choices=sorted(SYSROOTS), help='build for another system, with clang and the pointers as offsets')
     args = parser.parse_args()
+    args.based |= bool(args.target)
     args.clang |= args.based
     based = args.based
     build_x86_too = not args.no_x86
@@ -668,7 +692,9 @@ def main():
     overlaid = sync_shadow()
     if overlaid:
         print(f'{len(overlaid)} files of src/')
-    objs = compile_game(env, args.clang, args.based)
+    objs = compile_game(env, args.clang, args.based, args.target)
+    if args.target:
+        return
     hosts = []
     headers = max((p.stat().st_mtime for p in HOST.glob('*.h')), default=0)
     host_includes = [f'/I{VULKAN_HEADERS}', f'/I{DXC / "inc"}', f'/I{DLSS / "include"}',

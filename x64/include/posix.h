@@ -13,8 +13,18 @@
 typedef unsigned short wchar_t;
 #endif
 
+// The game's structures are packed by four (build.py: -fpack-struct=4); the system's are as the system's libraries
+// were compiled
+#pragma pack(push, 8)
+// glibc defines its inline functions of C++ (strchr and the like, when optimizing) with a word it only sets for
+// compilers it knows the inline rules of, which clang as MSVC is not
+#if defined(__GLIBC__) || defined(__linux__)
+#define __extern_always_inline extern __always_inline __attribute__((__gnu_inline__))
+#define __extern_inline extern __inline __attribute__((__gnu_inline__))
+#endif
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <locale.h>
 #include <malloc.h>
 #include <math.h>
@@ -41,6 +51,7 @@ typedef unsigned short wchar_t;
 #include <utility>
 #include <vector>
 #endif
+#pragma pack(pop)
 
 typedef __SIZE_TYPE__ p32_size_t;
 
