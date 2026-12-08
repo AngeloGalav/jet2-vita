@@ -37,6 +37,7 @@ constructor.
 #include "CMission.hpp"
 #include "../Event/EventPlayerTypes.hpp"  // CopSpawnData
 #include "../Core/TickRate.hpp"
+#include "../Files/WideDemo.hpp"  // PlayerRecordDisc
 #include "CProgress.hpp"
 #include "../Player/CPlayer.hpp"  // CPlayerInput, CPlayer
 #include "CTalkEvent.hpp"  // PlayerCamera
@@ -6272,12 +6273,19 @@ void __fastcall missionSteps::runDebugKeyEditor_MAYBE(CMissionManager * manager)
 					if (file != (HANDLE)0xFFFFFFFF) {
 						DWORD sizeHigh;
 						DWORD size = GetFileSize(file, &sizeHigh);
-						mgr->playerBlocks[i] = VirtualAlloc(NULL, size, 0x3000, 4);
+						// the file is a record (PlayerRecordDisc) and its input stream; the game's record is made from the first and
+						// has the stream after it
+						UINT streamSize = size > sizeof(PlayerRecordDisc) ? size - sizeof(PlayerRecordDisc) : 0;
+						SomePerPlayerObjMember * block = (SomePerPlayerObjMember *)VirtualAlloc(NULL, sizeof(SomePerPlayerObjMember) + streamSize, 0x3000, 4);
+						mgr->playerBlocks[i] = block;
+						PlayerRecordDisc disc;
+						memset(&disc, 0, sizeof(disc));
 						DWORD bytesRead = 0;
-						ReadFile(file, mgr->playerBlocks[i], size, &bytesRead, NULL);
+						ReadFile(file, &disc, sizeof(disc), &bytesRead, NULL);
+						ReadFile(file, PlayerRecordStream(block), streamSize, &bytesRead, NULL);
 						FlushFileBuffers(file);
 						CloseHandle(file);
-						((SomePerPlayerObjMember *)mgr->playerBlocks[i])->inputRecord = (DWORD *)((SomePerPlayerObjMember *)mgr->playerBlocks[i] + 1);
+						WidePlayerRecord(block, &disc, PlayerRecordStream(block));
 					} else {
 						failed = TRUE;
 					}
@@ -6350,7 +6358,7 @@ void __fastcall missionSteps::startKeyEditorMission_MAYBE(CMissionManager * mana
 					*block = child->perPlayer[i];
 					block->state = 2;
 					block->recordOffset = 0;
-					block->inputRecord = (DWORD *)((SomePerPlayerObjMember *)mgr->playerBlocks[i] + 1);
+					block->inputRecord = PlayerRecordStream(block);
 					block->path = NULL;
 				}
 				g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_SETBYMSSNMGR_BASE + i), mgr->playerBlocks[i]);
@@ -6399,7 +6407,7 @@ void __fastcall missionSteps::prepareKeySave_MAYBE(CMissionManager * manager) {
 			SomePerPlayerObjMember * block = (SomePerPlayerObjMember *)mgr->playerBlocks[i];
 			block->state = 1;
 			block->recordOffset = 0;
-			block->inputRecord = (DWORD *)0x34;
+			block->inputRecord = NULL;
 		} else {
 			mgr->keyDataEnd_MAYBE[i] = 0;
 		}
@@ -6434,7 +6442,11 @@ void __fastcall missionSteps::runKeySave_MAYBE(CMissionManager * manager) {
 				HANDLE file = CreateFile(path, 0x40000000, 0, NULL, 2, 0x80, NULL);
 				if (file != (HANDLE)0xFFFFFFFF) {
 					DWORD bytesWritten;
-					WriteFile(file, mgr->playerBlocks[i], mgr->keyDataEnd_MAYBE[i] + 0x34, &bytesWritten, NULL);
+					// the file is the record as PlayerRecordDisc has it, then the stream
+					PlayerRecordDisc disc;
+					WidePlayerRecordDisc(&disc, (SomePerPlayerObjMember *)mgr->playerBlocks[i]);
+					WriteFile(file, &disc, sizeof(disc), &bytesWritten, NULL);
+					WriteFile(file, PlayerRecordStream((SomePerPlayerObjMember *)mgr->playerBlocks[i]), mgr->keyDataEnd_MAYBE[i], &bytesWritten, NULL);
 					CloseHandle(file);
 				}
 			}
