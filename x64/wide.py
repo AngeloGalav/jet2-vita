@@ -728,8 +728,6 @@ WIDE = {
          'FreeLoadedRecords(obj->tags, obj->tagCount);\n\t\t\toperator delete(obj->tags);'),
         ('operator delete(obj->colliders);',
          'FreeLoadedRecords(obj->colliders, obj->colliderCount);\n\t\t\toperator delete(obj->colliders);'),
-        ('RelocateCameraMotion(this->ending.entries[i].cameras[t].keys);',
-         'this->ending.entries[i].cameras[t].keys = (BYTE *)WideLoadCamera((const CameraDisc *)this->ending.entries[i].cameras[t].keys);'),
         ('\t\t\t\t\tRelocateModels((void *)SectionData(reader.section, entry), data);\n'
          '\t\t\t\t\treader.cur->models1[i] = new Progress;',
          '\t\t\t\t\tModelNodes built((void *)SectionData(reader.section, entry), data);\n'
@@ -740,6 +738,10 @@ WIDE = {
          '\t\t\t\t\tModelNodes built((void *)SectionData(reader.section, entry), data);\n'
          '\t\t\t\t\tdata = (void *)built.nodes;\n'
          '\t\t\t\t\treader.cur->models2[i] = new Progress;'),
+        ('\tEndingFile * demo = (EndingFile *)file;',
+         '\tDemoFileDisc * demo = (DemoFileDisc *)file;'),
+        ('\tthis->ending.entries = demo->entries;\n\tfor (UINT i = 0; i < this->ending.count; i++) {\n\t\tfor (UINT k = 0; k < 4; k++) {\n\t\t\tif (this->ending.entries[i].players[k] != NULL) {\n\t\t\t\tthis->ending.entries[i].players[k] = (EndingPlayer *)((BYTE *)this->ending.entries[i].players[k] + (UINT)demo);\n\t\t\t\tthis->ending.entries[i].players[k]->trailer = &this->ending.entries[i].players[k]->trailerStart;\n\t\t\t}\n\t\t}\n\t\tif (this->ending.entries[i].cameras != NULL) {\n\t\t\tthis->ending.entries[i].cameras = (EndingCamera *)((BYTE *)this->ending.entries[i].cameras + (UINT)demo);\n\t\t\tfor (UINT t = 0; t < this->ending.entries[i].cameraCount; t++) {\n\t\t\t\tif (this->ending.entries[i].cameras[t].keys != NULL) {\n\t\t\t\t\tthis->ending.entries[i].cameras[t].keys = (BYTE *)this->ending.entries[i].cameras[t].keys + (UINT)demo;\n\t\t\t\t\tRelocateCameraMotion(this->ending.entries[i].cameras[t].keys);\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n\n',
+         '\tthis->ending.entries = WideLoadDemo(demo);\n}\n\n'),
     ],
     "JSRF/Files/FontGarageFiles.cpp": [
         ('reader.cur->modelData = (void * __ptr32 *)operator new(section->count * 4);',
@@ -1615,13 +1617,13 @@ WIDE = {
          'this->titleModels = (Progress * __ptr32 *)operator new(this->titleModelCount * sizeof(*this->titleModels));'),
         ('RelocateEntries(this->titleBinB[i]);',
          'this->titleBinB[i] = WideLoadMotion((const MotionDisc *)this->titleBinB[i]);'),
-        ('RelocateCameraMotion(this->playdemo.entries[i].cameras[t].keys);',
-         'this->playdemo.entries[i].cameras[t].keys = (BYTE *)WideLoadCamera((const CameraDisc *)this->playdemo.entries[i].cameras[t].keys);'),
         ('\t\t\t\tRelocateModels((BYTE *)section + entry->offset, data);\n'
          '\t\t\t\tthis->titleModels[i] = new Progress;',
          '\t\t\t\tModelNodes built((BYTE *)section + entry->offset, data);\n'
          '\t\t\t\tdata = (BYTE *)built.nodes;\n'
          '\t\t\t\tthis->titleModels[i] = new Progress;'),
+        ('\tthis->playdemo.entries = (EndingEntry *)(demo + 6);\n\tfor (UINT i = 0; i < this->playdemo.count; i++) {\n\t\tfor (UINT k = 0; k < 4; k++) {\n\t\t\tif (this->playdemo.entries[i].players[k] != NULL) {\n\t\t\t\tthis->playdemo.entries[i].players[k] = (EndingPlayer *)((BYTE *)this->playdemo.entries[i].players[k] + (UINT)demo);\n\t\t\t\tthis->playdemo.entries[i].players[k]->trailer = &this->playdemo.entries[i].players[k]->trailerStart;\n\t\t\t}\n\t\t}\n\t\tif (this->playdemo.entries[i].cameras != NULL) {\n\t\t\tthis->playdemo.entries[i].cameras = (EndingCamera *)((BYTE *)this->playdemo.entries[i].cameras + (UINT)demo);\n\t\t\tfor (UINT t = 0; t < this->playdemo.entries[i].cameraCount; t++) {\n\t\t\t\tif (this->playdemo.entries[i].cameras[t].keys != NULL) {\n\t\t\t\t\tthis->playdemo.entries[i].cameras[t].keys = (BYTE *)this->playdemo.entries[i].cameras[t].keys + (UINT)demo;\n\t\t\t\t\tRelocateCameraMotion(this->playdemo.entries[i].cameras[t].keys);\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n\n',
+         '\tthis->playdemo.entries = WideLoadDemo((const DemoFileDisc *)demo);\n}\n\n'),
     ],
     "JSRF/Files/FileManagerEnemies.cpp": [
         ('record->extras_MAYBE = (void * __ptr32 *)operator new(count * 4);',
@@ -2032,6 +2034,8 @@ WIDE = {
     'JSRF/Files/FileTypeReaders.hpp': [
         ('\tEventEffect * next; // 0x668\n};\n',
          '\tEventEffect * next; // 0x668\n};\nstatic_assert(offsetof(EventEffect, textureKey) == 0x658, "EventEffect: the run-time slots of ptcl*.dat start at 0x658");\n'),
+        ('// The preset of a player of the ending (a SomePerPlayerObjMember of playdemo01.dat,\n// handed to the mission through globals 0x14D to 0x150, followed by bytes of its own\n// that its +0x2C points to)\nstruct EndingPlayer {\n\tBYTE   pad_0x00[0x2C];\n\tvoid * trailer;       // 0x2C, set to &trailerStart\n\tBYTE   pad_0x30[4];\n\tBYTE   trailerStart;  // 0x34\n};\n// A camera of an entry (0x30 bytes, the layout of DemoCamEntry)\nstruct EndingCamera {\n\tBYTE   pad_0x00[0xC];\n\tvoid * keys;      // 0x0C, an offset, then a pointer, relocated by RelocateCameraMotion\n\tBYTE   pad_0x10[0x30 - 0x10];\n};\n// An entry of playdemo01.dat (0x1C bytes, DemoEntry); the pointers are offsets from\n// the start of the file until KeepPlayDemo relocates them\nstruct EndingEntry {\n\tUINT                frames;       // 0x00, how long the entry plays\n\tEndingPlayer *    players[4];   // 0x04\n\tEndingCamera * cameras;      // 0x14\n\tUINT                cameraCount;  // 0x18\n};\n// The start of playdemo01.dat (DemoFile)\nstruct EndingFile {\n\tUINT   count;\n\tDWORD  chapterAndMission;         // 0x04, mission digits 3-4 in the low byte, the chapter in the next\n\tint    charIds[4];                // 0x08, character id + 1 of players 1-4\n\tEndingEntry entries[1];       // 0x18\n};\n\n',
+         '// The demo file as the game has it in memory is DemoEntry (WideDemo.hpp)\n#include "WideDemo.hpp"\n\n'),
     ],
     'MUSASHI/DeviceSetup.cpp': [
         ('void * window = (void *)this->window;', 'void * window = this->window;'),
@@ -2270,6 +2274,12 @@ WIDE = {
          '\tMissionBin *        buf;       // the file, which the game frees\n\tMissionBin *        built;     // what WideLoadMission built from it: what getMissionBin returns\n'),
         ('void resolveMissionBinPtrs(MissionBin * mssn);\n',
          'void resolveMissionBinPtrs(MissionBin * mssn);\nMissionBin * WideLoadMission(void * block);   // src/JSRF/Files/WideMission.cpp\n'),
+        ('struct EndingEntry;\n',
+         'struct DemoEntry;\n'),
+        ('\tEndingEntry * entries; // 0x1794',
+         '\tDemoEntry * entries; // 0x1794'),
+        ('\tEndingEntry * entries; // 0x17D8',
+         '\tDemoEntry * entries; // 0x17D8'),
     ],
     'JSRF/Files/IconAndSprNormLoaders.hpp': [
         ('\tDWORD          device;  ', '\tCBufferEntryList * device;'),
@@ -2434,5 +2444,11 @@ WIDE = {
     'JSRF/Hud/Timer.hpp': [
         ('void  __stdcall RelocateCameraMotion(void * data);',
          'void  __stdcall RelocateCameraMotion(void * data);\n#include "../Files/WideFiles.hpp"'),
+    ],
+    'JSRF/Menu/CUncoveredPauseMenu.hpp': [
+        ('// One entry of the demo file (0x1C bytes)\nstruct DemoEntry {\n\tUINT  frames;      // 0x00\n\tDWORD globals[4];  // 0x04, globals 0x14D-0x150\n\tvoid * cameraEntries;\n\tDWORD cameraCount;\n};\n',
+         '#include "../Files/WideDemo.hpp"   // DemoEntry and DemoCamEntry, the demo file as it is in memory\n\n'),
+        ('// Animation of the camera of an entry (read by SampleCameraAnim)\nstruct DemoCamKeys {\n\tDWORD unused_0x00;\n\tUINT  count;        // 0x04, number of frames\n};\n// One entry of the camera path (0x30 bytes), see CDemoCamera::Exec0Default\nstruct DemoCamEntry {\n\tUINT             frames;   // 0x00, frames to stay on this entry\n\tUINT             flags;    // 0x04\n\tUINT             mode;     // 0x08, below 4: attached to that player\n\tDemoCamKeys * keys;    // 0x0C, animation of the camera, or NULL\n\tD3DVECTOR        eye;      // 0x10\n\tD3DVECTOR        target;   // 0x1C\n\tDWORD            projection_MAYBE; // 0x28\n\tDWORD            angle_MAYBE; // 0x2C\n};\n\n',
+         ''),
     ],
 }

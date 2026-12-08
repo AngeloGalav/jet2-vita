@@ -7,7 +7,7 @@ DemoInitializer with its camera child CDemoCamera. The next object is ActSequenc
 #include "../Event/CFadeManager.hpp"
 #include "../Stage/CStageRegions.hpp"
 #include "Files.hpp"
-#include "FileTypeReaders.hpp" // EndingEntry
+#include "FileTypeReaders.hpp" // DemoEntry, DemoCamEntry (WideDemo.hpp)
 #include "../Core/KeyframeAnimation.hpp"
 #include "../Mission/CMission.hpp"
 #include "../Core/TickRate.hpp"
@@ -178,7 +178,7 @@ void DemoInitializer::Exec0Default() {
 	if (this->index < this->file->count) {
 		g_lpActMan->SetGlobal((eGLOBAL)1, 1);
 		for (i = 0; i < 4; i++) {
-			g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_SETBYMSSNMGR_BASE + i), ((EndingEntry *)&this->file->entries[this->index])->players[i]);
+			g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_SETBYMSSNMGR_BASE + i), this->file->entries[this->index].players[i]);
 		}
 		this->timer = this->file->entries[this->index].frames;
 		if (this->first) {
@@ -187,7 +187,7 @@ void DemoInitializer::Exec0Default() {
 			MissionCreate(g_lpActMan->GetGlobal(eGLOBAL_CHAPTER), g_lpActMan->GetGlobal(eGLOBAL_MISSIONDIGITS34), FALSE);
 			setupMssnFromBin(TRUE);
 		}
-		new CDemoCamera(this, eACTID_DEMOCAMERA, (eACTFLAG)1, this->file->entries[this->index].cameraEntries, this->file->entries[this->index].cameraCount);
+		new CDemoCamera(this, eACTID_DEMOCAMERA, (eACTFLAG)1, this->file->entries[this->index].cameras, this->file->entries[this->index].cameraCount);
 		if (this->first) {
 			if (g_lpActMan->GetGlobal(eGLOBAL_ISENDING)) {
 				new CEndingPicturesParent(this, eACTID_ENDINGPICTURESPARENT, (eACTFLAG)0x10003);
@@ -283,10 +283,10 @@ void CDemoCamera::Exec0Default() {
 
 	if (ENTRY.keys) {
 		if (ENTRY.flags & 0x100) {
-			float length = (float)ENTRY.keys->count;
+			float length = (float)ENTRY.keys->frames;
 			if (length <= this->keyTime) this->keyTime -= length;
 		} else {
-			float last = (float)(ENTRY.keys->count - 1);
+			float last = (float)(ENTRY.keys->frames - 1);
 			if (last <= this->keyTime) this->keyTime = last;
 		}
 		CameraBlock in;
@@ -299,7 +299,7 @@ void CDemoCamera::Exec0Default() {
 		in.roll = ENTRY.angle_MAYBE;
 		in.fov = ENTRY.projection_MAYBE;
 		CameraBlock out;
-		SampleCameraAnim(&in, (CameraAnim *)ENTRY.keys, this->keyTime, &out);
+		SampleCameraAnim(&in, ENTRY.keys, this->keyTime, &out);
 		camera.eye.x    = out.position.x;
 		camera.eye.y    = out.position.y;
 		camera.eye.z    = out.position.z;
