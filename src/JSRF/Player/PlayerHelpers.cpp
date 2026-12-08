@@ -2086,7 +2086,7 @@ void CPlayer::ResetAtStart(SomePerPlayerObjMember * member, BOOL victoryDance) {
 	this->animationFlags = 0;
 	this->animationLocked = 0;
 	this->stageQueryRadius = 20.0f;
-	memset(&this->stageQuery, 0, 0x44);
+	memset(&this->stageQuery, 0, sizeof(this->stageQuery));
 	this->exitNameShown = 0;
 	this->exitNameFrames_MAYBE = 0;
 	this->wrongWayFrames = 0;

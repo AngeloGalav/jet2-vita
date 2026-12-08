@@ -21,6 +21,8 @@ extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD p
 #ifdef P32_BASED
 extern "C" char * p32_arena;
 #define WATCH_BASE ((size_t)p32_arena)
+#elif defined(JET_WIDE)
+#define WATCH_BASE ((size_t)0x100000000ull)   // the window of host/lowmem.cpp, 4 GB to 8 GB
 #else
 #define WATCH_BASE ((size_t)0)
 #endif
