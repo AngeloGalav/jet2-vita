@@ -414,23 +414,24 @@ extern "C" int HostMouseSteer(int pad);   // its turn where it is the skater's t
 
 // Port: free look, the camera of a third person game of today, the same for the right stick and the mouse (which
 // differ in how they are read alone: the stick turns at a rate, with a dead zone and a curve, the mouse by as much as
-// it moved). The view is the player's: a turn moves the eye itself about the skater, at once (not the point it eases
-// towards, which closes only a part of the way a tick), the tilt stays where it was put, and the left stick is always
-// read from the view as it is. The game's own cameras move the eye too: the chase camera's trails the skater, on the
-// line to where it was, and those of a rail and a wall turn it behind. That is what follows the skater, but not
-// against the hand: for FREE_LOOK_STAY 60 Hz frames after the player last turned the view the eye keeps its side of
-// the skater, and over FREE_LOOK_BACK more the game's camera has it again, by a growing share of its turn. A skater
-// that stands still is not followed at all (a trailing eye does not move). One a screen (viewportIndex), as cameras
-// are per player.
+// it moved). The view is the player's while they hold it: a turn moves the eye itself about the skater, at once (not
+// the point it eases towards, which closes only a part of the way a tick), and the left stick is always read from the
+// view as it is. Left alone, the camera is the game's again, as on the Xbox. The game's own cameras move the eye too:
+// the chase camera's trails the skater, on the line to where it was, and those of a rail and a wall turn it behind.
+// For FREE_LOOK_STAY 60 Hz frames after the player last turned or tilted the view the eye keeps its side of the
+// skater and its tilt, and over FREE_LOOK_BACK more the game's camera has it again: a growing share of its turn, and
+// the tilt eases back to the game's height. A skater that stands still is not followed at all (a trailing eye does
+// not move). One a screen (viewportIndex), as cameras are per player.
 static const float FREE_LOOK_DEAD_ZONE = 0.2f;
 static const int FREE_LOOK_YAW_RATE = 0x1C0;     // a 60 Hz frame at full tilt of the stick: some 150 degrees a second
 static const int FREE_LOOK_PITCH_RATE = 0x120;
 static const int FREE_LOOK_PITCH_UP = -0x0C00;   // below the usual height, looking up: some 17 degrees
 static const int FREE_LOOK_PITCH_DOWN = 0x2000;  // above it, looking down: 45 degrees
 static const float FREE_LOOK_STAY = 30.0f;       // half a second
-static const float FREE_LOOK_BACK = 45.0f;       // three quarters of one
+static const float FREE_LOOK_BACK = 60.0f;       // one
 struct FreeLook {
 	int pitch;      // added to the eye's elevation; positive raises it
+	int setPitch;   // the tilt the player last left it at, which pitch eases back to 0 from
 	bool fpMouse;   // the mouse tilted the first person view last: its pitch stays where the mouse left it
 	bool held;      // yaw is the chase camera's eye's (not after another camera had the view, or the eye was placed)
 	int yaw;        // the eye's side of the player, an angle about it
@@ -438,6 +439,7 @@ struct FreeLook {
 	float rest;     // the part of an angle of the trailing eye's turn not yet taken
 };
 static FreeLook s_freeLook[4];
+static float FreeLookShare(const FreeLook & look);
 
 // The chase camera's eye is no longer where free look left it
 void FreeLookLost(PlayerCamera * camera) {
@@ -486,6 +488,7 @@ static bool FreeLookInput(PlayerCamera * camera, bool steered, int * yaw) {
 	*yaw = 0;
 	if (!HostFreeLook()) {
 		look.pitch = 0;
+		look.setPitch = 0;
 		look.held = false;
 		return false;
 	}
@@ -502,10 +505,16 @@ static bool FreeLookInput(PlayerCamera * camera, bool steered, int * yaw) {
 	if (y != 0.0f) look.pitch += TickWhole(&g_cameraRest[camera->viewportIndex & 3][4], y * FREE_LOOK_PITCH_RATE);
 	if (look.pitch < FREE_LOOK_PITCH_UP) look.pitch = FREE_LOOK_PITCH_UP;
 	if (look.pitch > FREE_LOOK_PITCH_DOWN) look.pitch = FREE_LOOK_PITCH_DOWN;
-	if (x != 0.0f || y != 0.0f || (mouseYaw != 0 && !steer)) {
+	if (x != 0.0f || y != 0.0f || mousePitch != 0 || (mouseYaw != 0 && !steer)) {
 		look.idle = 0.0f;
-	} else if (look.idle < FREE_LOOK_STAY + FREE_LOOK_BACK) {
-		look.idle += g_tickStep;
+		look.setPitch = look.pitch;
+	} else {
+		if (look.idle < FREE_LOOK_STAY + FREE_LOOK_BACK) {
+			look.idle += g_tickStep;
+		}
+		// the tilt eases back as the game's camera takes the turn back, slow at first and last
+		float share = FreeLookShare(look);
+		look.pitch = (int)(look.setPitch * (1.0f - share * share * (3.0f - 2.0f * share)));
 	}
 	return true;
 }
