@@ -19,9 +19,19 @@ static ColliderSphere g_ribbonBody = { &g_ribbonBodyPart, 1, { 0.0f, 2.0f, 0.0f,
 // What the ribbon reads of the file FileGet(eFILETYPE_ENEMY, 0xD, 0, 0) returns
 struct RibbonFile {
 	Progress * *   models;       // 0x00
-	BYTE           pad_0x04[0x14];
+	UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;
 	AnimationTable * animation;    // 0x18
 };
+// The file is a PeopleRecord of FileManager (getEnemy) seen through this structure, member for member
+#include <stddef.h>
+#include "../Files/FileManager.hpp"
+static_assert(offsetof(RibbonFile, models) == offsetof(PeopleRecord, models), "RibbonFile::models");
+static_assert(offsetof(RibbonFile, modelCount) == offsetof(PeopleRecord, modelCount), "RibbonFile::modelCount");
+static_assert(offsetof(RibbonFile, modelData) == offsetof(PeopleRecord, modelData), "RibbonFile::modelData");
+static_assert(offsetof(RibbonFile, modelDataCount) == offsetof(PeopleRecord, modelDataCount), "RibbonFile::modelDataCount");
+static_assert(offsetof(RibbonFile, textureKeys) == offsetof(PeopleRecord, textureKeys), "RibbonFile::textureKeys");
+static_assert(offsetof(RibbonFile, textureCount) == offsetof(PeopleRecord, textureCount), "RibbonFile::textureCount");
+static_assert(offsetof(RibbonFile, animation) == offsetof(PeopleRecord, animations), "RibbonFile::animation");
 
 // Address: 0x000F37B0
 // Status: matching

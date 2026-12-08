@@ -3,6 +3,93 @@
 x64/ptr32_fixes.py). A file of src/ is changed there. tools/widecheck.py counts what is left."""
 
 WIDE = {
+    'JSRF/Graffiti/GraffitiMenuPictures.cpp': [
+        ('void CGraffitiMenu::CopyFilePicture(int index) {\n\tDWORD ** file = (DWORD **)FileGet(eFILETYPE_MARKTEX, 0, 0, 0);', '// FileManager::markTexFile, the file whose address getMarkTex returns\nstruct MarkTexView { void * file; };\nvoid CGraffitiMenu::CopyFilePicture(int index) {\n\tMarkTexView * file = (MarkTexView *)FileGet(eFILETYPE_MARKTEX, 0, 0, 0);'),
+        ('(BYTE *)*file + 0x12', '(BYTE *)file->file + 0x12'),
+    ],
+    'JSRF/Mission/CProgressObject.hpp': [
+        ('DWORD                unused_0x08;', 'Progress *            sprite2_MAYBE;'),
+    ],
+    'JSRF/Menu/CTitleScreen.hpp': [
+        ('DWORD                 pad_0x04[5];', 'UINT                  modelCount;\n\tvoid *                binA;\n\tUINT                  binACount;\n\tDWORD *               textures;\n\tUINT                  textureCount;'),
+    ],
+    'JSRF/Files/CCacheBuilder.cpp': [
+        ('(UINT)this->cacheTablePaths[this->cacheTableIndex]', '(size_t)this->cacheTablePaths[this->cacheTableIndex]'),
+    ],
+    'JSRF/Files/Files.hpp': [
+        ('BOOL   FileCheck(enum eFILETYPE fileType, UINT id);', 'BOOL   FileCheck(enum eFILETYPE fileType, size_t id);'),
+        ('void   FileFree(enum eFILETYPE fileType, UINT id);', 'void   FileFree(enum eFILETYPE fileType, size_t id);'),
+        ('void * FileGet(enum eFILETYPE fileType, UINT id, UINT unknown3, UINT unknown4);', 'void * FileGet(enum eFILETYPE fileType, size_t id, UINT unknown3, UINT unknown4);'),
+        ('BOOL   FileQueue(enum eFILETYPE fileType, UINT id);', 'BOOL   FileQueue(enum eFILETYPE fileType, size_t id);'),
+    ],
+    'JSRF/Actor/CAimingWalker.hpp': [
+        ('BYTE                   pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+    ],
+    'JSRF/Actor/CBounceMachine.hpp': [
+        ('BYTE                   pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+    ],
+    'JSRF/Actor/CBouncingWalker.hpp': [
+        ('BYTE          pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+        ('BYTE          pad_0x1C[4];', 'UINT animationCount;'),
+    ],
+    'JSRF/Effect/CEffectBody.hpp': [
+        ('BYTE                   pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+        ('BYTE                   pad_0x1C[4];', 'UINT animationCount;'),
+    ],
+    'JSRF/Stage/CGlowProp_MAYBE.hpp': [
+        ('BYTE                   pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+    ],
+    'JSRF/Player/CManikin.hpp': [
+        ('BYTE                   pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+    ],
+    'JSRF/Mission/CObjectiveTarget.hpp': [
+        ('BYTE          pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+    ],
+    'JSRF/Actor/CPathThrower_MAYBE.hpp': [
+        ('BYTE          pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+        ('BYTE          pad_0x1C[4];', 'UINT animationCount;'),
+    ],
+    'JSRF/Stage/CPlacedModel.hpp': [
+        ('BYTE          pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+        ('BYTE          pad_0x1C[4];', 'UINT animationCount;'),
+    ],
+    'JSRF/Player/RailModel.hpp': [
+        ('BYTE           pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+    ],
+    'JSRF/Actor/CStopWalker_MAYBE.hpp': [
+        ('BYTE                   pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+    ],
+    'JSRF/Graffiti/CSprayMember.hpp': [
+        ('BYTE           pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+        ('BYTE           pad_0x1C[4];', 'UINT animationCount;'),
+    ],
+    'JSRF/Graffiti/CSprayer.hpp': [
+        ('BYTE          pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+        ('BYTE          pad_0x1C[4];', 'UINT animationCount;'),
+    ],
+    'JSRF/Graffiti/CTagTarget.hpp': [
+        ('BYTE           pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+        ('BYTE           pad_0x1C[4];', 'UINT animationCount;'),
+    ],
+    'JSRF/Actor/CTagWalker_MAYBE.hpp': [
+        ('BYTE                   pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+        ('BYTE                   pad_0x1C[4];', 'UINT animationCount;'),
+    ],
+    'JSRF/Actor/CThrowingWalker.hpp': [
+        ('BYTE                   pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+        ('BYTE                   pad_0x1C[4];', 'UINT animationCount;'),
+    ],
+    'JSRF/Effect/CMotionTrail.hpp': [
+        ('BYTE                pad_0x04[0x0C];', 'UINT modelCount; void * modelData; UINT modelDataCount;'),
+        ('BYTE                pad_0x14[4];', 'UINT textureCount;'),
+    ],
+    'JSRF/Event/EventPlayerTypes.hpp': [
+        ('BYTE  pad_0x04[0x18 - 0x04];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+    ],
+    'JSRF/Player/PlayerSnapshot.hpp': [
+        ('BYTE        pad_0x04[0x18 - 0x04];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+        ('DWORD       unused_0x1C;', 'UINT animationCount;'),
+    ],
     "JSRF/Files/FileTypeReaders.cpp": [
         ('memset(&this->titleModels, 0, 10 * sizeof(DWORD));',
          'memset(&this->titleModels, 0, (BYTE *)&this->titleLoaded + sizeof(this->titleLoaded) - (BYTE *)&this->titleModels);'),
@@ -22,6 +109,13 @@ WIDE = {
          'memset(&this->file27File, 0, (BYTE *)&this->file27Index + sizeof(this->file27Index) - (BYTE *)&this->file27File);'),
         ('memset(&this->file28File, 0, 3 * sizeof(DWORD));',
          'memset(&this->file28File, 0, (BYTE *)&this->file28Index + sizeof(this->file28Index) - (BYTE *)&this->file28File);'),
+        ('#include "../Event/ActSequence.hpp"\n', '#include "../Event/ActSequence.hpp"\n#include "../Menu/CTitleScreen.hpp"\n#include "../Mission/CProgressObject.hpp"\n#include "../Menu/CUncoveredPauseMenu.hpp"\n#include "../Actor/CAimingWalker.hpp"\n#include "../Actor/CBounceMachine.hpp"\n#include "../Actor/CBouncingWalker.hpp"\n#include "../Effect/CEffectBody.hpp"\n#include "../Effect/CMotionTrail.hpp"\n#include "../Event/EventPlayerTypes.hpp"\n#include "../Stage/CGlowProp_MAYBE.hpp"\n#include "../Player/CManikin.hpp"\n#include "../Mission/CObjectiveTarget.hpp"\n#include "../Actor/CPathThrower_MAYBE.hpp"\n#include "../Player/PlayerSnapshot.hpp"\n#include "../Stage/CPlacedModel.hpp"\n#include "../Player/RailModel.hpp"\n#include "../Actor/CStopWalker_MAYBE.hpp"\n#include "../Graffiti/CSprayMember.hpp"\n#include "../Graffiti/CSprayer.hpp"\n#include "../Graffiti/CTagTarget.hpp"\n#include "../Actor/CTagWalker_MAYBE.hpp"\n#include "../Actor/CThrowingWalker.hpp"\n\n// The structures laid over what FileGet returns mirror the members they stand on, one for one: a run of\n// FileManager\'s members (MIRROR_RUN) or a PeopleRecord (MIRROR_RECORD), whatever the size of a pointer.\n#include <stddef.h>\n#define MIRROR_RUN(View, vm, first, member) static_assert(offsetof(View, vm) == offsetof(FileManager, member) - offsetof(FileManager, first), #View "::" #vm " is not FileManager::" #member)\n#define MIRROR_RECORD(View, vm, rm) static_assert(offsetof(View, vm) == offsetof(PeopleRecord, rm), #View "::" #vm " is not PeopleRecord::" #rm)\n// getTitle kind 0: titleModels to titleBinB\nMIRROR_RUN(TitleFile, sprites, titleModels, titleModels);\nMIRROR_RUN(TitleFile, modelCount, titleModels, titleModelCount);\nMIRROR_RUN(TitleFile, binA, titleModels, titleBinA);\nMIRROR_RUN(TitleFile, binACount, titleModels, titleBinACount);\nMIRROR_RUN(TitleFile, textures, titleModels, titleTextures);\nMIRROR_RUN(TitleFile, textureCount, titleModels, titleTextureCount);\nMIRROR_RUN(TitleFile, animation, titleModels, titleBinB);\n// getProgress: progressObjects[3] and progressTable\nMIRROR_RUN(ProgressFile, sprite0, progressObjects, progressObjects[0]);\nMIRROR_RUN(ProgressFile, sprite1, progressObjects, progressObjects[1]);\nMIRROR_RUN(ProgressFile, sprite2_MAYBE, progressObjects, progressObjects[2]);\nMIRROR_RUN(ProgressFile, frames, progressObjects, progressTable);\n// getTitle kind 1 (playdemo) and getEnding kind 1 (ending, from count): the demo file\nMIRROR_RUN(DemoFile, count, playdemo.count, playdemo.count);\nMIRROR_RUN(DemoFile, missionCode, playdemo.count, playdemo.chapterAndMission);\nMIRROR_RUN(DemoFile, charIds, playdemo.count, playdemo.charId0);\nMIRROR_RUN(DemoFile, entries, playdemo.count, playdemo.entries);\nMIRROR_RUN(DemoFile, count, ending.count, ending.count);\nMIRROR_RUN(DemoFile, missionCode, ending.count, ending.chapterAndMission);\nMIRROR_RUN(DemoFile, charIds, ending.count, ending.charIds);\nMIRROR_RUN(DemoFile, entries, ending.count, ending.entries);\n// getEnemy and getPeople: a record of the table, and the structures the callers read it as\nMIRROR_RECORD(AimingWalkerFile, models, models);\nMIRROR_RECORD(AimingWalkerFile, modelCount, modelCount);\nMIRROR_RECORD(AimingWalkerFile, modelData, modelData);\nMIRROR_RECORD(AimingWalkerFile, modelDataCount, modelDataCount);\nMIRROR_RECORD(AimingWalkerFile, textureKeys, textureKeys);\nMIRROR_RECORD(AimingWalkerFile, textureCount, textureCount);\nMIRROR_RECORD(AimingWalkerFile, animations, animations);\nMIRROR_RECORD(BounceEnemyFile, models, models);\nMIRROR_RECORD(BounceEnemyFile, modelCount, modelCount);\nMIRROR_RECORD(BounceEnemyFile, modelData, modelData);\nMIRROR_RECORD(BounceEnemyFile, modelDataCount, modelDataCount);\nMIRROR_RECORD(BounceEnemyFile, textureKeys, textureKeys);\nMIRROR_RECORD(BounceEnemyFile, textureCount, textureCount);\nMIRROR_RECORD(BounceEnemyFile, animations, animations);\nMIRROR_RECORD(BouncingWalkerFile, models, models);\nMIRROR_RECORD(BouncingWalkerFile, modelCount, modelCount);\nMIRROR_RECORD(BouncingWalkerFile, modelData, modelData);\nMIRROR_RECORD(BouncingWalkerFile, modelDataCount, modelDataCount);\nMIRROR_RECORD(BouncingWalkerFile, textureKeys, textureKeys);\nMIRROR_RECORD(BouncingWalkerFile, textureCount, textureCount);\nMIRROR_RECORD(BouncingWalkerFile, animations, animations);\nMIRROR_RECORD(BouncingWalkerFile, animationCount, animationCount);\nMIRROR_RECORD(BouncingWalkerFile, collisions, extras_MAYBE);\nMIRROR_RECORD(EffectBodyFile, models, models);\nMIRROR_RECORD(EffectBodyFile, modelCount, modelCount);\nMIRROR_RECORD(EffectBodyFile, modelData, modelData);\nMIRROR_RECORD(EffectBodyFile, modelDataCount, modelDataCount);\nMIRROR_RECORD(EffectBodyFile, textureKeys, textureKeys);\nMIRROR_RECORD(EffectBodyFile, textureCount, textureCount);\nMIRROR_RECORD(EffectBodyFile, animations, animations);\nMIRROR_RECORD(EffectBodyFile, animationCount, animationCount);\nMIRROR_RECORD(EffectBodyFile, collisions, extras_MAYBE);\nMIRROR_RECORD(EventEnemyFile, objects, models);\nMIRROR_RECORD(EventEnemyFile, modelCount, modelCount);\nMIRROR_RECORD(EventEnemyFile, modelData, modelData);\nMIRROR_RECORD(EventEnemyFile, modelDataCount, modelDataCount);\nMIRROR_RECORD(EventEnemyFile, textureKeys, textureKeys);\nMIRROR_RECORD(EventEnemyFile, textureCount, textureCount);\nMIRROR_RECORD(EventEnemyFile, list, animations);\nMIRROR_RECORD(GlowPropFile, models, models);\nMIRROR_RECORD(GlowPropFile, modelCount, modelCount);\nMIRROR_RECORD(GlowPropFile, modelData, modelData);\nMIRROR_RECORD(GlowPropFile, modelDataCount, modelDataCount);\nMIRROR_RECORD(GlowPropFile, textureKeys, textureKeys);\nMIRROR_RECORD(GlowPropFile, textureCount, textureCount);\nMIRROR_RECORD(GlowPropFile, animations, animations);\nMIRROR_RECORD(ManikinFile, models, models);\nMIRROR_RECORD(ManikinFile, modelCount, modelCount);\nMIRROR_RECORD(ManikinFile, modelData, modelData);\nMIRROR_RECORD(ManikinFile, modelDataCount, modelDataCount);\nMIRROR_RECORD(ManikinFile, textureKeys, textureKeys);\nMIRROR_RECORD(ManikinFile, textureCount, textureCount);\nMIRROR_RECORD(ManikinFile, animations, animations);\nMIRROR_RECORD(ObjectiveFile, models, models);\nMIRROR_RECORD(ObjectiveFile, modelCount, modelCount);\nMIRROR_RECORD(ObjectiveFile, modelData, modelData);\nMIRROR_RECORD(ObjectiveFile, modelDataCount, modelDataCount);\nMIRROR_RECORD(ObjectiveFile, textureKeys, textureKeys);\nMIRROR_RECORD(ObjectiveFile, textureCount, textureCount);\nMIRROR_RECORD(ObjectiveFile, animations, animations);\nMIRROR_RECORD(PathThrowerFile, models, models);\nMIRROR_RECORD(PathThrowerFile, modelCount, modelCount);\nMIRROR_RECORD(PathThrowerFile, modelData, modelData);\nMIRROR_RECORD(PathThrowerFile, modelDataCount, modelDataCount);\nMIRROR_RECORD(PathThrowerFile, textureKeys, textureKeys);\nMIRROR_RECORD(PathThrowerFile, textureCount, textureCount);\nMIRROR_RECORD(PathThrowerFile, animation, animations);\nMIRROR_RECORD(PathThrowerFile, animationCount, animationCount);\nMIRROR_RECORD(PathThrowerFile, collision, extras_MAYBE);\nMIRROR_RECORD(PeopleFileHeader, objects, models);\nMIRROR_RECORD(PeopleFileHeader, modelCount, modelCount);\nMIRROR_RECORD(PeopleFileHeader, modelData, modelData);\nMIRROR_RECORD(PeopleFileHeader, modelDataCount, modelDataCount);\nMIRROR_RECORD(PeopleFileHeader, textureKeys, textureKeys);\nMIRROR_RECORD(PeopleFileHeader, textureCount, textureCount);\nMIRROR_RECORD(PeopleFileHeader, variantAnimations, animations);\nMIRROR_RECORD(PeopleFileHeader, animationCount, animationCount);\nMIRROR_RECORD(PeopleFileHeader, sharedAnimations, extras_MAYBE);\nMIRROR_RECORD(PlacedModelFile, models, models);\nMIRROR_RECORD(PlacedModelFile, modelCount, modelCount);\nMIRROR_RECORD(PlacedModelFile, modelData, modelData);\nMIRROR_RECORD(PlacedModelFile, modelDataCount, modelDataCount);\nMIRROR_RECORD(PlacedModelFile, textureKeys, textureKeys);\nMIRROR_RECORD(PlacedModelFile, textureCount, textureCount);\nMIRROR_RECORD(PlacedModelFile, animations, animations);\nMIRROR_RECORD(PlacedModelFile, animationCount, animationCount);\nMIRROR_RECORD(PlacedModelFile, collisions, extras_MAYBE);\nMIRROR_RECORD(RailSliderFile, models, models);\nMIRROR_RECORD(RailSliderFile, modelCount, modelCount);\nMIRROR_RECORD(RailSliderFile, modelData, modelData);\nMIRROR_RECORD(RailSliderFile, modelDataCount, modelDataCount);\nMIRROR_RECORD(RailSliderFile, textureKeys, textureKeys);\nMIRROR_RECORD(RailSliderFile, textureCount, textureCount);\nMIRROR_RECORD(RailSliderFile, animation, animations);\nMIRROR_RECORD(RouteFile, models, models);\nMIRROR_RECORD(RouteFile, modelCount, modelCount);\nMIRROR_RECORD(RouteFile, modelData, modelData);\nMIRROR_RECORD(RouteFile, modelDataCount, modelDataCount);\nMIRROR_RECORD(RouteFile, textureKeys, textureKeys);\nMIRROR_RECORD(RouteFile, textureCount, textureCount);\nMIRROR_RECORD(RouteFile, animations, animations);\nMIRROR_RECORD(SprayMemberFile, models, models);\nMIRROR_RECORD(SprayMemberFile, modelCount, modelCount);\nMIRROR_RECORD(SprayMemberFile, modelData, modelData);\nMIRROR_RECORD(SprayMemberFile, modelDataCount, modelDataCount);\nMIRROR_RECORD(SprayMemberFile, textureKeys, textureKeys);\nMIRROR_RECORD(SprayMemberFile, textureCount, textureCount);\nMIRROR_RECORD(SprayMemberFile, animation, animations);\nMIRROR_RECORD(SprayMemberFile, animationCount, animationCount);\nMIRROR_RECORD(SprayMemberFile, collisions, extras_MAYBE);\nMIRROR_RECORD(SprayerFile, models, models);\nMIRROR_RECORD(SprayerFile, modelCount, modelCount);\nMIRROR_RECORD(SprayerFile, modelData, modelData);\nMIRROR_RECORD(SprayerFile, modelDataCount, modelDataCount);\nMIRROR_RECORD(SprayerFile, textureKeys, textureKeys);\nMIRROR_RECORD(SprayerFile, textureCount, textureCount);\nMIRROR_RECORD(SprayerFile, animations, animations);\nMIRROR_RECORD(SprayerFile, animationCount, animationCount);\nMIRROR_RECORD(SprayerFile, collisions, extras_MAYBE);\nMIRROR_RECORD(TagTargetFile, models, models);\nMIRROR_RECORD(TagTargetFile, modelCount, modelCount);\nMIRROR_RECORD(TagTargetFile, modelData, modelData);\nMIRROR_RECORD(TagTargetFile, modelDataCount, modelDataCount);\nMIRROR_RECORD(TagTargetFile, textureKeys, textureKeys);\nMIRROR_RECORD(TagTargetFile, textureCount, textureCount);\nMIRROR_RECORD(TagTargetFile, animation, animations);\nMIRROR_RECORD(TagTargetFile, animationCount, animationCount);\nMIRROR_RECORD(TagTargetFile, collisions, extras_MAYBE);\nMIRROR_RECORD(TagWalkerFile, models, models);\nMIRROR_RECORD(TagWalkerFile, modelCount, modelCount);\nMIRROR_RECORD(TagWalkerFile, modelData, modelData);\nMIRROR_RECORD(TagWalkerFile, modelDataCount, modelDataCount);\nMIRROR_RECORD(TagWalkerFile, textureKeys, textureKeys);\nMIRROR_RECORD(TagWalkerFile, textureCount, textureCount);\nMIRROR_RECORD(TagWalkerFile, animations, animations);\nMIRROR_RECORD(TagWalkerFile, animationCount, animationCount);\nMIRROR_RECORD(TagWalkerFile, collisions, extras_MAYBE);\nMIRROR_RECORD(ThrowingWalkerFile, models, models);\nMIRROR_RECORD(ThrowingWalkerFile, modelCount, modelCount);\nMIRROR_RECORD(ThrowingWalkerFile, modelData, modelData);\nMIRROR_RECORD(ThrowingWalkerFile, modelDataCount, modelDataCount);\nMIRROR_RECORD(ThrowingWalkerFile, textureKeys, textureKeys);\nMIRROR_RECORD(ThrowingWalkerFile, textureCount, textureCount);\nMIRROR_RECORD(ThrowingWalkerFile, animations, animations);\nMIRROR_RECORD(ThrowingWalkerFile, animationCount, animationCount);\nMIRROR_RECORD(ThrowingWalkerFile, collisions, extras_MAYBE);\nMIRROR_RECORD(EnemyFile, models, models);\nMIRROR_RECORD(EnemyFile, modelCount, modelCount);\nMIRROR_RECORD(EnemyFile, modelData, modelData);\nMIRROR_RECORD(EnemyFile, modelDataCount, modelDataCount);\nMIRROR_RECORD(EnemyFile, data, textureKeys);\nMIRROR_RECORD(EnemyFile, textureCount, textureCount);\nMIRROR_RECORD(EnemyFile, animation, animations);\nMIRROR_RECORD(EventPartFile, list, models);\nMIRROR_RECORD(EventPartFile, count, modelCount);\n'),
+        ('BOOL FileQueue(eFILETYPE fileType, UINT id) {', 'BOOL FileQueue(eFILETYPE fileType, size_t id) {'),
+        ('BOOL FileCheck(eFILETYPE fileType, UINT id) {', 'BOOL FileCheck(eFILETYPE fileType, size_t id) {'),
+        ('void * FileGet(eFILETYPE fileType, UINT id, UINT unknown3, UINT unknown4) {', 'void * FileGet(eFILETYPE fileType, size_t id, UINT unknown3, UINT unknown4) {'),
+        ('void FileFree(eFILETYPE fileType, UINT id) {', 'void FileFree(eFILETYPE fileType, size_t id) {'),
+        ('BOOL FileManager::QueueFile(eFILETYPE FileType, UINT dwFileId) {', 'BOOL FileManager::QueueFile(eFILETYPE FileType, size_t dwFileId) {'),
+        ('UINT id = this->currentFileId;', 'size_t id = this->currentFileId;'),
     ],
     # pointer-table sizes follow the element type
     "JSRF/Effect/EffectView.cpp": [
@@ -541,6 +635,9 @@ WIDE = {
          '\t\t\t\treader.cur->models2Count++;\n'
           '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
           '\t\t\t\ti++;'),
+        ('BOOL FileManager::checkCacheTableEntry(char * id) {', 'BOOL FileManager::checkCacheTableEntry(size_t id) {'),
+        ('void * FileManager::getCacheTableEntry(char * id, UINT y, UINT z) {', 'void * FileManager::getCacheTableEntry(size_t id, UINT y, UINT z) {'),
+        ('BOOL FileManager::initCacheTableEntry(char * path) {', 'BOOL FileManager::initCacheTableEntry(size_t path) {'),
     ],
     "JSRF/Files/FontGarageFiles.cpp": [
         ('reader.cur->modelData = (void * __ptr32 *)operator new(section->count * 4);',
@@ -1301,6 +1398,8 @@ WIDE = {
          '\t\t\tthis->mapPending->modelCount++;\n'
           '\t\t\tentry = SectionNext(this->mapSection, entry);\n'
           '\t\t}'),
+        ('void FileManager::freeStage_MAYBE1(char * path) {', 'void FileManager::freeStage_MAYBE1(size_t id) {'),
+        ('p->stageId != (UINT)path', 'p->stageId != (UINT)id'),
     ],
     "JSRF/Files/TitleFiles.cpp": [
         ('this->titleBinB = (void * __ptr32 *)operator new(this->titleBinBCount * 4);',
@@ -1319,6 +1418,7 @@ WIDE = {
          'record->animations = (void * __ptr32 *)operator new(count * sizeof(*record->animations));'),
         ('record->models = (Progress * __ptr32 *)operator new(count << 2);',
          'record->models = (Progress * __ptr32 *)operator new(count * sizeof(*record->models));'),
+        ('(EnemyRecordFrame *)((BYTE *)&reader + id * 0x30 - 0x6F8)', '(EnemyRecordFrame *)((BYTE *)&this->enemyRecords[id] - offsetof(EnemyRecordFrame, record))'),
     ],
     "JSRF/Files/FileManager.cpp": [
         ('this->missionDatReading->tableA = (MissionDatRecordHead * __ptr32 *)operator new(this->missionDatReading->count * 4);',
@@ -1615,6 +1715,16 @@ WIDE = {
           "// An entry's data and the entry after it: the offsets are from the start of the section that holds the entry.\n"
           'inline void * SectionData(FileSection * section, FileSectionEntry * entry) { return (BYTE *)section + entry->offset; }\n'
           'inline FileSectionEntry * SectionNext(FileSection * section, FileSectionEntry * entry) { return (FileSectionEntry *)((BYTE *)section + entry->next); }\n'),
+        ('typedef BOOL   (FileManager::*FileInitializer)(UINT id);', 'typedef BOOL   (FileManager::*FileInitializer)(size_t id);'),
+        ('typedef BOOL   (FileManager::*FileChecker)(UINT id);', 'typedef BOOL   (FileManager::*FileChecker)(size_t id);'),
+        ('typedef void * (FileManager::*FileGetter)(UINT id, UINT y, UINT z);', 'typedef void * (FileManager::*FileGetter)(size_t id, UINT y, UINT z);'),
+        ('typedef void   (FileManager::*FileFreer)(UINT id);', 'typedef void   (FileManager::*FileFreer)(size_t id);'),
+        ('UINT currentFileId; // 0x4C', 'size_t currentFileId; // a number, or the address of a path for the type eFILETYPE_CACHETABLEENTRY'),
+        ('BOOL QueueFile(eFILETYPE FileType, UINT dwFileId);', 'BOOL QueueFile(eFILETYPE FileType, size_t dwFileId);'),
+        ('BOOL checkCacheTableEntry(char * id);', 'BOOL checkCacheTableEntry(size_t id);'),
+        ('void * getCacheTableEntry(char * id, UINT y, UINT z);', 'void * getCacheTableEntry(size_t id, UINT y, UINT z);'),
+        ('BOOL initCacheTableEntry(char * path);', 'BOOL initCacheTableEntry(size_t path);'),
+        ('void freeStage_MAYBE1(char * path);', 'void freeStage_MAYBE1(size_t id);'),
     ],
     'JSRF/Files/IconAndSprNormLoaders.hpp': [
         ('\tDWORD          device;  ', '\tCBufferEntryList * device;'),

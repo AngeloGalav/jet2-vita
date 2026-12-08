@@ -17,9 +17,19 @@ struct SegmentHits;
 // table of animations at 0x18
 struct FadingModelFile {
 	Progress ** models;      // 0x00
-	BYTE        pad_0x04[0x14];
+	UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;
 	Motion **   animations;  // 0x18
 };
+// The file is a PeopleRecord of FileManager (getEnemy) seen through this structure, member for member
+#include <stddef.h>
+#include "../Files/FileManager.hpp"
+static_assert(offsetof(FadingModelFile, models) == offsetof(PeopleRecord, models), "FadingModelFile::models");
+static_assert(offsetof(FadingModelFile, modelCount) == offsetof(PeopleRecord, modelCount), "FadingModelFile::modelCount");
+static_assert(offsetof(FadingModelFile, modelData) == offsetof(PeopleRecord, modelData), "FadingModelFile::modelData");
+static_assert(offsetof(FadingModelFile, modelDataCount) == offsetof(PeopleRecord, modelDataCount), "FadingModelFile::modelDataCount");
+static_assert(offsetof(FadingModelFile, textureKeys) == offsetof(PeopleRecord, textureKeys), "FadingModelFile::textureKeys");
+static_assert(offsetof(FadingModelFile, textureCount) == offsetof(PeopleRecord, textureCount), "FadingModelFile::textureCount");
+static_assert(offsetof(FadingModelFile, animations) == offsetof(PeopleRecord, animations), "FadingModelFile::animations");
 
 // Address: 0x000C4510
 // Status: matching

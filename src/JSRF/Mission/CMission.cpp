@@ -117,8 +117,8 @@ void __cdecl MakeWindowCounter(UINT ActID, int part, int count, int total, int e
 int   getSomeUnknownAllocated_0x6Field();
 void  CreateUncoveredPause(CActBase * lpParent);
 BOOL  IsReadPending();
-BOOL  FileCheck(enum eFILETYPE fileType, UINT id);
-BOOL  FileQueue(enum eFILETYPE fileType, UINT id);
+BOOL  FileCheck(enum eFILETYPE fileType, size_t id);
+BOOL  FileQueue(enum eFILETYPE fileType, size_t id);
 void  __cdecl SetPlayerOverlayFlag(CmdArg * args, int flag);
 void  __cdecl ScriptFade(CmdArg * args, int flag);
 void  EndWindow(int kind);
