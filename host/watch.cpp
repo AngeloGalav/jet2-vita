@@ -22,7 +22,10 @@ extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD p
 extern "C" char * p32_arena;
 #define WATCH_BASE ((size_t)p32_arena)
 #elif defined(JET_WIDE)
-#define WATCH_BASE ((size_t)0x100000000ull)   // the window of host/lowmem.cpp, 4 GB to 8 GB
+// The game's memory is anywhere above 4 GB (host/lowmem.cpp): the 4 GB watched here are those around the first block
+// watched, 2 GB on either side, and a block outside them is not watched (HostWatchAlloc gives null).
+static size_t s_watchBase;
+#define WATCH_BASE s_watchBase
 #else
 #define WATCH_BASE ((size_t)0)
 #endif
@@ -82,6 +85,14 @@ extern "C" void * HostWatchAlloc(SIZE_T bytes) {
 	void * base = HostLowAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
 	if (!base) return nullptr;
 	AcquireSRWLockExclusive(&s_lock);
+#ifdef JET_WIDE
+	if (!s_watchBase) s_watchBase = (size_t)base > 0x80000000ull ? (size_t)base - 0x80000000ull : 1;
+	if (!Inside(base) || (size_t)Offset(base) + bytes > 0x100000000ull) {
+		ReleaseSRWLockExclusive(&s_lock);
+		VirtualFree(base, 0, MEM_RELEASE);
+		return nullptr;
+	}
+#endif
 	if (!s_regions) {
 		s_regions = new std::map<DWORD, uint32_t>;
 		s_freeRegions = new std::vector<uint32_t>;
