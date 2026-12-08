@@ -2430,4 +2430,9 @@ WIDE = {
         ('void  __stdcall RelocateCameraMotion(void * data);',
          'void  __stdcall RelocateCameraMotion(void * data);\n#include "../Files/WideFiles.hpp"'),
     ],
+    'MUSASHI/CollisionPlane.hpp': [
+        # the second and third corner of a triangle plane (MakeTriangle, IsInTriangle) are pointers; the structure stays 0x30 bytes
+        ('	void *    unused_0x20;  // second and third point (MakeTriangle)\n	void *    unused_0x24;\n	DWORD     pad_0x28[2];',
+         '	union {\n		struct {\n			float * cornerB;   // the second and third corner (MakeTriangle), read by IsInTriangle\n			float * cornerC;\n		};\n		DWORD reserved_0x20[4];   // room for two pointers of 8 bytes\n	};'),
+    ],
 }
