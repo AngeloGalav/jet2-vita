@@ -2745,4 +2745,9 @@ WIDE = {
         ('// Animation of the camera of an entry (read by SampleCameraAnim)\nstruct DemoCamKeys {\n\tDWORD unused_0x00;\n\tUINT  count;        // 0x04, number of frames\n};\n// One entry of the camera path (0x30 bytes), see CDemoCamera::Exec0Default\nstruct DemoCamEntry {\n\tUINT             frames;   // 0x00, frames to stay on this entry\n\tUINT             flags;    // 0x04\n\tUINT             mode;     // 0x08, below 4: attached to that player\n\tDemoCamKeys * keys;    // 0x0C, animation of the camera, or NULL\n\tD3DVECTOR        eye;      // 0x10\n\tD3DVECTOR        target;   // 0x1C\n\tDWORD            projection_MAYBE; // 0x28\n\tDWORD            angle_MAYBE; // 0x2C\n};\n\n',
          ''),
     ],
+    'MUSASHI/CollisionPlane.hpp': [
+        # the second and third corner of a triangle plane (MakeTriangle, IsInTriangle) are pointers; the structure stays 0x30 bytes
+        ('	void *    unused_0x20;  // second and third point (MakeTriangle)\n	void *    unused_0x24;\n	DWORD     pad_0x28[2];',
+         '	union {\n		struct {\n			float * cornerB;   // the second and third corner (MakeTriangle), read by IsInTriangle\n			float * cornerC;\n		};\n		DWORD reserved_0x20[4];   // room for two pointers of 8 bytes\n	};'),
+    ],
 }
