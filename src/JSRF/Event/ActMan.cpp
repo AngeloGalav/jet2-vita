@@ -74,17 +74,17 @@ static void SkipPromptText() {
 	HostForceHudSide(0);
 }
 
-// port: the chat of a network game (host/net.cpp), up the left edge of the picture from above the bottom: the line
+// port: the chat of the online world (host/online.cpp), up the left edge of the picture from above the bottom: the line
 // being typed, then the lines said, newest lowest
 extern "C" int HostNetChatLine(int line, char * text, int size, float * alpha);
 extern "C" int HostNetCode(char * text, int size);
 static void NetChatText() {
 	char text[128];
 	float alpha, y = 404.0f;
-	// the code of the game hosted, on the pause screen: for a friend who asks for it then. In the middle of the
-	// picture at any shape (drawn before the chat's side is forced: the chat keeps to the window's left edge)
+	// the world's name and how many are in it, on the pause screen. In the middle of the picture at any shape (drawn
+	// before the chat's side is forced: the chat keeps to the window's left edge)
 	if (g_lpActMan->GetAction((eACTID)0x1167) != NULL && HostNetCode(text, sizeof text)) {
-		static char label[] = "LOBBY CODE:";
+		static char label[] = "ONLINE:";
 		float labelWidth = TextStringWidth(0.5f, label), gap = 8.0f;
 		float x = 320.0f - (labelWidth + gap + TextStringWidth(0.5f, text)) * 0.5f;
 		drawText(x, 452.0f, 1.1f, 0xFFFFFFFF, 0.5f, 0.5f, label);
@@ -1027,6 +1027,7 @@ void CActMan::draw() {
 extern "C" int HostSkipDraw(void);   // host/device.cpp
 extern "C" void HostNetTick(void);   // host/input.cpp: a network session waits here for every player's pad of the tick
 void NetGhostsTick();                // Player/NetGhost.cpp: the other players of a network game
+void NetGraffitiTick();              // Graffiti/NetGraffiti.cpp: and what they sprayed
 
 // Address: 0x00013A80
 // Status: matching
@@ -1058,6 +1059,7 @@ void CActMan::IdleSub() {
 
 	HostNetTick();
 	NetGhostsTick();
+	NetGraffitiTick();
 	readInput();
 	TickRateInputRead();
 	// above the frame rate the GPU keeps up with, ticks are run without drawing them, so the game keeps its speed

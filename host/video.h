@@ -32,8 +32,9 @@ struct HostOptions {
 	// the game down, as on the Xbox. Fullscreen stays the player's choice (the 640x480 picture scaled to the screen).
 	bool authentic = false;
 	bool hrtf = false;          // a 3D sound through the Xbox's filters of its direction (host/sound.cpp), which dull it; off: their level and delay alone, none of their colour. On in Classic
-	char lobby[160] = "";          // lobby=: the address of the list of public games (tools/lobbylist.py), none: no list
-	char lobbyName[32] = "";       // lobbyname=: what this machine's public game is called in it
+	char server[160] = "";         // server=: the online world's server (host/online.cpp), address[:port]; none: the game's own
+	char serverKey[80] = "";       // serverkey=: the public half of that server's key, to check it is that server
+	char name[24] = "";            // name=: this player's name online
 };
 extern HostOptions g_options;
 float HostFarScale();   // the far plane's factor of the original's 5000: the draw distance (host/window.cpp)

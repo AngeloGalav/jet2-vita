@@ -7,7 +7,7 @@
 #include <vector>
 #include "host.h"
 #include "net.h"
-#include "portmap.h"
+extern "C" void HostNetCancel(void);   // host/online.cpp: leaves the online world
 
 static std::wstring Widen(const char * s) {
 	std::wstring w;
@@ -275,7 +275,7 @@ DWORD __stdcall XGetAudioFlags() { return 0; }
 
 DWORD __stdcall XLaunchNewImageA(const char * image, void *) {
 	HostLog("XLaunchNewImage(%s): leaving", image ? image : "dashboard");
-	PortMapClose(true);
+	HostNetCancel();
 	ExitProcess(0);
 }
 

@@ -434,7 +434,9 @@ static void PadPlay(XPad & pad) {
 static XPad LocalPad(DWORD port) {
 	XPad pad = {};
 	pads::State p = InputReplaying() ? pads::State() : pads::Read((int)port);
-	if (p.connected) {
+	// (a pad is this window's while the window is the one in front, as the keyboard is: two copies of the game on one
+	// machine are then played one at a time, and a pad does nothing to a game behind another program)
+	if (p.connected && GetForegroundWindow() == g_window) {
 		// each of the game's buttons from the pad's button the player gave it (its own, unless set otherwise); a
 		// trigger is as far down as it is pulled, wherever it is put
 		ReadControls();

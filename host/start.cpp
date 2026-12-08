@@ -52,13 +52,13 @@ static int s_startOnline, s_startMission;
 // The New Game the title is about to begin is an online game's (src/JSRF/Menu/NetLobby.cpp): every player of one is in
 // the same game, the story over with everything open (HostNetWorld there), and begins it as a loaded game begins,
 // choosing a character (mission 97), then at the first start point of this mission of chapter 9: 0 the Garage, or
-// the mission the host is in for a player who joined.
+// the stage the server says has the most players in it.
 extern "C" void HostNetWorld(void);
 extern "C" void HostStartOnline(int mission) {
 	s_startOnline = 1;
 	s_startMission = mission;
-	// JSRF_NET_MISSION (tools/nettest.py --roam): the host's game begins in this mission, not the Garage, so that a
-	// test has its host in a stage without playing the way there
+	// JSRF_NET_MISSION (tools/nettest.py --roam): the game begins in this mission, wherever the others are, so that a
+	// test has its players in a stage without playing the way there
 	if (const char * test = getenv("JSRF_NET_MISSION")) s_startMission = atoi(test);
 }
 
@@ -165,7 +165,7 @@ bool HostPlaying() {
 // the hold completes is told to skip, and a new hold needs start let go first. Authentic keeps the original's press.
 double HostGameSeconds();   // host/device.cpp
 extern "C" int HostAutoSkip(void);
-extern "C" int HostNetState(void);   // host/net.cpp: 1 hosting, 3 joined
+extern "C" int HostNetState(void);   // host/online.cpp: 3 online
 static const double HOLD = 1.0;
 static double s_skipAsked = -1, s_holdFrom = -1, s_skipAt = -1, s_letGo = -1, s_fill;
 static bool s_waitRelease;
@@ -173,7 +173,7 @@ static bool s_waitRelease;
 extern "C" int HostSkipEvent(int startHeld) {
 	if (HostAutoSkip()) return 1;
 	if (g_options.authentic) return 0;
-	if (HostNetState() == 1 || HostNetState() == 3) return 1;   // an online game has no scenes: nobody waits for one
+	if (HostNetState() == 3) return 1;   // an online game has no scenes: nobody waits for one
 	double now = HostGameSeconds();
 	s_skipAsked = now;
 	if (now == s_skipAt) return 1;

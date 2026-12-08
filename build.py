@@ -566,6 +566,13 @@ def main():
                   '/manifest:embed', 'user32.lib', 'gdi32.lib', 'wininet.lib'])
     if r.returncode:
         sys.exit(r.stdout[-3000:])
+    # jet2-server.exe: the online world's server (server/server.cpp), here to test with (tools/nettest.py --roam); on
+    # Linux, server/setup.sh builds it from the same files
+    (BUILD / 'server').mkdir(exist_ok=True)
+    r = run(env, ['cl', '/nologo', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20', f'/Fo{BUILD / "server"}\\', f'/Fe{PORT / "jet2-server.exe"}',
+                  str(PORT / 'server/server.cpp'), str(HOST / 'monocypher.cpp')])
+    if r.returncode:
+        sys.exit(r.stdout[-3000:])
     # Vulkan's runtime HLSL compiler (Microsoft's DXC, HLSL to SPIR-V), loaded beside jsrf.exe
     shutil.copy2(DXC / 'bin/x64/dxcompiler.dll', PORT / 'dxcompiler.dll')
     # DLAA's network (NVIDIA's DLSS), loaded beside jsrf.exe by the library linked into it

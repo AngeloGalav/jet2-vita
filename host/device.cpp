@@ -23,7 +23,7 @@
 #include <wrl/client.h>
 #include "gpu.h"
 #include "host.h"
-#include "portmap.h"
+extern "C" void HostNetCancel(void);   // host/online.cpp: leaves the online world
 
 using Microsoft::WRL::ComPtr;
 
@@ -867,7 +867,7 @@ static void TestFrame() {
 			return;
 		}
 		HostLog("exit at %.2f s (JSRF_EXIT)", HostGameSeconds());
-		PortMapClose(true);
+		HostNetCancel();   // the server is told this player has gone
 		fflush(nullptr);
 		TerminateProcess(GetCurrentProcess(), 0);
 	}

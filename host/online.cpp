@@ -1,0 +1,983 @@
+// Online: the world every player shares, kept by one server (server/server.cpp) that every game connects to.
+//
+// Online on the title connects to the server (jsrf.ini's server=, else the game's own), with the name the player
+// gave, and the game begins as a loaded game does: character select, then the stage with the most players in it, or
+// the Garage. From then on each tick this file sends the server where this player is and how they stand, and is sent
+// the others of the same stage, nearest first; five times a second it sends what changed (graffiti sprayed, lines of
+// chat) and is told what changed in the world, until each side says it has it. A connection lost is made again by
+// itself, and the world carries on as it was.
+//
+// Safety: what the server sends is checked as a stranger's would be (host/netwire.h's GetState and GetChoice; a
+// picture is a picture's length to the byte and is only ever copied into a texture). Every packet is sealed with the
+// session's key; with jsrf.ini's serverkey= the game also checks that the server is the one with that key.
+//
+// The game's side: src/JSRF/Menu/NetLobby.cpp (Online on the title), Player/NetGhost.cpp (the other players),
+// Graffiti/NetGraffiti.cpp (the world's graffiti), Event/ActMan.cpp (the chat as it is drawn).
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <bcrypt.h>
+#include <stdio.h>
+#include <math.h>
+#include <algorithm>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+#include "host.h"
+#include "video.h"
+#include "netwire.h"
+
+#ifndef JET2_VERSION
+#define JET2_VERSION "?"
+#endif
+
+// The world's server: its address, and the public half of its key
+#define MOTHER_SERVER ""
+#define MOTHER_KEY ""
+
+using namespace wire;
+
+void HostSetIniText(const char * key, const char * value);   // host/window.cpp
+extern "C" int HostInStory(void);                            // host/start.cpp
+std::wstring HostDataFolder();                               // host/files.cpp
+
+namespace {
+
+double Now() { return HostSeconds(); }
+
+void Log(const char * format, ...) {
+	char text[512];
+	va_list args;
+	va_start(args, format);
+	vsnprintf(text, sizeof text, format, args);
+	va_end(args);
+	HostLog("online: %s", text);
+}
+
+enum State { CLOSED, CONNECTING, CONNECTED, FAILED };
+State s_state;
+std::string s_failure;
+bool s_again;                  // the connection is being made again: the world as it was stays
+double s_began, s_heard, s_sent, s_stateSent, s_statusSent;
+SOCKET s_socket = INVALID_SOCKET;
+sockaddr_in s_server;
+Link s_link;
+uint8_t s_gameSecret[32], s_gamePublic[32];
+bool s_welcomed;               // the session's key is made; JOIN is sent until ACCEPT
+int s_slot, s_painter, s_most, s_startPlace, s_players;
+std::string s_worldName, s_motd, s_ownName;
+bool s_followed;
+uint32_t s_serverTime;         // the server's clock as UPDATE last said
+GhostState s_mine;
+
+// ---- the address, found by a thread of its own (a name may take a while) ----
+std::mutex s_lookupLock;
+bool s_lookupDone, s_lookupOk;
+sockaddr_in s_lookupAddress;
+
+void Lookup(std::string text) {
+	std::string host = text;
+	int port = DEFAULT_PORT;
+	size_t colon = text.rfind(':');
+	if (colon != std::string::npos) {
+		host = text.substr(0, colon);
+		port = atoi(text.c_str() + colon + 1);
+	}
+	addrinfo hints = {}, * found = nullptr;
+	hints.ai_family = AF_INET;
+	hints.ai_socktype = SOCK_DGRAM;
+	sockaddr_in address = {};
+	bool ok = port > 0 && port < 65536 && !getaddrinfo(host.c_str(), nullptr, &hints, &found) && found;
+	if (ok) {
+		address = *(sockaddr_in *)found->ai_addr;
+		address.sin_port = htons((u_short)port);
+	}
+	if (found) freeaddrinfo(found);
+	std::lock_guard<std::mutex> guard(s_lookupLock);
+	s_lookupAddress = address;
+	s_lookupOk = ok;
+	s_lookupDone = true;
+}
+
+std::string ServerText() { return g_options.server[0] ? g_options.server : MOTHER_SERVER; }
+std::string ServerKey() { return g_options.server[0] ? g_options.serverKey : MOTHER_KEY; }
+
+// The secret that makes this player the same painter each time (save/online.key: the server keeps only a hash of it).
+// A second copy of the game running on the same machine is somebody else for as long as it runs: the server takes
+// the same painter twice for one player who started again.
+void OwnSecret(uint8_t secret[32]) {
+	static uint8_t second[32];
+	static int copy;   // 1: the first copy of the game here; 2: another
+	if (!copy) {
+		CreateMutexW(nullptr, FALSE, L"Jet2 online player");
+		copy = GetLastError() == ERROR_ALREADY_EXISTS ? 2 : 1;
+		if (copy == 2 && !getenv("JSRF_SAVE")) BCryptGenRandom(nullptr, second, 32, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+		else copy = 1;   // (a test's copies each have a save folder of their own)
+	}
+	if (copy == 2) { memcpy(secret, second, 32); return; }
+	const char * own = getenv("JSRF_SAVE");
+	std::wstring folder;
+	if (own) {
+		for (const char * c = own; *c; c++) folder += (wchar_t)(unsigned char)*c;
+	} else {
+		wchar_t exe[MAX_PATH];
+		GetModuleFileNameW(nullptr, exe, MAX_PATH);
+		folder = exe;
+		folder = folder.substr(0, folder.find_last_of(L'\\')) + L"\\save";
+	}
+	CreateDirectoryW(folder.c_str(), nullptr);
+	std::wstring path = folder + L"\\online.key";
+	if (FILE * f = _wfopen(path.c_str(), L"rb")) {
+		bool ok = fread(secret, 1, 32, f) == 32;
+		fclose(f);
+		if (ok) return;
+	}
+	BCryptGenRandom(nullptr, secret, 32, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+	if (FILE * f = _wfopen(path.c_str(), L"wb")) {
+		fwrite(secret, 1, 32, f);
+		fclose(f);
+	}
+}
+
+// ---- the others: those the server sends, shown a little behind what was last heard (NetGhost.cpp) ----
+// A player sent less often (further away) is shown further behind, so that there are two states either side of the
+// time shown.
+struct Remote { int slot; double heard, every; std::deque<std::pair<double, GhostState>> states; };
+Remote s_remotes[28];
+const double BEHIND = 0.1;
+
+void Heard(int slot, const GhostState & state, double now) {
+	Remote * found = nullptr, * empty = nullptr;
+	for (Remote & r : s_remotes) {
+		if (r.slot == slot) found = &r;
+		else if (!r.slot && !empty) empty = &r;
+	}
+	if (!found) {
+		if (!empty) return;
+		found = empty;
+		found->slot = slot;
+		found->every = 1.0 / 30;
+		found->states.clear();
+	}
+	if (!found->states.empty()) found->every = found->every * 0.8 + std::min(1.0, now - found->heard) * 0.2;
+	found->heard = now;
+	found->states.push_back({ now, state });
+	while (found->states.size() > 2 && found->states[1].first < now - 2) found->states.pop_front();
+}
+
+// ---- the roster: who is here ----
+struct Roster { uint32_t revision; int parts, got; std::map<int, std::pair<int, std::string>> slots; };
+Roster s_roster, s_rosterNext;
+
+// ---- chat ----
+struct ChatLine { double at; std::string text; };
+std::deque<ChatLine> s_chat;
+std::string s_typing;
+bool s_typingOpen, s_typingSkip;
+uint32_t s_linesHave;
+uint16_t s_lineNumber, s_lineTaken;
+std::deque<std::pair<uint16_t, std::string>> s_said;   // this player's lines the server has not taken yet
+
+void ChatShow(const std::string & line) {
+	s_chat.push_back({ Now(), line });
+	while (s_chat.size() > 8) s_chat.pop_front();
+}
+
+// ---- the name, as the Online menu types it ----
+std::string s_entry;
+bool s_entryOpen;
+int s_entryKey;                // 1 Enter, 2 Esc: for the menu
+
+// ---- graffiti ----
+// The world's table as this game has it: who owns each mark, by painter, and the revision it has everything up to.
+// This player's sprays are numbered and sent until the server says it has taken them; until then they are this
+// player's whatever the table says.
+struct Paint { uint16_t owner[PAINT_MARKS]; uint32_t revision; };
+Paint s_paint[PAINT_TAGS];
+uint32_t s_paintRevision;
+struct Spray { uint32_t number; uint16_t tag; uint8_t mark; };
+std::deque<Spray> s_sprays;
+uint32_t s_sprayNumber, s_sprayTaken;
+Choice s_ownChoice;
+bool s_ownChosen;
+struct Chosen { bool known; Choice choice; double asked, used; };
+std::map<int, Chosen> s_chosen;   // the painters this game has been asked to show, by id
+double s_choicesAsked, s_piecesAsked;
+
+struct Picture {
+	int size;
+	uint64_t hash;
+	bool own, whole, bad;
+	std::vector<uint8_t> bytes;
+	std::vector<double> asked;
+	size_t missing;
+	int failures;
+	double used;
+};
+std::deque<Picture> s_pictures;
+
+Picture * FindPicture(int size, uint64_t hash) {
+	for (Picture & p : s_pictures)
+		if (p.size == size && p.hash == hash) return &p;
+	return nullptr;
+}
+
+void WorldReset() {
+	memset(s_paint, 0, sizeof s_paint);
+	s_paintRevision = 0;
+	s_sprays.clear();
+	s_sprayNumber = s_sprayTaken = 0;
+	s_chosen.clear();
+	for (size_t i = 0; i < s_pictures.size();)
+		if (s_pictures[i].own) i++;
+		else s_pictures.erase(s_pictures.begin() + i);
+	for (Remote & r : s_remotes) r.slot = 0;
+	s_roster = Roster();
+	s_rosterNext = Roster();
+	s_linesHave = 0;
+	s_said.clear();
+	s_lineNumber = s_lineTaken = 0;
+}
+
+// ---- packets ----
+void SendRaw(const uint8_t * packet, size_t size) {
+	if (s_socket != INVALID_SOCKET) sendto(s_socket, (const char *)packet, (int)size, 0, (const sockaddr *)&s_server, sizeof s_server);
+}
+
+void Send(Type type, const Writer & w) {
+	if (w.full || !s_welcomed) return;
+	uint8_t packet[MAX_PACKET];
+	SendRaw(packet, Seal(s_link, packet, type, w.data, w.size));
+}
+
+void CloseSocket() {
+	if (s_socket != INVALID_SOCKET) closesocket(s_socket);
+	s_socket = INVALID_SOCKET;
+}
+
+void Fail(const std::string & why) {
+	CloseSocket();
+	s_state = FAILED;
+	s_failure = why;
+	s_welcomed = false;
+	Log("%s", why.c_str());
+}
+
+bool OpenSocket() {
+	static bool started;
+	if (!started) {
+		WSADATA data;
+		if (WSAStartup(MAKEWORD(2, 2), &data)) return false;
+		started = true;
+	}
+	CloseSocket();
+	s_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (s_socket == INVALID_SOCKET) return false;
+	sockaddr_in local = {};
+	local.sin_family = AF_INET;
+	if (bind(s_socket, (sockaddr *)&local, sizeof local)) { CloseSocket(); return false; }
+	u_long on = 1;
+	ioctlsocket(s_socket, FIONBIO, &on);
+	BOOL off = FALSE;
+	DWORD bytes = 0;
+	WSAIoctl(s_socket, _WSAIOW(IOC_VENDOR, 12), &off, sizeof off, nullptr, 0, &bytes, nullptr, nullptr);
+	int size = 1 << 19;
+	setsockopt(s_socket, SOL_SOCKET, SO_RCVBUF, (const char *)&size, sizeof size);
+	return true;
+}
+
+// Begins (or begins again) the connection: a new key for the session, and HELLO until the server answers
+void Begin() {
+	if (!OpenSocket()) { Fail("Could not open a network port."); return; }
+	BCryptGenRandom(nullptr, s_gameSecret, 32, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+	crypto_x25519_public_key(s_gamePublic, s_gameSecret);
+	s_link = Link();
+	s_welcomed = false;
+	s_state = CONNECTING;
+	s_began = Now();
+	s_sent = 0;
+	{
+		std::lock_guard<std::mutex> guard(s_lookupLock);
+		s_lookupDone = false;
+	}
+	std::thread(Lookup, ServerText()).detach();
+}
+
+void Welcome(const uint8_t * packet, size_t size) {
+	if (s_welcomed || size < HEADER + 80) return;
+	const uint8_t * lasting = packet + HEADER, * fresh = packet + HEADER + 32, * proof = packet + HEADER + 64;
+	uint8_t pinned[32];
+	std::string key = ServerKey();
+	if (!key.empty() && (!FromHex(key, pinned, 32) || crypto_verify32(pinned, lasting))) {
+		Fail("The server is not the one this game knows (its key differs).");
+		return;
+	}
+	uint8_t a[32], b[32], expected[16];
+	crypto_x25519(a, s_gameSecret, lasting);
+	crypto_x25519(b, s_gameSecret, fresh);
+	s_link.session = SessionOf(packet);
+	SessionKey(lasting, fresh, s_gamePublic, a, b, s_link.key);
+	crypto_wipe(a, 32);
+	crypto_wipe(b, 32);
+	WelcomeProof(s_link.key, s_link.session, expected);
+	if (crypto_verify16(expected, proof)) return;   // not an answer to this HELLO
+	s_link.server = false;
+	s_welcomed = true;
+	s_sent = 0;
+}
+
+void SendJoin() {
+	uint8_t secret[32];
+	OwnSecret(secret);
+	Writer w;
+	w.str(JET2_VERSION);
+	w.bytes(secret, 32);
+	w.str(s_ownName);
+	Send(JOIN, w);
+	crypto_wipe(secret, 32);
+	crypto_wipe(w.data, sizeof w.data);
+}
+
+void SendPieces(Reader & r) {
+	int size = r.u8();
+	uint64_t hash = r.u64();
+	int n = r.u8();
+	if (!r.ok || size >= SIZES || n > 16) return;
+	Picture * p = FindPicture(size, hash);
+	if (!p || !p->own || !p->whole) return;
+	for (; n > 0; n--) {
+		size_t index = r.u16(), from = index * PIECE;
+		if (!r.ok || from >= p->bytes.size()) return;
+		size_t length = std::min(PIECE, p->bytes.size() - from);
+		bool empty = true;
+		for (size_t i = 0; i < length && empty; i++) empty = p->bytes[from + i] == 0;
+		Writer w;
+		w.u8((uint8_t)size);
+		w.u64(hash);
+		w.u16((uint16_t)index);
+		w.u16((uint16_t)(empty ? 0 : length));
+		if (!empty) w.bytes(&p->bytes[from], length);
+		Send(PIECES, w);
+	}
+}
+
+void TakePiece(Reader & r) {
+	int size = r.u8();
+	uint64_t hash = r.u64();
+	size_t index = r.u16(), length = r.u16();
+	uint8_t bytes[PIECE] = {};
+	if (length > PIECE) return;
+	r.bytes(bytes, length);
+	if (!r.ok || size >= SIZES) return;
+	Picture * p = FindPicture(size, hash);
+	size_t from = index * PIECE;
+	if (!p || p->whole || p->bad || from >= p->bytes.size() || p->asked[index] < 0) return;
+	size_t expected = std::min(PIECE, p->bytes.size() - from);
+	if (length != 0 && length != expected) return;
+	memcpy(&p->bytes[from], bytes, expected);
+	p->asked[index] = -1;
+	if (--p->missing) return;
+	if (PictureHash(p->bytes.data(), p->bytes.size()) == hash) {
+		p->whole = true;
+		return;
+	}
+	p->bad = ++p->failures >= 2;
+	p->missing = p->asked.size();
+	std::fill(p->asked.begin(), p->asked.end(), 0.0);
+}
+
+// The pictures of the painters being shown that this game lacks, asked of the server: twelve pieces a tenth of a
+// second; and the choices of painters not known yet, or not asked again for a while (a player may choose again)
+void AskWorld(double now) {
+	if (now - s_choicesAsked >= 0.5) {
+		s_choicesAsked = now;
+		Writer w;
+		w.u8(0);
+		int n = 0;
+		for (auto & c : s_chosen) {
+			if (n >= 24 || now - c.second.used > 30) continue;
+			if (c.second.known ? now - c.second.asked < 15 : now - c.second.asked < 1) continue;
+			c.second.asked = now;
+			w.u16((uint16_t)c.first);
+			n++;
+		}
+		w.data[0] = (uint8_t)n;
+		if (n) Send(CHOICEASK, w);
+	}
+	if (now - s_piecesAsked < 0.1) return;
+	s_piecesAsked = now;
+	int budget = 12, fetching = 0;
+	for (auto & c : s_chosen) {
+		if (!c.second.known || now - c.second.used > 30 || c.first == s_painter) continue;
+		for (int size = 0; size < SIZES && budget > 0; size++) {
+			if (!(c.second.choice.custom >> size & 1)) continue;
+			uint64_t hash = c.second.choice.hash[size];
+			Picture * p = FindPicture(size, hash);
+			if (p && (p->whole || p->bad)) continue;
+			if (++fetching > 4) return;
+			if (!p) {
+				while (s_pictures.size() >= 96) {
+					size_t oldest = s_pictures.size();
+					for (size_t i = 0; i < s_pictures.size(); i++)
+						if (!s_pictures[i].own && (oldest == s_pictures.size() || s_pictures[i].used < s_pictures[oldest].used)) oldest = i;
+					if (oldest == s_pictures.size()) return;
+					s_pictures.erase(s_pictures.begin() + oldest);
+				}
+				Picture fresh = {};
+				fresh.size = size;
+				fresh.hash = hash;
+				fresh.bytes.resize(PICTURE[size]);
+				fresh.asked.assign((PICTURE[size] + PIECE - 1) / PIECE, 0.0);
+				fresh.missing = fresh.asked.size();
+				fresh.used = now;
+				s_pictures.push_back(fresh);
+				p = &s_pictures.back();
+			}
+			Writer w;
+			w.u8((uint8_t)size);
+			w.u64(hash);
+			std::vector<uint16_t> pieces;
+			for (size_t i = 0; i < p->asked.size() && (int)pieces.size() < std::min(budget, 16); i++)
+				if (p->asked[i] >= 0 && (p->asked[i] == 0 || now - p->asked[i] > 0.5)) {
+					p->asked[i] = now;
+					pieces.push_back((uint16_t)i);
+				}
+			if (pieces.empty()) continue;
+			budget -= (int)pieces.size();
+			w.u8((uint8_t)pieces.size());
+			for (uint16_t piece : pieces) w.u16(piece);
+			Send(PIECEASK, w);
+		}
+	}
+}
+
+void Receive(double now) {
+	for (;;) {
+		uint8_t packet[MAX_PACKET + 64];
+		sockaddr_in from = {};
+		int fromSize = sizeof from;
+		int got = s_socket == INVALID_SOCKET ? -1 : recvfrom(s_socket, (char *)packet, (int)sizeof packet, 0, (sockaddr *)&from, &fromSize);
+		if (got == SOCKET_ERROR) {
+			int error = WSAGetLastError();
+			if (error == WSAECONNRESET || error == WSAEMSGSIZE) continue;
+			return;
+		}
+		if (got < 0) return;
+		if (from.sin_addr.s_addr != s_server.sin_addr.s_addr || from.sin_port != s_server.sin_port) continue;
+		int type = Kind(packet, (size_t)got);
+		if (type == WELCOME) { Welcome(packet, (size_t)got); continue; }
+		if (!Sealed(type) || !s_welcomed || SessionOf(packet) != s_link.session) continue;
+		size_t bodySize = 0;
+		if (!Open(s_link, packet, (size_t)got, bodySize)) continue;
+		s_heard = now;
+		Reader r{ packet + HEADER, bodySize };
+		switch (type) {
+		case ACCEPT: {
+			if (s_state == CONNECTED) break;
+			int slot = r.u8(), painter = r.u16(), most = r.u8(), start = (int)r.u32();
+			std::string world = r.str(), motd = r.str(), name = r.str();
+			if (!r.ok || !slot || !painter) break;
+			s_slot = slot, s_painter = painter, s_most = most, s_startPlace = start;
+			s_worldName = PlainText(world, 32) ? world : "the server";
+			s_motd = PlainText(motd, 200) ? motd : "";
+			if (PlainText(name, NAME_MAX)) s_ownName = name;
+			s_state = CONNECTED;
+			s_lineTaken = s_lineNumber;
+			Log("connected to %s as %s (painter %d)%s", s_worldName.c_str(), s_ownName.c_str(), painter, s_again ? ", again" : "");
+			if (!s_again && !s_motd.empty()) ChatShow(s_motd);
+			if (s_again) ChatShow("Connected again.");
+			break;
+		}
+		case REFUSE: {
+			std::string why = r.str();
+			Fail(PlainText(why, 200) ? why : "The server would not let this game in.");
+			return;
+		}
+		case BYE: {
+			std::string why = r.str();
+			std::string text = why == "removed" ? "You were removed from the server." : why == "banned" ? "You are banned from this server." :
+			                   PlainText(why, 200) ? "The server closed: " + why + "." : "The server closed.";
+			ChatShow(text);
+			Fail(text);
+			return;
+		}
+		case STATES:
+			for (int n = r.u8(); n > 0 && r.ok; n--) {
+				int slot = r.u8();
+				GhostState state;
+				if (!GetState(r, state)) break;
+				if (slot != s_slot && slot >= 1 && slot <= MOST_PLAYERS) Heard(slot, state, now);
+			}
+			break;
+		case UPDATE: {
+			uint32_t time = r.u32(), sprayTaken = r.u32();
+			uint16_t said = r.u16();
+			int players = r.u8();
+			if (!r.ok) break;
+			s_serverTime = time;
+			s_players = players;
+			if (sprayTaken > s_sprayTaken && sprayTaken <= s_sprayNumber) s_sprayTaken = sprayTaken;
+			// the sprays the server has taken are the table's now (its word of the tag follows)
+			while (!s_sprays.empty() && s_sprays.front().number <= s_sprayTaken) {
+				s_paint[s_sprays.front().tag].owner[s_sprays.front().mark] = (uint16_t)s_painter;
+				s_sprays.pop_front();
+			}
+			while (!s_said.empty() && (int16_t)(s_said.front().first - said) <= 0) s_said.pop_front();
+			break;
+		}
+		case PAINT: {
+			uint32_t from = r.u32();
+			int n = r.u8();
+			if (!r.ok || from > s_paintRevision) break;   // of use when this game has everything up to there
+			uint32_t last = 0;
+			for (; n > 0; n--) {
+				uint32_t revision = r.u32();
+				int tag = r.u16();
+				uint16_t owner[PAINT_MARKS];
+				r.bytes(owner, sizeof owner);
+				if (!r.ok || tag >= PAINT_TAGS || revision < last) break;
+				last = revision;
+				if (revision <= s_paint[tag].revision) continue;
+				memcpy(s_paint[tag].owner, owner, sizeof owner);
+				s_paint[tag].revision = revision;
+			}
+			if (last > s_paintRevision) s_paintRevision = last;
+			break;
+		}
+		case CHATS:
+			for (int n = r.u8(); n > 0; n--) {
+				uint32_t number = r.u32();
+				int kind = r.u8();
+				std::string name = r.str(), text = r.str();
+				if (!r.ok) break;
+				if (number <= s_linesHave) continue;
+				s_linesHave = number;
+				if (!PlainText(text, 200) || (kind == 0 && !PlainText(name, NAME_MAX))) continue;
+				ChatShow(kind == 0 ? name + ": " + text : text);
+			}
+			break;
+		case NOTICE: {
+			std::string text = r.str();
+			static std::string last;
+			static double lastAt;
+			if (PlainText(text, 240) && !(text == last && now - lastAt < 1)) ChatShow(text);
+			last = text, lastAt = now;
+			break;
+		}
+		case ROSTER: {
+			uint32_t revision = r.u32();
+			int part = r.u8(), parts = r.u8(), n = r.u8();
+			if (!r.ok || parts < 1 || parts > 8 || part >= parts || revision == s_roster.revision) break;
+			if (s_rosterNext.revision != revision) s_rosterNext = Roster{ revision, parts, 0, {} };
+			if (s_rosterNext.got >> part & 1) break;
+			for (; n > 0; n--) {
+				int slot = r.u8(), painter = r.u16();
+				std::string name = r.str();
+				if (!r.ok) break;
+				if (slot >= 1 && slot <= MOST_PLAYERS && PlainText(name, NAME_MAX)) s_rosterNext.slots[slot] = { painter, name };
+			}
+			s_rosterNext.got |= 1 << part;
+			if (s_rosterNext.got == (1 << parts) - 1) s_roster = s_rosterNext;
+			break;
+		}
+		case CHOICES:
+			for (int n = r.u8(); n > 0; n--) {
+				int id = r.u16();
+				Choice choice;
+				GetChoice(r, choice);
+				if (!r.ok) break;
+				auto found = s_chosen.find(id);
+				if (found != s_chosen.end()) {
+					found->second.known = true;
+					found->second.choice = choice;
+				}
+			}
+			break;
+		case PIECEASK: SendPieces(r); break;
+		case PIECES: TakePiece(r); break;
+		default: break;
+		}
+	}
+}
+
+// Each tick of play and each frame of the menu: the packets, and what is due to be sent
+void Leave();
+
+void Poll() {
+	if (s_state != CONNECTING && s_state != CONNECTED) return;
+	// back at the title from the online game (the pause screen's Return to Title): the world is left
+	static bool played;
+	if (!s_followed) played = false;
+	else if (HostInStory()) played = true;
+	else if (played) { Log("back at the title: leaving the server"); Leave(); return; }
+	double now = Now();
+	if (s_state == CONNECTING && s_server.sin_port == 0) {
+		std::lock_guard<std::mutex> guard(s_lookupLock);
+		if (s_lookupDone) {
+			if (!s_lookupOk) {
+				s_lookupDone = false;
+				if (!s_again) { Fail("The server's address could not be found: " + ServerText()); return; }
+			} else {
+				s_server = s_lookupAddress;
+			}
+		}
+	}
+	Receive(now);
+	if (s_state == CONNECTING) {
+		if (s_server.sin_port && now - s_sent > 0.5) {
+			s_sent = now;
+			if (!s_welcomed) {
+				uint8_t packet[HELLO_SIZE] = {};
+				Header(packet, HELLO, 0);
+				memcpy(packet + HEADER, s_gamePublic, 32);
+				SendRaw(packet, sizeof packet);
+			} else {
+				SendJoin();
+			}
+		}
+		if (!s_again && now - s_began > 10) Fail("No answer from the server (" + ServerText() + ").");
+		if (s_again && now - s_began > 20) Begin();   // (and again, until it answers or the player leaves)
+		return;
+	}
+	if (now - s_heard > 6) {
+		Log("the server has not been heard for six seconds: connecting again");
+		ChatShow("Lost the connection to the server: connecting again...");
+		s_again = true;
+		s_server = {};
+		Begin();
+		return;
+	}
+	double every = s_mine.place >= 0 ? 1.0 / 30 : 0.5;
+	if (now - s_stateSent >= every) {
+		s_stateSent = now;
+		Writer w;
+		PutState(w, s_mine);
+		Send(STATE, w);
+	}
+	if (now - s_statusSent >= 0.2) {
+		s_statusSent = now;
+		Writer w;
+		w.u32(s_serverTime);
+		w.u32(s_paintRevision);
+		w.u32(s_linesHave);
+		w.u32(s_roster.revision);
+		w.u8(s_ownChosen ? 1 : 0);
+		PutChoice(w, s_ownChoice);
+		size_t n = std::min(s_sprays.size(), (size_t)60);
+		w.u8((uint8_t)n);
+		for (size_t i = 0; i < n; i++) {
+			w.u32(s_sprays[i].number);
+			w.u16(s_sprays[i].tag);
+			w.u8(s_sprays[i].mark);
+		}
+		n = std::min(s_said.size(), (size_t)2);
+		w.u8((uint8_t)n);
+		for (size_t i = 0; i < n; i++) {
+			w.u16(s_said[i].first);
+			w.str(s_said[i].second);
+		}
+		Send(STATUS, w);
+	}
+	AskWorld(now);
+	for (Remote & r : s_remotes)
+		if (r.slot && now - r.heard > 1.5) r.slot = 0;
+}
+
+void Leave() {
+	if (s_welcomed) {
+		Writer w;
+		w.str("");
+		for (int i = 0; i < 2; i++) Send(BYE, w);
+	}
+	CloseSocket();
+	s_state = CLOSED;
+	s_welcomed = false;
+	s_again = false;
+	s_typingOpen = false;
+}
+
+bool Connected() { return s_state == CONNECTED || (s_state == CONNECTING && s_again); }
+
+}  // namespace
+
+extern "C" {
+
+// ---- the title's Online (src/JSRF/Menu/NetLobby.cpp) ----
+// Whether there is a server to connect to
+int HostNetOnlineAvailable(void) { return !g_options.authentic && !ServerText().empty(); }
+
+void HostNetConnect(void) {
+	if (s_state == CONNECTING || s_state == CONNECTED) return;
+	s_ownName = PlainText(g_options.name, NAME_MAX) ? g_options.name : "Rudie";
+	s_again = false;
+	s_followed = false;
+	s_server = {};
+	WorldReset();
+	s_chat.clear();
+	Begin();
+	Log("connecting to %s as %s", ServerText().c_str(), s_ownName.c_str());
+}
+
+void HostNetCancel(void) { Leave(); }
+
+// 0 closed, 2 connecting, 3 connected, 5 failed: what the menu and the game ask (host/start.cpp: an online game has
+// no scenes)
+int HostNetState(void) {
+	switch (s_state) {
+	case CONNECTING: return s_again ? 3 : 2;
+	case CONNECTED: return 3;
+	case FAILED: return 5;
+	default: return 0;
+	}
+}
+
+// Once a frame while the menu is open: the packets, and the state; the line to show is written to text
+int HostNetLobby(char * text, int size) {
+	Poll();
+	std::string t;
+	if (s_state == CONNECTING) t = "Connecting to the server...";
+	else if (s_state == CONNECTED) t = "Connected.";
+	else if (s_state == FAILED) t = s_failure;
+	snprintf(text, size, "%s", t.c_str());
+	return HostNetState();
+}
+
+// The mission of chapter 9 to begin in, once connected (once each time): the stage the server names, a stage of the
+// world (a multiple of 5 below 94) this disc has, or the Garage (0)
+int HostNetFollow(int * mission) {
+	if (s_state != CONNECTED || s_followed) return 0;
+	s_followed = true;
+	int number = s_startPlace % 1000;
+	*mission = 0;
+	wchar_t name[40];
+	swprintf(name, 40, L"Media\\Mission\\mssn09%02d.bin", number);
+	if (s_startPlace / 1000 == 9 && number > 0 && number < 94 && number % 5 == 0 &&
+	    GetFileAttributesW((HostDataFolder() + name).c_str()) != INVALID_FILE_ATTRIBUTES) *mission = number;
+	Log("beginning in mission %d", *mission);
+	return 1;
+}
+
+// The name, typed in the Online menu: opened with the one jsrf.ini has; Enter keeps it (and writes it there)
+void HostNetNameEntry(int open) {
+	s_entryOpen = open != 0;
+	s_entryKey = 0;
+	s_entry = open ? std::string(g_options.name) : "";
+}
+
+int HostNetNameText(char * text, int size) {
+	if (!s_entryOpen) return 0;
+	snprintf(text, size, "%s%s", s_entry.c_str(), fmod(Now(), 1.0) < 0.5 ? "_" : "");
+	return 1;
+}
+
+int HostNetNameKey(void) {
+	int key = s_entryKey;
+	s_entryKey = 0;
+	return key;
+}
+
+// Whether a name is set: the menu asks for one first
+int HostNetHasName(void) { return PlainText(g_options.name, NAME_MAX); }
+
+// Takes the name typed: 1 if it is one (letters, digits and punctuation, a space between words)
+int HostNetNameDone(void) {
+	std::string name = s_entry;
+	while (!name.empty() && name.back() == ' ') name.pop_back();
+	if (!PlainText(name, NAME_MAX)) return 0;
+	snprintf(g_options.name, sizeof g_options.name, "%s", name.c_str());
+	HostSetIniText("name", g_options.name);
+	s_entryOpen = false;
+	return 1;
+}
+
+// ---- the game ----
+// This game's player, each tick (src/JSRF/Player/NetGhost.cpp)
+void HostNetGhostSend(const GhostState * mine) {
+	static int place = -2;
+	if (mine->place != place) {
+		place = mine->place;
+		if (Connected()) Log(place < 0 ? "this player is not in play" : "this player is in chapter %d mission %d", place / 1000, place % 1000);
+	}
+	s_mine = *mine;
+	Poll();
+}
+
+// Another player as of now: 0 when nobody is that one
+int HostNetGhostGet(int index, GhostState * theirs) {
+	if (index < 0 || index >= 28 || !s_remotes[index].slot || s_remotes[index].states.empty()) return 0;
+	Remote & remote = s_remotes[index];
+	auto & states = remote.states;
+	double at = Now() - std::max(BEHIND, std::min(0.5, remote.every * 1.5 + 0.03));
+	size_t next = 0;
+	while (next < states.size() && states[next].first <= at) next++;
+	if (next == 0) { *theirs = states.front().second; return 1; }
+	if (next == states.size()) { *theirs = states.back().second; return 1; }
+	const GhostState & a = states[next - 1].second, & b = states[next].second;
+	*theirs = b;
+	// between the two, unless the player was put somewhere else (another place, a jump of a restart)
+	float t = (float)((at - states[next - 1].first) / (states[next].first - states[next - 1].first));
+	float dx = b.position[0] - a.position[0], dy = b.position[1] - a.position[1], dz = b.position[2] - a.position[2];
+	if (a.place != b.place || dx * dx + dy * dy + dz * dz > 100.0f * 100.0f) return 1;
+	for (int i = 0; i < 3; i++) {
+		theirs->position[i] = a.position[i] + (b.position[i] - a.position[i]) * t;
+		theirs->angles[i] = a.angles[i] + (int)((int16_t)(b.angles[i] - a.angles[i]) * t);
+		theirs->root[i] = a.root[i] + (b.root[i] - a.root[i]) * t;
+	}
+	for (int bone = 0; bone < b.bones && bone < a.bones; bone++)
+		for (int i = 0; i < 3; i++)
+			theirs->rotation[bone][i] = (short)(a.rotation[bone][i] + (int)((int16_t)(b.rotation[bone][i] - a.rotation[bone][i]) * t));
+	return 1;
+}
+
+// ---- the world's graffiti (src/JSRF/Graffiti/NetGraffiti.cpp) ----
+// This player's painter while connected; 0 otherwise
+int HostNetGraffitiId(void) { return Connected() ? s_painter : 0; }
+
+// Who owns each mark of a tag: 0 nobody, else a painter. This player's sprays the server has not taken yet are
+// theirs already.
+void HostNetGraffitiOwners(int tag, unsigned short owner[10]) {
+	memset(owner, 0, sizeof(unsigned short) * PAINT_MARKS);
+	if (tag < 0 || tag >= PAINT_TAGS || !Connected()) return;
+	memcpy(owner, s_paint[tag].owner, sizeof s_paint[tag].owner);
+	for (const Spray & s : s_sprays)
+		if (s.tag == tag) owner[s.mark] = (unsigned short)s_painter;
+}
+
+void HostNetGraffitiSpray(int tag, int mark) {
+	if (tag < 0 || tag >= PAINT_TAGS || mark < 0 || mark >= PAINT_MARKS || !Connected()) return;
+	s_sprays.push_back({ ++s_sprayNumber, (uint16_t)tag, (uint8_t)mark });
+	while (s_sprays.size() > 500) s_sprays.pop_front();
+}
+
+// This player's choice, and the pictures of the sizes that are their own drawings
+void HostNetGraffitiMine(const Choice * choice, const void * const * pictures) {
+	Choice mine = *choice;
+	for (int size = 0; size < SIZES; size++) {
+		if (!(mine.custom >> size & 1) || !pictures[size]) { mine.custom &= ~(1 << size); continue; }
+		const uint8_t * bytes = (const uint8_t *)pictures[size];
+		mine.hash[size] = PictureHash(bytes, PICTURE[size]);
+		if (FindPicture(size, mine.hash[size])) continue;
+		Picture p = {};
+		p.size = size;
+		p.hash = mine.hash[size];
+		p.own = p.whole = true;
+		p.bytes.assign(bytes, bytes + PICTURE[size]);
+		s_pictures.push_back(p);
+	}
+	for (size_t i = 0; i < s_pictures.size();)   // this player's own of before, which they no longer use
+		if (s_pictures[i].own && !(mine.custom >> s_pictures[i].size & 1 && mine.hash[s_pictures[i].size] == s_pictures[i].hash))
+			s_pictures.erase(s_pictures.begin() + i);
+		else i++;
+	s_ownChoice = mine;
+	s_ownChosen = true;
+}
+
+// A painter's choice: 1 once known (it is asked of the server meanwhile)
+int HostNetGraffitiOf(int owner, Choice * choice) {
+	if (owner <= 0 || owner > 65535 || !Connected()) return 0;
+	if (owner == s_painter && s_ownChosen) { *choice = s_ownChoice; return 1; }
+	Chosen & c = s_chosen[owner];
+	c.used = Now();
+	if (!c.known) return 0;
+	*choice = c.choice;
+	return 1;
+}
+
+int HostNetGraffitiPicture(int size, unsigned long long hash, void * out) {
+	if (size < 0 || size >= SIZES) return 0;
+	Picture * p = FindPicture(size, hash);
+	if (!p || !p->whole) return 0;
+	p->used = Now();
+	memcpy(out, p->bytes.data(), PICTURE[size]);
+	return 1;
+}
+
+// ---- tests (tools/nettest.py) ----
+double HostNetTestSpray(void) {
+	const char * value = getenv("JSRF_NET_SPRAY");
+	return value ? atof(value) : -1;
+}
+int HostNetTestTag(int size) {
+	const char * value = getenv("JSRF_NET_TAGS");
+	int tags[SIZES] = { -1, -1, -1, -1, -1 };
+	if (value) sscanf(value, "%d,%d,%d,%d,%d", &tags[0], &tags[1], &tags[2], &tags[3], &tags[4]);
+	return size >= 0 && size < SIZES ? tags[size] : -1;
+}
+int HostNetTestCustom(void) { return getenv("JSRF_NET_CUSTOM") != nullptr; }
+
+// ---- the chat (host/window.cpp gives it the keys; src/JSRF/Event/ActMan.cpp draws it) ----
+// On the pause screen: the world's name and how many are in it
+int HostNetCode(char * text, int size) {
+	if (!Connected()) return 0;
+	snprintf(text, size, "%s, %d player%s", s_worldName.c_str(), s_players, s_players == 1 ? "" : "s");
+	return 1;
+}
+
+// The window's keys: in the Online menu the name's; online, T or Enter opens a line of chat, Enter sends it, Esc drops
+// it. Nonzero: the key was taken here.
+int HostNetKey(unsigned message, unsigned long long key) {
+	if (s_entryOpen) {
+		if (message == WM_KEYDOWN) {
+			if (key == VK_RETURN) s_entryKey = 1;
+			if (key == VK_ESCAPE) s_entryKey = 2;
+			return 1;
+		}
+		if (message != WM_CHAR) return 0;
+		if (key == '\b') {
+			if (!s_entry.empty()) s_entry.pop_back();
+		} else if (key >= 32 && key <= 126 && key != '$' && s_entry.size() < NAME_MAX && !(key == ' ' && s_entry.empty())) {
+			s_entry.push_back((char)key);
+		}
+		return 1;
+	}
+	if (!Connected()) { s_typingOpen = false; return 0; }
+	if (message == WM_KEYDOWN) {
+		if (!s_typingOpen) {
+			if (key != 'T' && key != VK_RETURN) return 0;
+			s_typingOpen = true;
+			s_typingSkip = true;   // the key's own character
+			s_typing.clear();
+			return 1;
+		}
+		if (key == VK_ESCAPE) s_typingOpen = false;
+		return 1;
+	}
+	if (message != WM_CHAR || !s_typingOpen) return 0;
+	if (s_typingSkip) { s_typingSkip = false; return 1; }
+	if (key == '\b') {
+		if (!s_typing.empty()) s_typing.pop_back();
+	} else if (key == '\r') {
+		s_typingOpen = false;
+		while (!s_typing.empty() && s_typing.back() == ' ') s_typing.pop_back();
+		if (PlainText(s_typing, CHAT_MAX) && s_said.size() < 8) s_said.push_back({ ++s_lineNumber, s_typing });
+	} else if (key >= 32 && key <= 126 && key != '$' && s_typing.size() < CHAT_MAX && !(key == ' ' && s_typing.empty())) {
+		s_typing.push_back((char)key);
+	}
+	return 1;
+}
+
+// Whether a line is being typed: the keyboard is not the pad meanwhile (host/input.cpp)
+int HostNetTyping(void) { return s_typingOpen || s_entryOpen; }
+
+// The chat as the game draws it: line 0 is the one being typed, 1 and up the lines said, newest first. 0: no such
+// line; else its opacity is in *alpha (a line fades out after twelve seconds).
+int HostNetChatLine(int line, char * text, int size, float * alpha) {
+	if (line == 0) {
+		if (!s_typingOpen) return 0;
+		snprintf(text, size, "Say: %s%s", s_typing.c_str(), fmod(Now(), 1.0) < 0.5 ? "_" : "");
+		*alpha = 1.0f;
+		return 1;
+	}
+	if (line > (int)s_chat.size()) return 0;
+	const ChatLine & c = s_chat[s_chat.size() - line];
+	double age = Now() - c.at;
+	if (age > 12 && !s_typingOpen) return 0;
+	*alpha = s_typingOpen || age < 11 ? 1.0f : (float)(12 - age);
+	snprintf(text, size, "%s", c.text.c_str());
+	return 1;
+}
+
+}

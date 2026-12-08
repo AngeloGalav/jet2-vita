@@ -8,7 +8,6 @@
 #include <string>
 #include "host.h"
 #include "titleicon.h"
-#include "portmap.h"
 
 std::wstring HostDataFolder();
 
@@ -58,7 +57,8 @@ static void FitWindowedResolution() {
 	}
 }
 
-extern "C" int HostNetKey(unsigned message, unsigned long long key);   // host/net.cpp: the chat's keys
+extern "C" int HostNetKey(unsigned message, unsigned long long key);   // host/online.cpp: the chat's keys
+extern "C" void HostNetCancel(void);   // host/online.cpp: leaves the online world
 
 // Mouse look (Modern, with freelook): how far the mouse has moved since host/input.cpp last took it, in its counts
 static volatile LONG s_mouseX, s_mouseY;
@@ -72,7 +72,7 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 	switch (message) {
 	case WM_CLOSE:
 	case WM_DESTROY:
-		PortMapClose(true);   // a host's port in its router is closed before the game is gone
+		HostNetCancel();   // the server is told this player has gone
 		ExitProcess(0);
 	case WM_INPUT: {
 		// the mouse's own motion (not the pointer's, which stops at the screen's edge), for mouse look
@@ -92,7 +92,7 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 		}
 		break;
 	case WM_SYSKEYDOWN:
-		if (wparam == VK_F4) { PortMapClose(true); ExitProcess(0); }
+		if (wparam == VK_F4) { HostNetCancel(); ExitProcess(0); }
 		// Alt+Enter and F11 switch between the window and fullscreen (Modern; not while the key repeats)
 		if (wparam == VK_RETURN && !(lparam & 0x40000000) && !g_options.authentic) HostToggleFullscreen();
 		return 0;
@@ -162,9 +162,10 @@ static void ReadOptions() {
 			g_options.vulkan = !strncmp(equals + 1, "vulkan", 6);
 			g_options.d3d12 = !strncmp(equals + 1, "d3d12", 5);
 		}
-		else if (!strcmp(line, "lobby") || !strcmp(line, "lobbyname")) {
-			char * to = line[5] ? g_options.lobbyName : g_options.lobby;
-			snprintf(to, line[5] ? sizeof g_options.lobbyName : sizeof g_options.lobby, "%s", equals + 1);
+		else if (!strcmp(line, "server") || !strcmp(line, "serverkey") || !strcmp(line, "name")) {
+			char * to = line[0] == 'n' ? g_options.name : line[6] ? g_options.serverKey : g_options.server;
+			size_t size = line[0] == 'n' ? sizeof g_options.name : line[6] ? sizeof g_options.serverKey : sizeof g_options.server;
+			snprintf(to, size, "%s", equals + 1);
 			to[strcspn(to, "\r\n")] = 0;
 		}
 		else if (!strcmp(line, "dlaa")) g_options.dlaa = value != 0;
@@ -376,7 +377,7 @@ extern "C" int HostDisplayHeight() { return g_options.height; }
 extern "C" int HostIsFullscreen() { return g_options.fullscreen ? 1 : 0; }
 
 // One "key=value" of jsrf.ini set, the other lines kept as they are.
-static void SetIniValue(const char * key, int value) {
+void HostSetIniText(const char * key, const char * value) {
 	const char * path = IniPath();
 	std::vector<std::string> lines;
 	if (FILE * input = fopen(path, "r")) {
@@ -384,9 +385,9 @@ static void SetIniValue(const char * key, int value) {
 		while (fgets(line, sizeof line, input)) lines.push_back(line);
 		fclose(input);
 	}
-	char wanted[64], written[64];
+	char wanted[64], written[256];
 	snprintf(wanted, sizeof wanted, "%s=", key);
-	snprintf(written, sizeof written, "%s=%d\n", key, value);
+	snprintf(written, sizeof written, "%s=%s\n", key, value);
 	bool found = false;
 	for (std::string & line : lines) {
 		if (!line.compare(0, strlen(wanted), wanted)) line = written, found = true;
@@ -399,6 +400,12 @@ static void SetIniValue(const char * key, int value) {
 		for (const std::string & line : lines) fputs(line.c_str(), output);
 		fclose(output);
 	}
+}
+
+static void SetIniValue(const char * key, int value) {
+	char text[16];
+	snprintf(text, sizeof text, "%d", value);
+	HostSetIniText(key, text);
 }
 
 // The graphics settings on the pause screen's settings (src/JSRF/Menu/PauseSettings.cpp), as the launcher offers them:
