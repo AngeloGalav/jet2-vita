@@ -13,6 +13,14 @@
 
 static HANDLE s_thread;
 
+// The base the executable is linked for (build.py's /base), which its map's addresses are from. The loaded header
+// has the base Windows chose in its place.
+#ifdef P32_BASED
+static const size_t LINKED_BASE = 0x140000000ull;
+#else
+static const size_t LINKED_BASE = 0x400000;
+#endif
+
 // The first word on the stack that is an address in the executable, as a return address into it is; 0 if none.
 static DWORD ReturnInto(const DWORD * stack, DWORD exeEnd) {
 	__try {
@@ -33,13 +41,16 @@ static DWORD ReturnInto(const DWORD * stack, DWORD exeEnd) {
 static unsigned __stdcall Sampler(void *) {
 	const char * skipText = getenv("JSRF_PROFILE_SKIP");
 	DWORD skip = (skipText ? atoi(skipText) : 15) * 1000, start = GetTickCount(), written = start;
-	std::unordered_map<DWORD, unsigned> counts, callers;
+	std::unordered_map<unsigned long long, unsigned> counts, callers;
+	size_t imageBase = 0, imageBytes = 0;
 	DWORD exeEnd = 0x401000;
+	const IMAGE_NT_HEADERS * nt;
 	{
 		const BYTE * base = (const BYTE *)GetModuleHandleA(nullptr);
-		const IMAGE_NT_HEADERS * nt = (const IMAGE_NT_HEADERS *)(base + ((const IMAGE_DOS_HEADER *)base)->e_lfanew);
+		nt = (const IMAGE_NT_HEADERS *)(base + ((const IMAGE_DOS_HEADER *)base)->e_lfanew);
 		// return addresses are in the code
 		exeEnd = (DWORD)(size_t)base + nt->OptionalHeader.BaseOfCode + nt->OptionalHeader.SizeOfCode;
+		imageBase = (size_t)base, imageBytes = nt->OptionalHeader.SizeOfImage;
 	}
 	unsigned total = 0;
 	timeBeginPeriod(1);
@@ -59,13 +70,17 @@ static unsigned __stdcall Sampler(void *) {
 			caller = ReturnInto((const DWORD *)(size_t)CONTEXT_STACK(context), exeEnd);   // the low halves of its 8-byte slots: the exe is below 4 GB
 		ResumeThread(s_thread);
 		if (sampled) {
-			counts[(DWORD)CONTEXT_PC(context)]++;
+			// an address in the executable is written as the map has it, at the base the executable was linked for,
+			// wherever the system loaded it
+			size_t pc = (size_t)CONTEXT_PC(context);
+			if (pc - imageBase < imageBytes) pc = pc - imageBase + LINKED_BASE;
+			counts[pc]++;
 			total++;
 			if (caller) callers[caller]++;
 		}
 		if (now - written >= 5000) {
 			written = now;
-			std::vector<std::pair<DWORD, unsigned>> sorted(counts.begin(), counts.end());
+			std::vector<std::pair<unsigned long long, unsigned>> sorted(counts.begin(), counts.end());
 			std::sort(sorted.begin(), sorted.end(), [](auto & a, auto & b) { return a.second > b.second; });
 			char path[MAX_PATH];
 			GetModuleFileNameA(nullptr, path, MAX_PATH);
@@ -73,13 +88,13 @@ static unsigned __stdcall Sampler(void *) {
 			if (slash) strcpy(slash + 1, "profile.txt");
 			if (FILE * f = fopen(path, "w")) {
 				fprintf(f, "total %u\n", total);
-				for (auto & [address, count] : sorted) fprintf(f, "%08lx %u\n", (unsigned long)address, count);
-				for (auto & [address, count] : callers) fprintf(f, "caller %08lx %u\n", (unsigned long)address, count);
+				for (auto & [address, count] : sorted) fprintf(f, "%08llx %u\n", (unsigned long long)address, count);
+				for (auto & [address, count] : callers) fprintf(f, "caller %08llx %u\n", (unsigned long long)address, count);
 				// the modules, for the addresses outside the executable
 				HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, 0);
 				MODULEENTRY32 module = { sizeof module };
 				for (BOOL more = Module32First(snapshot, &module); more; more = Module32Next(snapshot, &module))
-					fprintf(f, "module %08lx %08lx %s\n", (unsigned long)(size_t)module.modBaseAddr, module.modBaseSize, module.szModule);
+					fprintf(f, "module %08llx %08lx %s\n", (unsigned long long)(size_t)module.modBaseAddr, module.modBaseSize, module.szModule);
 				CloseHandle(snapshot);
 				fclose(f);
 			}

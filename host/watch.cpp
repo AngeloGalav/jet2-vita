@@ -16,6 +16,18 @@
 
 extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD protect);   // host/lowmem.cpp
 
+// The memory is the game's, below 4 GB or, where the game's pointers are offsets, in its arena: an address is kept
+// here as 32 bits, the address itself or its offset in the arena.
+#ifdef P32_BASED
+extern "C" char * p32_arena;
+#define WATCH_BASE ((size_t)p32_arena)
+#else
+#define WATCH_BASE ((size_t)0)
+#endif
+static bool Inside(const void * p) { return (size_t)p - WATCH_BASE < 0x100000000ull; }
+static DWORD Offset(const void * p) { return (DWORD)((size_t)p - WATCH_BASE); }
+static void * Address(DWORD offset) { return (void *)(WATCH_BASE + offset); }
+
 static const UINT PAGE = 4096, PAGES = 1u << 20;   // the 4 GB a 32-bit process with /largeaddressaware has
 static uint32_t s_generation[PAGES];
 static uint8_t s_watched[PAGES];
@@ -37,7 +49,7 @@ void HostWatchFrame() { s_frame++; }
 static Region & RegionAt(uint32_t index) { return s_chunks[index / CHUNK][index % CHUNK]; }
 
 static void Mark(void * base, SIZE_T bytes, uint32_t region) {
-	DWORD first = (DWORD)(size_t)base / PAGE, last = (DWORD)(((size_t)base + bytes - 1) / PAGE);
+	DWORD first = Offset(base) / PAGE, last = (DWORD)(((size_t)Offset(base) + bytes - 1) / PAGE);
 	for (DWORD p = first; p <= last && p < PAGES; p++) {
 		s_watched[p] = region != 0;
 		s_regionOf[p] = region;
@@ -54,11 +66,11 @@ static bool ReadWrites(Region & region) {
 	written.resize((region.bytes + PAGE - 1) / PAGE);
 	ULONG_PTR count = written.size();
 	ULONG granularity;
-	if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, (void *)(size_t)region.base, region.bytes, written.data(), &count, &granularity))
+	if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, Address(region.base), region.bytes, written.data(), &count, &granularity))
 		return false;
 	if (count) {
 		uint32_t generation = s_next++;
-		for (ULONG_PTR i = 0; i < count; i++) s_generation[(DWORD)(size_t)written[i] / PAGE] = generation;
+		for (ULONG_PTR i = 0; i < count; i++) s_generation[Offset(written[i]) / PAGE] = generation;
 	}
 	return true;
 }
@@ -85,8 +97,8 @@ extern "C" void * HostWatchAlloc(SIZE_T bytes) {
 		VirtualFree(base, 0, MEM_RELEASE);
 		return nullptr;
 	}
-	RegionAt(index) = { (DWORD)(size_t)base, (DWORD)bytes, 0 };
-	(*s_regions)[(DWORD)(size_t)base] = index;
+	RegionAt(index) = { Offset(base), (DWORD)bytes, 0 };
+	(*s_regions)[Offset(base)] = index;
 	Mark(base, bytes, index + 1);
 	ReleaseSRWLockExclusive(&s_lock);
 	return base;
@@ -94,8 +106,9 @@ extern "C" void * HostWatchAlloc(SIZE_T bytes) {
 
 // Whether base is a block of HostWatchAlloc; if so it is released.
 extern "C" bool HostWatchFree(void * base) {
+	if (!Inside(base)) return false;
 	AcquireSRWLockExclusive(&s_lock);
-	auto it = s_regions ? s_regions->find((DWORD)(size_t)base) : decltype(s_regions->end()){};
+	auto it = s_regions ? s_regions->find(Offset(base)) : decltype(s_regions->end()){};
 	bool ours = s_regions && it != s_regions->end();
 	if (ours) {
 		Mark(base, RegionAt(it->second).bytes, 0);
@@ -145,12 +158,13 @@ extern "C" int __stdcall HostHeapFree(HANDLE heap, DWORD flags, void * p) {
 // memory is not watched and the caller must look for itself.
 int HostWatchChanged(const void * data, SIZE_T bytes, uint32_t & seen) {
 	if (!bytes) return 0;
-	DWORD first = (DWORD)(size_t)data / PAGE, last = (DWORD)(((size_t)data + bytes - 1) / PAGE);
+	if (!Inside(data)) return -1;
+	DWORD first = Offset(data) / PAGE, last = (DWORD)(((size_t)Offset(data) + bytes - 1) / PAGE);
 	if (last >= PAGES) return -1;
 	for (DWORD p = first; p <= last; p++)
 		if (!s_watched[p]) return -1;
 	AcquireSRWLockExclusive(&s_lock);
-	auto it = s_regions->upper_bound((DWORD)(size_t)data);
+	auto it = s_regions->upper_bound(Offset(data));
 	if (it == s_regions->begin()) {
 		ReleaseSRWLockExclusive(&s_lock);
 		return -1;
@@ -158,7 +172,7 @@ int HostWatchChanged(const void * data, SIZE_T bytes, uint32_t & seen) {
 	--it;
 	DWORD base = it->first;
 	Region & region = RegionAt(it->second);
-	if ((DWORD)(size_t)data + bytes > base + region.bytes || !ReadWrites(region)) {
+	if ((size_t)Offset(data) + bytes > (size_t)base + region.bytes || !ReadWrites(region)) {
 		ReleaseSRWLockExclusive(&s_lock);
 		return -1;
 	}
@@ -175,8 +189,8 @@ int HostWatchChanged(const void * data, SIZE_T bytes, uint32_t & seen) {
 // when one of them is written. 0 when the memory is not watched. For what is asked of every draw (the geometry cache
 // of device.cpp): once a region's writes are read this frame, no lock is taken.
 uint32_t HostWatchGeneration(const void * data, SIZE_T bytes) {
-	if (!bytes) return 0;
-	DWORD first = (DWORD)(size_t)data / PAGE, last = (DWORD)(((size_t)data + bytes - 1) / PAGE);
+	if (!bytes || !Inside(data)) return 0;
+	DWORD first = Offset(data) / PAGE, last = (DWORD)(((size_t)Offset(data) + bytes - 1) / PAGE);
 	if (last >= PAGES) return 0;
 	uint32_t index = s_regionOf[first];
 	if (!index || s_regionOf[last] != index) return 0;
