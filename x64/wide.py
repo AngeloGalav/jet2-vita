@@ -15,6 +15,18 @@ WIDE = {
         ('\tvoid *    commonSfxFileID;', '\tUINT      commonSfxFileID;'),
         ('\tvoid *    playerSfxFileID;', '\tUINT      playerSfxFileID;'),
     ],
+    'JSRF/Mission/CMission.hpp': [
+        ('	DWORD * portalsAllocated;', '	struct Portal ** portalsAllocated;'),
+        ('	DWORD * planeRegionsAllocated;', '	struct PlaneRegion ** planeRegionsAllocated;'),
+        ('	DWORD * boxRegionListsAllocated;', '	struct BoxArea ** boxRegionListsAllocated;'),
+        ('	DWORD * exitNameRegionsAllocated;', '	void ** exitNameRegionsAllocated;'),
+        ('	DWORD * racePathListsAllocated;', '	struct RacePath ** racePathListsAllocated;'),
+        ('	DWORD * cameraRegionsAllocated;', '	struct CameraRegion ** cameraRegionsAllocated;'),
+        ('	DWORD * deathWarpsAllocated;', '	struct DeathWarp ** deathWarpsAllocated;'),
+        ('	DWORD * teleportersAllocated;', '	struct Teleporter ** teleportersAllocated;'),
+        ('	DWORD * challengeRegionListsAllocated;', '	struct ChallengeRegion ** challengeRegionListsAllocated;'),
+        ('	float * keyDataEnd_MAYBE[4];', '	UINT    keyDataEnd_MAYBE[4];'),
+    ],
     'JSRF/Files/FileManager.hpp': [
         ('\tDWORD eventFiles[300];', '\tvoid * eventFiles[300];'),
         ('\tDWORD effectFileBuf;', '\tvoid * effectFileBuf;'),

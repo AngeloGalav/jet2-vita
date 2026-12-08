@@ -1308,53 +1308,53 @@ UINT CMission::setupFromBin(BOOL loadBin) {
 		SetManagerKinds(layout->missionFlags[1], 1);
 		void * table;
 		if (layout->portals_MAYBE.count > 0) {
-			table = operator new(layout->portals_MAYBE.count * sizeof(DWORD));
-			portalsAllocated = (DWORD *)table;
-			memset(table, 0, layout->portals_MAYBE.count * sizeof(DWORD));
+			table = operator new(layout->portals_MAYBE.count * sizeof(*portalsAllocated));
+			portalsAllocated = (Portal * __ptr32 *)table;
+			memset(table, 0, layout->portals_MAYBE.count * sizeof(*portalsAllocated));
 			for (UINT i = 0; i < layout->portals_MAYBE.count; i++) {
-				portalsAllocated[i] = (DWORD)g_PortalManager.AddPortal(&((RaceSectionSource *)layout->portals_MAYBE.offset.p)[i],
+				portalsAllocated[i] = g_PortalManager.AddPortal(&((RaceSectionSource *)layout->portals_MAYBE.offset.p)[i],
 					&((RaceSectionSource *)layout->portals_MAYBE.offset.p)[i].position);
 			}
 		}
 		if (layout->planeRegions.count > 0) {
-			table = operator new(layout->planeRegions.count * sizeof(DWORD));
-			planeRegionsAllocated = (DWORD *)table;
-			memset(table, 0, layout->planeRegions.count * sizeof(DWORD));
+			table = operator new(layout->planeRegions.count * sizeof(*planeRegionsAllocated));
+			planeRegionsAllocated = (PlaneRegion * __ptr32 *)table;
+			memset(table, 0, layout->planeRegions.count * sizeof(*planeRegionsAllocated));
 		}
 		if (layout->boxRegionLists.count > 0) {
-			table = operator new(layout->boxRegionLists.count * sizeof(DWORD));
-			boxRegionListsAllocated = (DWORD *)table;
-			memset(table, 0, layout->boxRegionLists.count * sizeof(DWORD));
+			table = operator new(layout->boxRegionLists.count * sizeof(*boxRegionListsAllocated));
+			boxRegionListsAllocated = (BoxArea * __ptr32 *)table;
+			memset(table, 0, layout->boxRegionLists.count * sizeof(*boxRegionListsAllocated));
 		}
 		if (layout->exitNameRegions.count > 0) {
-			table = operator new(layout->exitNameRegions.count * sizeof(DWORD));
-			exitNameRegionsAllocated = (DWORD *)table;
-			memset(table, 0, layout->exitNameRegions.count * sizeof(DWORD));
+			table = operator new(layout->exitNameRegions.count * sizeof(*exitNameRegionsAllocated));
+			exitNameRegionsAllocated = (void * __ptr32 *)table;
+			memset(table, 0, layout->exitNameRegions.count * sizeof(*exitNameRegionsAllocated));
 		}
 		if (layout->racePathLists.count > 0) {
-			table = operator new(layout->racePathLists.count * sizeof(DWORD));
-			racePathListsAllocated = (DWORD *)table;
-			memset(table, 0, layout->racePathLists.count * sizeof(DWORD));
+			table = operator new(layout->racePathLists.count * sizeof(*racePathListsAllocated));
+			racePathListsAllocated = (RacePath * __ptr32 *)table;
+			memset(table, 0, layout->racePathLists.count * sizeof(*racePathListsAllocated));
 		}
 		if (layout->cameraRegions.count > 0) {
-			table = operator new(layout->cameraRegions.count * sizeof(DWORD));
-			cameraRegionsAllocated = (DWORD *)table;
-			memset(table, 0, layout->cameraRegions.count * sizeof(DWORD));
+			table = operator new(layout->cameraRegions.count * sizeof(*cameraRegionsAllocated));
+			cameraRegionsAllocated = (CameraRegion * __ptr32 *)table;
+			memset(table, 0, layout->cameraRegions.count * sizeof(*cameraRegionsAllocated));
 		}
 		if (layout->deathWarps.count > 0) {
-			table = operator new(layout->deathWarps.count * sizeof(DWORD));
-			deathWarpsAllocated = (DWORD *)table;
-			memset(table, 0, layout->deathWarps.count * sizeof(DWORD));
+			table = operator new(layout->deathWarps.count * sizeof(*deathWarpsAllocated));
+			deathWarpsAllocated = (DeathWarp * __ptr32 *)table;
+			memset(table, 0, layout->deathWarps.count * sizeof(*deathWarpsAllocated));
 		}
 		if (layout->teleporters.count > 0) {
-			table = operator new(layout->teleporters.count * sizeof(DWORD));
-			teleportersAllocated = (DWORD *)table;
-			memset(table, 0, layout->teleporters.count * sizeof(DWORD));
+			table = operator new(layout->teleporters.count * sizeof(*teleportersAllocated));
+			teleportersAllocated = (Teleporter * __ptr32 *)table;
+			memset(table, 0, layout->teleporters.count * sizeof(*teleportersAllocated));
 		}
 		if (layout->challengeRegionLists.count != 0) {
-			table = operator new(layout->challengeRegionLists.count * sizeof(DWORD));
-			challengeRegionListsAllocated = (DWORD *)table;
-			memset(table, 0, layout->challengeRegionLists.count * sizeof(DWORD));
+			table = operator new(layout->challengeRegionLists.count * sizeof(*challengeRegionListsAllocated));
+			challengeRegionListsAllocated = (ChallengeRegion * __ptr32 *)table;
+			memset(table, 0, layout->challengeRegionLists.count * sizeof(*challengeRegionListsAllocated));
 		}
 		if (layout->enemyGroupLists_MAYBE.count != 0) {
 			table = operator new(layout->enemyGroupLists_MAYBE.count * sizeof(ActIdList));
@@ -2690,7 +2690,7 @@ void CMission::runListenerCmds(Cmd * listeners, UINT count) {
 			break;
 		}
 		case CMD_LISTENPLAYERPASSEDPLANE: {
-			PlaneRegion * region = (PlaneRegion *)planeRegionsAllocated[cmd->args[2].i];
+			PlaneRegion * region = planeRegionsAllocated[cmd->args[2].i];
 			if (region != NULL && region->hitCount != 0) {
 				for (UINT j = 0; j < region->hitCount; j++) {
 					if (region->hits[j].controllerIndex == (UINT)cmd->args[0].i) {
@@ -2877,15 +2877,15 @@ void CMission::runListenerCmds(Cmd * listeners, UINT count) {
 			break;
 		}
 		case 17:
-			if (g_ChallengeRegionManager.IsRegionDone((ChallengeRegion *)challengeRegionListsAllocated[cmd->args[1].i], cmd->args[0].i)) {
+			if (g_ChallengeRegionManager.IsRegionDone(challengeRegionListsAllocated[cmd->args[1].i], cmd->args[0].i)) {
 				WriteListenerFlags(cmd);
-				g_ChallengeRegionManager.ClearRegionDone((ChallengeRegion *)challengeRegionListsAllocated[cmd->args[1].i], cmd->args[0].i);
+				g_ChallengeRegionManager.ClearRegionDone(challengeRegionListsAllocated[cmd->args[1].i], cmd->args[0].i);
 			}
 			break;
 		case 18:
-			if (g_ChallengeRegionManager.IsRegionFailed((ChallengeRegion *)challengeRegionListsAllocated[cmd->args[1].i], cmd->args[0].i)) {
+			if (g_ChallengeRegionManager.IsRegionFailed(challengeRegionListsAllocated[cmd->args[1].i], cmd->args[0].i)) {
 				WriteListenerFlags(cmd);
-				g_ChallengeRegionManager.ClearRegionFailed((ChallengeRegion *)challengeRegionListsAllocated[cmd->args[1].i], cmd->args[0].i);
+				g_ChallengeRegionManager.ClearRegionFailed(challengeRegionListsAllocated[cmd->args[1].i], cmd->args[0].i);
 			}
 			break;
 		case 19: {
@@ -2921,8 +2921,8 @@ void CMission::runListenerCmds(Cmd * listeners, UINT count) {
 			break;
 		case 24:
 			if (boxRegionListsAllocated[cmd->args[1].i] != 0) {
-				for (UINT j = 0; j < ((BoxArea *)boxRegionListsAllocated[cmd->args[1].i])->hitCount; j++) {
-					AreaHit * entry = &((BoxArea *)boxRegionListsAllocated[cmd->args[1].i])->hits[j];
+				for (UINT j = 0; j < (boxRegionListsAllocated[cmd->args[1].i])->hitCount; j++) {
+					AreaHit * entry = &(boxRegionListsAllocated[cmd->args[1].i])->hits[j];
 					if (entry->kind == 0 && entry->id == cmd->args[0].i) {
 						WriteListenerFlags(cmd);
 					}
@@ -2930,15 +2930,15 @@ void CMission::runListenerCmds(Cmd * listeners, UINT count) {
 			}
 			break;
 		case 25: {
-			BoxArea * box = (BoxArea *)boxRegionListsAllocated[cmd->args[1].i];
+			BoxArea * box = boxRegionListsAllocated[cmd->args[1].i];
 			if (box != NULL) {
 				UINT j;
-				for (j = 0; j < ((BoxArea *)boxRegionListsAllocated[cmd->args[1].i])->hitCount; j++) {
+				for (j = 0; j < (boxRegionListsAllocated[cmd->args[1].i])->hitCount; j++) {
 					if (box->hits[j].kind == 0 && box->hits[j].id == cmd->args[0].i) {
 						break;
 					}
 				}
-				if (j >= ((BoxArea *)boxRegionListsAllocated[cmd->args[1].i])->hitCount) {
+				if (j >= (boxRegionListsAllocated[cmd->args[1].i])->hitCount) {
 					WriteListenerFlags(cmd);
 				}
 			}
@@ -4883,7 +4883,7 @@ void CMission::FreeBinData() {
 	if (portalsAllocated != NULL) {
 		for (UINT i = 0; i < layout->portals_MAYBE.count; i++) {
 			if (portalsAllocated[i] != 0) {
-				g_PortalManager.freePortal((Portal *)portalsAllocated[i]);
+				g_PortalManager.freePortal(portalsAllocated[i]);
 			}
 		}
 		delete portalsAllocated;
@@ -4892,7 +4892,7 @@ void CMission::FreeBinData() {
 	if (planeRegionsAllocated != NULL) {
 		for (UINT i = 0; i < layout->planeRegions.count; i++) {
 			if (planeRegionsAllocated[i] != 0) {
-				g_PlaneRegionManager.freePlaneRegion((void *)planeRegionsAllocated[i]);
+				g_PlaneRegionManager.freePlaneRegion(planeRegionsAllocated[i]);
 			}
 		}
 		delete planeRegionsAllocated;
@@ -4910,7 +4910,7 @@ void CMission::FreeBinData() {
 	if (exitNameRegionsAllocated != NULL) {
 		for (UINT i = 0; i < layout->exitNameRegions.count; i++) {
 			if (exitNameRegionsAllocated[i] != 0) {
-				g_ExitNameRegionManager.freeExitNameRegion((void *)exitNameRegionsAllocated[i]);
+				g_ExitNameRegionManager.freeExitNameRegion(exitNameRegionsAllocated[i]);
 			}
 		}
 		delete exitNameRegionsAllocated;
@@ -4919,7 +4919,7 @@ void CMission::FreeBinData() {
 	if (racePathListsAllocated != NULL) {
 		for (UINT i = 0; i < layout->racePathLists.count; i++) {
 			if (racePathListsAllocated[i] != 0) {
-				g_RacePathManager.freeRacePath((RacePath *)racePathListsAllocated[i]);
+				g_RacePathManager.freeRacePath(racePathListsAllocated[i]);
 			}
 		}
 		delete racePathListsAllocated;
@@ -4928,7 +4928,7 @@ void CMission::FreeBinData() {
 	if (cameraRegionsAllocated != NULL) {
 		for (UINT i = 0; i < layout->cameraRegions.count; i++) {
 			if (cameraRegionsAllocated[i] != 0) {
-				g_CameraRegionManager.freeCameraRegion((void *)cameraRegionsAllocated[i]);
+				g_CameraRegionManager.freeCameraRegion(cameraRegionsAllocated[i]);
 			}
 		}
 		delete cameraRegionsAllocated;
@@ -4937,7 +4937,7 @@ void CMission::FreeBinData() {
 	if (deathWarpsAllocated != NULL) {
 		for (UINT i = 0; i < layout->deathWarps.count; i++) {
 			if (deathWarpsAllocated[i] != 0) {
-				g_DeathWarpManager.freeDeathWarp((void *)deathWarpsAllocated[i]);
+				g_DeathWarpManager.freeDeathWarp(deathWarpsAllocated[i]);
 			}
 		}
 		delete deathWarpsAllocated;
@@ -4946,7 +4946,7 @@ void CMission::FreeBinData() {
 	if (teleportersAllocated != NULL) {
 		for (UINT i = 0; i < layout->teleporters.count; i++) {
 			if (teleportersAllocated[i] != 0) {
-				g_TeleporterManager.freeTeleporter((Teleporter *)teleportersAllocated[i]);
+				g_TeleporterManager.freeTeleporter(teleportersAllocated[i]);
 			}
 		}
 		delete teleportersAllocated;
@@ -4955,7 +4955,7 @@ void CMission::FreeBinData() {
 	if (challengeRegionListsAllocated != NULL) {
 		for (UINT i = 0; i < layout->challengeRegionLists.count; i++) {
 			if (challengeRegionListsAllocated[i] != 0) {
-				g_ChallengeRegionManager.freeChallengeRegion((ChallengeRegion *)challengeRegionListsAllocated[i]);
+				g_ChallengeRegionManager.freeChallengeRegion(challengeRegionListsAllocated[i]);
 			}
 		}
 		delete challengeRegionListsAllocated;
@@ -5921,7 +5921,7 @@ struct MissionKeyEditorFields {
 	UINT   keyIntIndices[4];      // 0x70 (the code compares them unsigned)
 	DWORD  keyEditable[4];
 	void * playerBlocks[4];           // per-player allocations
-	float * keyDataEnd_MAYBE[4];
+	UINT   keyDataEnd_MAYBE[4];
 };
 
 // The key editor's pad handling, shared by steps 0xB and 0x11 (the compiler
@@ -6395,13 +6395,13 @@ void __fastcall missionSteps::prepareKeySave_MAYBE(CMissionManager * manager) {
 	CPlayerSlots * child = (CPlayerSlots *)g_lpActMan->GetAction(eACTID_MISSIONMANAGERCHILD_0xB);
 	for (UINT i = 0; i < 4; i++) {
 		if (mgr->keyEditable[i] != 0) {
-			mgr->keyDataEnd_MAYBE[i] = (float *)(child->perPlayer[i].recordOffset + 0x10);
+			mgr->keyDataEnd_MAYBE[i] = child->perPlayer[i].recordOffset + 0x10;
 			SomePerPlayerObjMember * block = (SomePerPlayerObjMember *)mgr->playerBlocks[i];
 			block->state = 1;
 			block->recordOffset = 0;
 			block->inputRecord = (DWORD *)0x34;
 		} else {
-			mgr->keyDataEnd_MAYBE[i] = NULL;
+			mgr->keyDataEnd_MAYBE[i] = 0;
 		}
 	}
 	CActBase * first = mgr->m_lpChild;
@@ -6434,7 +6434,7 @@ void __fastcall missionSteps::runKeySave_MAYBE(CMissionManager * manager) {
 				HANDLE file = CreateFile(path, 0x40000000, 0, NULL, 2, 0x80, NULL);
 				if (file != (HANDLE)0xFFFFFFFF) {
 					DWORD bytesWritten;
-					WriteFile(file, mgr->playerBlocks[i], (DWORD)(mgr->keyDataEnd_MAYBE[i] + 13), &bytesWritten, NULL);
+					WriteFile(file, mgr->playerBlocks[i], mgr->keyDataEnd_MAYBE[i] + 0x34, &bytesWritten, NULL);
 					CloseHandle(file);
 				}
 			}
@@ -8878,15 +8878,15 @@ void CMission::runNonblockingCmd(Cmd * calls, UINT index) {
 		break;
 	case CMD_CREATEPLANEREGION:
 		if (planeRegionsAllocated[cmd->args[0].i] != 0) {
-			g_PlaneRegionManager.freePlaneRegion((void *)planeRegionsAllocated[cmd->args[0].i]);
+			g_PlaneRegionManager.freePlaneRegion(planeRegionsAllocated[cmd->args[0].i]);
 		}
-		planeRegionsAllocated[cmd->args[0].i] = (DWORD)g_PlaneRegionManager.AddPlaneRegion(
+		planeRegionsAllocated[cmd->args[0].i] = g_PlaneRegionManager.AddPlaneRegion(
 			&((PlaneRegionSource *)layout->planeRegions.offset.p)[cmd->args[0].i]);
 		WriteListenerFlags(cmd);
 		break;
 	case 93:
 		if (planeRegionsAllocated[cmd->args[0].i] != 0) {
-			g_PlaneRegionManager.freePlaneRegion((void *)planeRegionsAllocated[cmd->args[0].i]);
+			g_PlaneRegionManager.freePlaneRegion(planeRegionsAllocated[cmd->args[0].i]);
 			planeRegionsAllocated[cmd->args[0].i] = 0;
 		}
 		WriteListenerFlags(cmd);
@@ -9052,45 +9052,45 @@ void CMission::runNonblockingCmd(Cmd * calls, UINT index) {
 		break;
 	case CMD_CREATECAMERAREGION:
 		if (cameraRegionsAllocated[cmd->args[0].i] != 0) {
-			g_CameraRegionManager.freeCameraRegion((void *)cameraRegionsAllocated[cmd->args[0].i]);
+			g_CameraRegionManager.freeCameraRegion(cameraRegionsAllocated[cmd->args[0].i]);
 		}
-		cameraRegionsAllocated[cmd->args[0].i] = (DWORD)g_CameraRegionManager.AddCameraRegion(
+		cameraRegionsAllocated[cmd->args[0].i] = g_CameraRegionManager.AddCameraRegion(
 			&((CameraRegionSource *)layout->cameraRegions.offset.p)[cmd->args[0].i]);
 		WriteListenerFlags(cmd);
 		break;
 	case 105:
 		if (cameraRegionsAllocated[cmd->args[0].i] != 0) {
-			g_CameraRegionManager.freeCameraRegion((void *)cameraRegionsAllocated[cmd->args[0].i]);
+			g_CameraRegionManager.freeCameraRegion(cameraRegionsAllocated[cmd->args[0].i]);
 			cameraRegionsAllocated[cmd->args[0].i] = 0;
 		}
 		WriteListenerFlags(cmd);
 		break;
 	case 106:
 		if (challengeRegionListsAllocated[cmd->args[0].i] != 0) {
-			g_ChallengeRegionManager.freeChallengeRegion((ChallengeRegion *)challengeRegionListsAllocated[cmd->args[0].i]);
+			g_ChallengeRegionManager.freeChallengeRegion(challengeRegionListsAllocated[cmd->args[0].i]);
 		}
-		challengeRegionListsAllocated[cmd->args[0].i] = (DWORD)g_ChallengeRegionManager.AddRegion(
+		challengeRegionListsAllocated[cmd->args[0].i] = g_ChallengeRegionManager.AddRegion(
 			&((ChallengeSteps *)layout->challengeRegionLists.offset.p)[cmd->args[0].i]);
 		WriteListenerFlags(cmd);
 		break;
 	case 107:
 		if (challengeRegionListsAllocated[cmd->args[0].i] != 0) {
-			g_ChallengeRegionManager.freeChallengeRegion((ChallengeRegion *)challengeRegionListsAllocated[cmd->args[0].i]);
+			g_ChallengeRegionManager.freeChallengeRegion(challengeRegionListsAllocated[cmd->args[0].i]);
 			challengeRegionListsAllocated[cmd->args[0].i] = 0;
 		}
 		WriteListenerFlags(cmd);
 		break;
 	case CMD_CREATEDEATHWARP:
 		if (deathWarpsAllocated[cmd->args[0].i] != 0) {
-			g_DeathWarpManager.freeDeathWarp((void *)deathWarpsAllocated[cmd->args[0].i]);
+			g_DeathWarpManager.freeDeathWarp(deathWarpsAllocated[cmd->args[0].i]);
 		}
-		deathWarpsAllocated[cmd->args[0].i] = (DWORD)g_DeathWarpManager.AddDeathWarp(
+		deathWarpsAllocated[cmd->args[0].i] = g_DeathWarpManager.AddDeathWarp(
 			&((DeathWarpSource *)layout->deathWarps.offset.p)[cmd->args[0].i]);
 		WriteListenerFlags(cmd);
 		break;
 	case 109:
 		if (deathWarpsAllocated[cmd->args[0].i] != 0) {
-			g_DeathWarpManager.freeDeathWarp((void *)deathWarpsAllocated[cmd->args[0].i]);
+			g_DeathWarpManager.freeDeathWarp(deathWarpsAllocated[cmd->args[0].i]);
 			deathWarpsAllocated[cmd->args[0].i] = 0;
 		}
 		WriteListenerFlags(cmd);
@@ -9121,7 +9121,7 @@ void CMission::runNonblockingCmd(Cmd * calls, UINT index) {
 		if (boxRegionListsAllocated[cmd->args[0].i] != 0) {
 			g_BoxRegionManager.freeBoxRegion((unsigned *)boxRegionListsAllocated[cmd->args[0].i]);
 		}
-		boxRegionListsAllocated[cmd->args[0].i] = (DWORD)g_BoxRegionManager.AddBoxRegion(
+		boxRegionListsAllocated[cmd->args[0].i] = g_BoxRegionManager.AddBoxRegion(
 			&((AreaSource *)layout->boxRegionLists.offset.p)[cmd->args[0].i]);
 		WriteListenerFlags(cmd);
 		break;
@@ -9134,30 +9134,30 @@ void CMission::runNonblockingCmd(Cmd * calls, UINT index) {
 		break;
 	case CMD_CREATEEXITNAMEREGION:
 		if (exitNameRegionsAllocated[cmd->args[0].i] != 0) {
-			g_ExitNameRegionManager.freeExitNameRegion((void *)exitNameRegionsAllocated[cmd->args[0].i]);
+			g_ExitNameRegionManager.freeExitNameRegion(exitNameRegionsAllocated[cmd->args[0].i]);
 		}
-		exitNameRegionsAllocated[cmd->args[0].i] = (DWORD)g_ExitNameRegionManager.AddRegion(
+		exitNameRegionsAllocated[cmd->args[0].i] = g_ExitNameRegionManager.AddRegion(
 			&((ExitNameRegionSource *)layout->exitNameRegions.offset.p)[cmd->args[0].i]);
 		WriteListenerFlags(cmd);
 		break;
 	case 115:
 		if (exitNameRegionsAllocated[cmd->args[0].i] != 0) {
-			g_ExitNameRegionManager.freeExitNameRegion((void *)exitNameRegionsAllocated[cmd->args[0].i]);
+			g_ExitNameRegionManager.freeExitNameRegion(exitNameRegionsAllocated[cmd->args[0].i]);
 			exitNameRegionsAllocated[cmd->args[0].i] = 0;
 		}
 		WriteListenerFlags(cmd);
 		break;
 	case 116:
 		if (racePathListsAllocated[cmd->args[0].i] != 0) {
-			g_RacePathManager.freeRacePath((RacePath *)racePathListsAllocated[cmd->args[0].i]);
+			g_RacePathManager.freeRacePath(racePathListsAllocated[cmd->args[0].i]);
 		}
-		racePathListsAllocated[cmd->args[0].i] = (DWORD)g_RacePathManager.AddRacePath(
+		racePathListsAllocated[cmd->args[0].i] = g_RacePathManager.AddRacePath(
 			&((RacePathSource *)layout->racePathLists.offset.p)[cmd->args[0].i], cmd->args[1].i);
 		WriteListenerFlags(cmd);
 		break;
 	case 117:
 		if (racePathListsAllocated[cmd->args[0].i] != 0) {
-			g_RacePathManager.freeRacePath((RacePath *)racePathListsAllocated[cmd->args[0].i]);
+			g_RacePathManager.freeRacePath(racePathListsAllocated[cmd->args[0].i]);
 			racePathListsAllocated[cmd->args[0].i] = 0;
 		}
 		WriteListenerFlags(cmd);
@@ -9199,15 +9199,15 @@ void CMission::runNonblockingCmd(Cmd * calls, UINT index) {
 		break;
 	case 124:
 		if (teleportersAllocated[cmd->args[0].i] != 0) {
-			g_TeleporterManager.freeTeleporter((Teleporter *)teleportersAllocated[cmd->args[0].i]);
+			g_TeleporterManager.freeTeleporter(teleportersAllocated[cmd->args[0].i]);
 		}
-		teleportersAllocated[cmd->args[0].i] = (DWORD)g_TeleporterManager.AddTeleporter(
+		teleportersAllocated[cmd->args[0].i] = g_TeleporterManager.AddTeleporter(
 			&((TeleporterSource *)layout->teleporters.offset.p)[cmd->args[0].i]);
 		WriteListenerFlags(cmd);
 		break;
 	case 125:
 		if (teleportersAllocated[cmd->args[0].i] != 0) {
-			g_TeleporterManager.freeTeleporter((Teleporter *)teleportersAllocated[cmd->args[0].i]);
+			g_TeleporterManager.freeTeleporter(teleportersAllocated[cmd->args[0].i]);
 			teleportersAllocated[cmd->args[0].i] = 0;
 		}
 		WriteListenerFlags(cmd);
