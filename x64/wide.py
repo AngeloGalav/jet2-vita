@@ -3,6 +3,18 @@
 x64/ptr32_fixes.py). A file of src/ is changed there. tools/widecheck.py counts what is left."""
 
 WIDE = {
+    'CRI/lsc_ini.c': [
+        ('extern void LSC_CallErrFunc(const char *msg, ...);', 'extern void LSC_CallErrFunc(const char *msg, ...);\nextern void LSC_EntryErrFunc(void (*func)(void *obj, char *msg), void *obj);'),
+    ],
+    'MUSASHI/CAlertableThread.cpp': [
+        ('CAlertableThread::StartThread(void * extra, AlertCallback callback, DWORD param, DWORD flags) {', 'CAlertableThread::StartThread(void * extra, AlertCallback callback, void * param, DWORD flags) {'),
+    ],
+    'MUSASHI/ThreadEntryPoints.cpp': [
+        ('StartAlertableThread(void * extra, AlertCallback callback, DWORD param, DWORD flags, IUnknown * * out, IUnknown * outer) {', 'StartAlertableThread(void * extra, AlertCallback callback, void * param, DWORD flags, IUnknown * * out, IUnknown * outer) {'),
+    ],
+    'MUSASHI/ThreadFactory.hpp': [
+        ('StartAlertableThread(void * extra, AlertCallback callback, DWORD param, DWORD flags, IUnknown * * out, IUnknown * outer);', 'StartAlertableThread(void * extra, AlertCallback callback, void * param, DWORD flags, IUnknown * * out, IUnknown * outer);'),
+    ],
     'JSRF/Graffiti/GraffitiMenuPictures.cpp': [
         ('void CGraffitiMenu::CopyFilePicture(int index) {\n\tDWORD ** file = (DWORD **)FileGet(eFILETYPE_MARKTEX, 0, 0, 0);', '// FileManager::markTexFile, the file whose address getMarkTex returns\nstruct MarkTexView { void * file; };\nvoid CGraffitiMenu::CopyFilePicture(int index) {\n\tMarkTexView * file = (MarkTexView *)FileGet(eFILETYPE_MARKTEX, 0, 0, 0);'),
         ('(BYTE *)*file + 0x12', '(BYTE *)file->file + 0x12'),
@@ -2047,9 +2059,11 @@ WIDE = {
         ('desc->soundFormat_MAYBE = (DWORD)wav->formats[j];', 'desc->soundFormat_MAYBE = wav->formats[j];'),
     ],
     'MUSASHI/RiffReader.cpp': [
-        ('OpenStream(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, IFileStream * * out, DWORD f);', 'OpenStream(DWORD a, size_t b, size_t c, DWORD d, DWORD e, IFileStream * * out, DWORD f);'),
+        ('OpenStream(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, IFileStream * * out, DWORD f);', 'OpenStream(DWORD a, const char * b, const char * c, DWORD d, DWORD e, IFileStream * * out, DWORD f);'),
         ('CRiffFile::Open(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e) {', 'CRiffFile::Open(DWORD a, size_t b, size_t c, DWORD d, DWORD e) {'),
         ('CWave::OpenWave(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e) {', 'CWave::OpenWave(DWORD a, size_t b, size_t c, DWORD d, DWORD e) {'),
+        ('const char * c, DWORD d, DWORD e, IFileStream * * out, DWORD f);', 'const char * c, DWORD d, DWORD e, IFileStream * * out, IUnknown * f);'),
+        ('OpenStream(a, b, c, d, e, &this->stream, 0);', 'OpenStream(a, (const char *)b, (const char *)c, d, e, &this->stream, 0);'),
     ],
     'MUSASHI/LibraryFactory.cpp': [
         ('OpenWave(DWORD a, void * b, void * c, DWORD d, DWORD e, WaveStream * * out,', 'OpenWave(DWORD a, size_t b, size_t c, DWORD d, DWORD e, WaveStream * * out,'),
@@ -2189,6 +2203,7 @@ WIDE = {
         ('DWORD valueOrSize_MAYBE;', 'void * valueOrSize_MAYBE;'),
         ('DWORD soundFormat_MAYBE;', 'void * soundFormat_MAYBE;'),
         ('DWORD streamFormat_MAYBE;', 'void * streamFormat_MAYBE;'),
+        ('OpenStream(DWORD a, DWORD b, const char * path, DWORD d, DWORD e, IFileStream * * file, DWORD g);', 'OpenStream(DWORD a, const char * b, const char * path, DWORD d, DWORD e, IFileStream * * file, IUnknown * g);'),
     ],
     'MUSASHI/CSoundManager.hpp': [
         ('CreateDirectSound(DWORD window) = 0;', 'CreateDirectSound(HWND window) = 0;'),
@@ -2209,9 +2224,13 @@ WIDE = {
     ],
     'MUSASHI/AsyncFile.hpp': [
         ('MakeNamedEvent(DWORD a, DWORD b, DWORD c, DWORD d, CEventGroup', 'MakeNamedEvent(void * a, DWORD b, DWORD c, const char * d, CEventGroup'),
+        ('const char * d, CEventGroup * * out, DWORD e);', 'const char * d, CEventGroup * * out, IUnknown * e);'),
     ],
     'MUSASHI/CAlertableThread.hpp': [
         ('MakeNamedEvent(DWORD a, DWORD b, DWORD c, DWORD d, void * * out', 'MakeNamedEvent(void * a, DWORD b, DWORD c, const char * d, void * * out'),
+        ('AlertCallback)(CAlertableThread * self, DWORD index, DWORD param);', 'AlertCallback)(CAlertableThread * self, DWORD index, void * param);'),
+        ('StartThread(void * extra, AlertCallback callback, DWORD param, DWORD flags);', 'StartThread(void * extra, AlertCallback callback, void * param, DWORD flags);'),
+        ('DWORD param;                       // 0x1C', 'void * param;                      // 0x1C'),
     ],
     'MUSASHI/EventEntryPoints.cpp': [
         ('MakeNamedEvent(DWORD a, DWORD b, DWORD c, DWORD d, IUnknown * * out, IUnknown * outer);', 'MakeNamedEvent(void * a, DWORD b, DWORD c, const char * d, IUnknown * * out, IUnknown * outer);'),
@@ -2221,10 +2240,13 @@ WIDE = {
     'MUSASHI/FileStream.hpp': [
         ('SetLength(DWORD a) = 0;', 'SetLength(ULONGLONG * a) = 0;'),
         ('SetLength(DWORD a);', 'SetLength(ULONGLONG * a);'),
+        ('StartAlertableThread(ISyncObject * sync, int (__stdcall * callback)(DWORD, DWORD, CFileStream *), CFileStream * param, DWORD zero, ISyncObject * * out, DWORD zero2);', 'StartAlertableThread(ISyncObject * sync, int (__stdcall * callback)(void *, DWORD, CFileStream *), CFileStream * param, DWORD zero, ISyncObject * * out, IUnknown * zero2);'),
+        ('MakeNamedEvent(DWORD a, DWORD b, DWORD c, DWORD d, ISyncObject * * out, DWORD e);', 'MakeNamedEvent(void * a, DWORD b, DWORD c, const char * d, ISyncObject * * out, IUnknown * e);'),
     ],
     'MUSASHI/FileStream.cpp': [
         ('CFileStream::SetLength(DWORD a) {', 'CFileStream::SetLength(ULONGLONG * a) {'),
         ('SetLength((ULONGLONG *)a);', 'SetLength(a);'),
+        ('int __stdcall TimerReadStep(DWORD a, DWORD b, CFileStream * self) {', 'int __stdcall TimerReadStep(void * a, DWORD b, CFileStream * self) {'),
     ],
     'MUSASHI/CWave.hpp': [
         ('SetLength(DWORD a) = 0;', 'SetLength(ULONGLONG * a) = 0;'),
@@ -2375,6 +2397,7 @@ WIDE = {
     ],
     'JSRF/Sound/MusicAndVoiceLines.hpp': [
         ('extern "C" void initAdxDevices(UINT * settings_MAYBE);', 'extern "C" void initAdxDevices(char ** settings_MAYBE);'),
+        ('ADXM_SetupThrd_MAYBE(int priority_MAYBE);', 'ADXM_SetupThrd_MAYBE(void * priority_MAYBE);'),
     ],
     'CRI/adx_xb.c': [
         ('void ADXXB_SetupSound(Sint32 directSound_MAYBE)', 'void ADXXB_SetupSound(void *directSound_MAYBE)'),
@@ -2401,6 +2424,7 @@ WIDE = {
         ('Sint32 ADXRNA_SetStmHdInfo(ADXRNA rna, Sint32 b)', 'Sint32 ADXRNA_SetStmHdInfo(ADXRNA rna, void *b)'),
     ],
     'CRI/lsc.c': [
+        ('extern void LSC_CallErrFunc(const char *msg, ...);', 'extern void LSC_CallErrFunc(const char *msg, ...);\nextern void ADXSTM_Close(void *stm);'),
         ('extern void LSC_EntryErrFunc(void *func, void *obj);', 'extern void LSC_EntryErrFunc(void (*func)(void *obj, Char8 *msg), void *obj);'),
     ],
     'CRI/mw_rna.c': [
