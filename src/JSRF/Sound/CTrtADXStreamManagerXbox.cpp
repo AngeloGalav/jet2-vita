@@ -39,7 +39,7 @@ static int MusicShuffleMode() {
 // same at every boot, so the first song shuffled after loading was the same every time (only later ones varied, as play
 // had drawn from it by then); and drawing from it here moved the game's own random events too.
 static float ShuffleRandom() {
-	static unsigned long long state;
+	static unsigned __int64 state;
 	if (!state) state = __rdtsc() | 1;
 	state ^= state << 13;
 	state ^= state >> 7;

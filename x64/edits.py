@@ -276,6 +276,12 @@ EDITS = {
         ('		if ((g_bankRecordTables[id][index].flags & 0x10000) == 0) {',
          '		if (((id < 57 ? g_bankRecordTables[id] : g_highBankRecords)[index].flags & 0x10000) == 0) {'),
     ],
+    # The font's formatted print took its arguments as the bytes after its last named parameter, which is where the
+    # Xbox's calling convention puts them and no other does.
+    'MUSASHI/MGameGL.cpp': [
+        ('	wvsprintfA(g_buf, fmt, (char *)((&fmt) + 1));',
+         '	va_list arguments;\n	va_start(arguments, fmt);\n	wvsprintfA(g_buf, fmt, arguments);\n	va_end(arguments);'),
+    ],
     'JSRF/Sound/TrtSoundXbox.cpp': [
         ('		this->entries = g_bankRecordTables[id];',
          '		this->entries = id < 57 ? g_bankRecordTables[id] : g_highBankRecords;'),

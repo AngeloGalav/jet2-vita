@@ -121,12 +121,15 @@ X64_REWRITES = [
     (re.compile(r'__asm nop\b'), r'__nop();'),
     # a second interface's vtable pointer follows the first: its this is a pointer further on
     (re.compile(r'\(char \*\)this - 4\)'), r'(char *)this - sizeof(void *))'),
-    # the current library's list iterator holds its node as _Ptr
-    (re.compile(r'\._Mynode\(\)'), r'._Ptr'),
+    # a list iterator that was given no place yet: each library holds the node under another name, and all of them
+    # compare such an iterator equal to another one made of nothing
+    (re.compile(r'\b(\w+)\._Mynode\(\) != NULL'), r'\1 != decltype(\1)()'),
+    # the sound library's own declaration of strtoul, with a long of 32 bits
+    (re.compile(r'^extern unsigned long strtoul\(const char \*s, char \*\*endp, int base\);$', re.M), '#include <stdlib.h>'),
     # CRI declares the library's memory and string functions itself, with the x86's 32-bit sizes: here a size is
     # 64 bits, as the compilers know these functions
     (re.compile(r'^(extern [\w \*]*\b(?:memset|memcpy|memcmp|memmove|strncpy|strncat|strlen|strncmp)\([^;\n]*;)', re.M),
-     lambda m: m.group(1).replace('unsigned int', 'unsigned __int64')),
+     lambda m: m.group(1).replace('unsigned int', 'P32_SIZE')),
     # Jet2 defines some functions inline in one unit that other units call. MSVC emits such a function where its own
     # unit calls it without inlining it; clang inlines every call and would emit none (INLINE_EMITTED, ptr32.h)
     (re.compile(r'^inline (?=[\w:~*& ]+\()', re.M), r'INLINE_EMITTED '),

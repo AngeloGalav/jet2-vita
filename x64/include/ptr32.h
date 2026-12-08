@@ -8,6 +8,15 @@ so it can sit in unions and in memory the game fills itself. */
 #ifndef PTR32_H
 #define PTR32_H
 
+/* P32_SIZE: size_t, for the sound library's own declarations of memset and the like, which say unsigned int */
+#if defined(P32_LONG_IS_INT)
+#define P32_SIZE p32_size_t   /* posix.h: size_t, named before long became int */
+#elif defined(__SIZE_TYPE__)
+#define P32_SIZE __SIZE_TYPE__
+#else
+#define P32_SIZE unsigned __int64
+#endif
+
 /* INLINE_EMITTED: what build.py makes of the `inline` of a function defined at the top level of a file. clang
    emits the function whether its unit calls it or not, as other units may (build.py's X64_REWRITES). */
 #ifdef __clang__
@@ -122,9 +131,12 @@ template <class F, class I> inline decltype(auto) OUT32_INT(I * slot, F && f) {
 	}
 }
 template <class F, class T> inline decltype(auto) OUT32_CALLP(T * __ptr32 * slot, F && f) { return OUT32_CALL(slot, (F &&)f); }
+// (where long is a name for int, posix.h, the two are one overload)
+#ifndef P32_LONG_IS_INT
 template <class F> inline decltype(auto) OUT32_CALLP(unsigned long * slot, F && f) { return OUT32_INT(slot, (F &&)f); }
-template <class F> inline decltype(auto) OUT32_CALLP(unsigned int * slot, F && f) { return OUT32_INT(slot, (F &&)f); }
 template <class F> inline decltype(auto) OUT32_CALLP(long * slot, F && f) { return OUT32_INT(slot, (F &&)f); }
+#endif
+template <class F> inline decltype(auto) OUT32_CALLP(unsigned int * slot, F && f) { return OUT32_INT(slot, (F &&)f); }
 template <class F> inline decltype(auto) OUT32_CALLP(int * slot, F && f) { return OUT32_INT(slot, (F &&)f); }
 template <class F, class P> inline decltype(auto) OUT32_CALLP(P * slot, F && f) { return f(slot); }
 
@@ -138,7 +150,9 @@ struct P32P {
 	template <class F> void * __ptr32 * operator*(const P32<P32<F>> & p) const { return (void * __ptr32 *)p; }
 #endif
 	// a pointer the game keeps in a 32-bit integer
+#ifndef P32_LONG_IS_INT
 	void * __ptr32 * operator*(unsigned long * p) const { return (void * __ptr32 *)p; }
+#endif
 	void * __ptr32 * operator*(unsigned int * p) const { return (void * __ptr32 *)p; }
 };
 
@@ -150,9 +164,11 @@ template <class To> struct PPCAST {
 	template <class F> To operator*(F * p) const = delete;
 	template <class F> To operator*(F * __ptr32 * p) const = delete;
 	// a 32-bit integer the game keeps a pointer in: eight bytes would be read or written through it
+#ifndef P32_LONG_IS_INT
 	To operator*(unsigned long * p) const = delete;
-	To operator*(unsigned int * p) const = delete;
 	To operator*(long * p) const = delete;
+#endif
+	To operator*(unsigned int * p) const = delete;
 	To operator*(int * p) const = delete;
 };
 
