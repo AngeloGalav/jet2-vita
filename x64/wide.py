@@ -3,6 +3,18 @@
 x64/ptr32_fixes.py). A file of src/ is changed there. tools/widecheck.py counts what is left."""
 
 WIDE = {
+    'JSRF/Actor/HoverMember_MAYBE.hpp': [
+        ('struct HoverRecords {\n\tBYTE                 pad_0x00[0x0C];\n',
+         'struct HoverRecords {\n\tUINT kind_; int testIndex_; void * region_;   // the first words of the MissionRecord (MissionObjectManager.hpp) this is a view of\n'),
+    ],
+    'JSRF/Event/PlayerCameraModes.hpp': [
+        ('\tint          sections;     // 0x08, arguments of g_routeSectionManager.AddSectionRegion\n',
+         '\tstruct SectionSource * sections; // 0x08, arguments of g_routeSectionManager.AddSectionRegion\n'),
+    ],
+    'JSRF/Stage/CSysTagManager.hpp': [
+        ('\tUINT tagData;     // a TagData * for kind 0\n',
+         '\tvoid * tagData;   // a TagData * for kind 0\n'),
+    ],
     'JSRF/Graffiti/GraffitiMenuPictures.cpp': [
         ('void CGraffitiMenu::CopyFilePicture(int index) {\n\tDWORD ** file = (DWORD **)FileGet(eFILETYPE_MARKTEX, 0, 0, 0);', '// FileManager::markTexFile, the file whose address getMarkTex returns\nstruct MarkTexView { void * file; };\nvoid CGraffitiMenu::CopyFilePicture(int index) {\n\tMarkTexView * file = (MarkTexView *)FileGet(eFILETYPE_MARKTEX, 0, 0, 0);'),
         ('(BYTE *)*file + 0x12', '(BYTE *)file->file + 0x12'),
@@ -43,13 +55,19 @@ WIDE = {
         ('BYTE                   pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
     ],
     'JSRF/Mission/CObjectiveTarget.hpp': [
+        ('struct ObjectiveGroupRecord {\n\tBYTE                 pad_0x00[0x0C];\n',
+         'struct ObjectiveGroupRecord {\n\tUINT kind_; int testIndex_; void * region_;   // the first words of the MissionRecord (MissionObjectManager.hpp) this is a view of\n'),
         ('BYTE          pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
     ],
     'JSRF/Actor/CPathThrower_MAYBE.hpp': [
+        ('struct PathRecords {\n\tBYTE             pad_0x00[0x0C];\n',
+         'struct PathRecords {\n\tUINT kind_; int testIndex_; void * region_;   // the first words of the MissionRecord (MissionObjectManager.hpp) this is a view of\n'),
         ('BYTE          pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
         ('BYTE          pad_0x1C[4];', 'UINT animationCount;'),
     ],
     'JSRF/Stage/CPlacedModel.hpp': [
+        ('struct PlacementList {\n\tBYTE                    pad_0x00[0x0C];\n',
+         'struct PlacementList {\n\tUINT kind_; int testIndex_; void * region_;   // the first words of the MissionRecord (MissionObjectManager.hpp) this is a view of\n'),
         ('BYTE          pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
         ('BYTE          pad_0x1C[4];', 'UINT animationCount;'),
     ],
@@ -60,6 +78,8 @@ WIDE = {
         ('BYTE                   pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
     ],
     'JSRF/Graffiti/CSprayMember.hpp': [
+        ('struct SprayMemberRecords {\n\tBYTE     pad_0x00[0x0C];\n',
+         'struct SprayMemberRecords {\n\tUINT kind_; int testIndex_; void * region_;   // the first words of the MissionRecord (MissionObjectManager.hpp) this is a view of\n'),
         ('BYTE           pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
         ('BYTE           pad_0x1C[4];', 'UINT animationCount;'),
     ],
@@ -68,6 +88,8 @@ WIDE = {
         ('BYTE          pad_0x1C[4];', 'UINT animationCount;'),
     ],
     'JSRF/Graffiti/CTagTarget.hpp': [
+        ('struct TagTargetRecords {\n\tBYTE                 pad_0x00[0x0C];\n',
+         'struct TagTargetRecords {\n\tUINT kind_; int testIndex_; void * region_;   // the first words of the MissionRecord (MissionObjectManager.hpp) this is a view of\n'),
         ('BYTE           pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
         ('BYTE           pad_0x1C[4];', 'UINT animationCount;'),
     ],
@@ -1685,6 +1707,10 @@ WIDE = {
          '\t\t\t\t\t\tModelNodes built(mesh, &mesh->first);\n'
          '\t\t\t\t\t\tthis->missionDatReading->tableB[record->index] = new BatchDrawRecord;\n'
          '\t\t\t\t\t\tAppendBatchMesh(this->missionDatReading->tableB[record->index], record->index, g_pMGameGLInterface, g_drawFactory, (MeshDescription * __ptr32 *)&built.nodes->model);'),
+        ('resolveMissionBinPtrs(this->pendingMissionBin->buf);',
+         'this->pendingMissionBin->built = WideLoadMission(this->pendingMissionBin->buf);'),
+        ('\t\tif (mission->id == id && y == 0) {\n\t\t\treturn mission->buf;',
+         '\t\tif (mission->id == id && y == 0) {\n\t\t\treturn mission->built;'),
     ],
     "JSRF/Files/EventFiles.cpp": [
         ('eventInfo->pathPoints = (void * __ptr32 *)operator new(eventInfo->pathCnt * 4);',
@@ -2240,6 +2266,10 @@ WIDE = {
         ('void * getCacheTableEntry(char * id, UINT y, UINT z);', 'void * getCacheTableEntry(size_t id, UINT y, UINT z);'),
         ('BOOL initCacheTableEntry(char * path);', 'BOOL initCacheTableEntry(size_t path);'),
         ('void freeStage_MAYBE1(char * path);', 'void freeStage_MAYBE1(size_t id);'),
+        ('\tMissionBin *        buf;\n',
+         '\tMissionBin *        buf;       // the file, which the game frees\n\tMissionBin *        built;     // what WideLoadMission built from it: what getMissionBin returns\n'),
+        ('void resolveMissionBinPtrs(MissionBin * mssn);\n',
+         'void resolveMissionBinPtrs(MissionBin * mssn);\nMissionBin * WideLoadMission(void * block);   // src/JSRF/Files/WideMission.cpp\n'),
     ],
     'JSRF/Files/IconAndSprNormLoaders.hpp': [
         ('\tDWORD          device;  ', '\tCBufferEntryList * device;'),

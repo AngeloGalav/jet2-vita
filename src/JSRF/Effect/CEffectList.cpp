@@ -21,7 +21,7 @@ CEffectList::CEffectList(CActBase * lpParent, eACTID ActID, eACTFLAG Flags, BYTE
 	EffectElement * last;
 	g_lpActMan->GetAction(eACTID_PLAYER_MIN);
 	this->first = NULL;
-	EffectRecordHead * record = (EffectRecordHead *)table;
+	EffectPathRecord * record = (EffectPathRecord *)table;   // the records of the table MissionBin builds (WideMission.cpp)
 	if (record->kind == 0xFF) {
 		return;
 	}

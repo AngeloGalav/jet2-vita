@@ -809,21 +809,21 @@ TagList::TagList(CActBase * lpParent, eACTID ActID, eACTFLAG Flags, UINT mssnID,
 	this->tags = new TagMeta[len];
 	UINT i = 0;
 	if (this->len > 0) {
-		UINT offset = 0;
+		MssnBinTag * entries = (MssnBinTag *)this->mssnBinTagList->offset.p;
 		do {
 			eACTID actID;
-			switch (((MssnBinTag *)((BYTE *)this->mssnBinTagList->offset.p + offset))->kind) {
+			switch (entries[i].kind) {
 			case 0:
 				this->tags[i].kind = 0;
-				actID = allocateTag(this, this->missionID, this->stageID, ((MssnBinTag *)((BYTE *)this->mssnBinTagList->offset.p + offset))->tagID_MAYBE, (TagData *)((MssnBinTag *)((BYTE *)this->mssnBinTagList->offset.p + offset))->tagData);
+				actID = allocateTag(this, this->missionID, this->stageID, entries[i].tagID_MAYBE, (TagData *)entries[i].tagData);
 				this->tags[i].actID = actID;
 				break;
 			case 1: {
 				CStageObjectManager * act = (CStageObjectManager *)g_lpActMan->GetAction(eACTID_STAGEOBJECTMANAGER);
 				if (act != NULL) {
-					UINT value = ((MssnBinTag *)((BYTE *)this->mssnBinTagList->offset.p + offset))->tagData;
+					UINT value = (UINT)(size_t)entries[i].tagData;
 					this->tags[i].kind = 1;
-					actID = act->SpawnFromRecord((StageObjectSpawn *)&value, this->stageID, ((MssnBinTag *)((BYTE *)this->mssnBinTagList->offset.p + offset))->tagID_MAYBE, -1);
+					actID = act->SpawnFromRecord((StageObjectSpawn *)&value, this->stageID, entries[i].tagID_MAYBE, -1);
 					this->tags[i].actID = actID;
 				}
 				break;
@@ -831,16 +831,15 @@ TagList::TagList(CActBase * lpParent, eACTID ActID, eACTFLAG Flags, UINT mssnID,
 			case 2: {
 				CStageObjectManager * act = (CStageObjectManager *)g_lpActMan->GetAction(eACTID_STAGEOBJECTMANAGER);
 				if (act != NULL) {
-					UINT value = ((MssnBinTag *)((BYTE *)this->mssnBinTagList->offset.p + offset))->tagData;
+					UINT value = (UINT)(size_t)entries[i].tagData;
 					this->tags[i].kind = 2;
-					actID = act->SpawnFromRecord((StageObjectSpawn *)&value, this->stageID, ((MssnBinTag *)((BYTE *)this->mssnBinTagList->offset.p + offset))->tagID_MAYBE, -1);
+					actID = act->SpawnFromRecord((StageObjectSpawn *)&value, this->stageID, entries[i].tagID_MAYBE, -1);
 					this->tags[i].actID = actID;
 				}
 				break;
 			}
 			}
 			i++;
-			offset += 0xC;
 		} while (i < this->len);
 	}
 }
@@ -892,17 +891,11 @@ void setFieldForAllTagsInList(eACTID TagListActID, UINT Value) {
 // Status: matching
 // Relocates the offsets of a tag record in the mission file to pointers.
 void RelocateTagRecord(TagData * record) {
-	if (record->marks.offset.o > 0) {
-		record->marks.offset.o += (UINT)record;
-	}
-	if (record->pointsAndNormal.o > 0) {
-		record->pointsAndNormal.o += (UINT)record;
-	}
-	if (record->secondVolume.o > 0) {
-		record->secondVolume.o += (UINT)record;
-	}
-	if (record->matrix.o > 0) {
-		record->matrix.o += (UINT)record;
+	OffPtr * slots[4] = { &record->marks.offset, &record->pointsAndNormal, &record->secondVolume, &record->matrix };
+	for (int i = 0; i < 4; i++) {
+		if (slots[i]->p != NULL) {
+			slots[i]->p = (BYTE *)record + (size_t)slots[i]->p;
+		}
 	}
 }
 
