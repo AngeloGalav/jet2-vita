@@ -79,6 +79,10 @@ constexpr unsigned MARK_WATCHED = 0x57366C41;   // a block of its own, write-wat
 constexpr size_t LARGE = 256 * 1024;   // smaller ones come and go too often for a block each
 
 extern "C" void * HostWatchAlloc(size_t bytes);
+#if defined(_WIN64) || !defined(_WIN32)
+// src/JSRF/Files/WideFiles.cpp: frees what the data-file loaders built from the block [block, block + size)
+void WideBlockFreed(void * block, size_t size);
+#endif
 extern "C" bool HostWatchFree(void * base);
 
 extern "C" {
@@ -126,6 +130,9 @@ void __cdecl free(void * p) {
 	}
 #endif
 	Header * header = (Header *)p - 1;
+#if defined(_WIN64) || !defined(_WIN32)
+	if (header->mark == MARK || header->mark == MARK_WATCHED || header->mark == MARK_PROCESS) WideBlockFreed(p, header->bytes);
+#endif
 	if (header->mark == MARK_WATCHED) {
 		header->mark = 0;
 		HostWatchFree(header->raw);

@@ -104,6 +104,11 @@ extern "C" void * HostWatchAlloc(SIZE_T bytes) {
 	return base;
 }
 
+#if defined(_WIN64) || !defined(_WIN32)
+// src/JSRF/Files/WideFiles.cpp: frees what the data-file loaders built from the block [block, block + size)
+void WideBlockFreed(void * block, size_t size);
+#endif
+
 // Whether base is a block of HostWatchAlloc; if so it is released.
 extern "C" bool HostWatchFree(void * base) {
 	if (!Inside(base)) return false;
@@ -111,6 +116,13 @@ extern "C" bool HostWatchFree(void * base) {
 	auto it = s_regions ? s_regions->find(Offset(base)) : decltype(s_regions->end()){};
 	bool ours = s_regions && it != s_regions->end();
 	if (ours) {
+#if defined(_WIN64) || !defined(_WIN32)
+		DWORD bytes = RegionAt(it->second).bytes;
+		ReleaseSRWLockExclusive(&s_lock);
+		WideBlockFreed(base, bytes);   // (a free of its own: not under the lock)
+		AcquireSRWLockExclusive(&s_lock);
+		it = s_regions->find(Offset(base));
+#endif
 		Mark(base, RegionAt(it->second).bytes, 0);
 		s_freeRegions->push_back(it->second);
 		s_regions->erase(it);
@@ -129,6 +141,15 @@ extern "C" void * __stdcall HostVirtualAlloc(void * address, SIZE_T bytes, DWORD
 
 extern "C" int __stdcall HostVirtualFree(void * address, SIZE_T bytes, DWORD type) {
 	if (type == MEM_RELEASE && HostWatchFree(address)) return TRUE;
+#if defined(_WIN64)
+	if (type == MEM_RELEASE && address) {
+		// not a watched block: its extent is what Windows has of the allocation
+		SIZE_T bytes = 0;
+		MEMORY_BASIC_INFORMATION m;
+		for (char * p = (char *)address; VirtualQuery(p, &m, sizeof m) && m.AllocationBase == address; p = (char *)m.BaseAddress + m.RegionSize) bytes += m.RegionSize;
+		WideBlockFreed(address, bytes);
+	}
+#endif
 	return VirtualFree(address, bytes, type);
 }
 

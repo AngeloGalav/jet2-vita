@@ -17,6 +17,9 @@
 #include <execinfo.h>
 #endif
 
+// src/JSRF/Files/WideFiles.cpp: frees what the data-file loaders built from the block [block, block + size)
+void WideBlockFreed(void * block, size_t size);
+
 extern "C" {
 char * p32_arena;
 char * p32_image;
@@ -249,7 +252,10 @@ void * HostLowHeapAlloc(SIZE_T bytes, void ** heap) {
 void * KernelVirtualAlloc(void * address, SIZE_T bytes, DWORD type, DWORD protect) { return HostLowAlloc(address, bytes, type, protect); }
 
 BOOL KernelVirtualFree(void * address, SIZE_T bytes, DWORD type) {
-	if (type & MEM_RELEASE) return GivePages(address);
+	if (type & MEM_RELEASE) {
+		if (InArena(address) && s_run[((char *)address - p32_arena) / PIECE]) WideBlockFreed(address, (size_t)s_run[((char *)address - p32_arena) / PIECE] * PIECE);
+		return GivePages(address);
+	}
 	if (!InArena(address)) return FALSE;
 	// decommitted: zeros when it is next used
 	char * from = (char *)((uintptr_t)address & ~(uintptr_t)4095);

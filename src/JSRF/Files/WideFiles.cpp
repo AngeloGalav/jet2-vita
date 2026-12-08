@@ -5,63 +5,55 @@
 
 // ---- the built structures' list ----------------------------------------------------------------------------------
 
-// What was built from the bytes at disc: freed once the block that holds disc is gone. The first bytes of the file's
-// structure are kept to tell: a block freed and then used for something else shows other bytes there.
+// What was built from a file's bytes is freed at the moment the block that holds the file is: WideOwn records it,
+// WideBlockFreed (called by every free of the host, host/crt.cpp, host/watch.cpp, host/posix/memory.cpp) frees it.
+// The list is sorted by the address in the file, so the entries of a block [block, block + size) are one run, found by
+// bisection. s_low and s_high (the lowest and the highest address recorded) answer the many frees of blocks that hold
+// nothing recorded without taking the lock.
 struct WideBuilt {
-	const void *  disc;
-	void *        built;
-	UINT          headSize;
-	BYTE          head[12];
+	size_t  inFile;
+	void *  built;
 };
-static WideBuilt * s_built = NULL;
-static UINT        s_count = 0;
-static UINT        s_capacity = 0;
-static UINT        s_sweepAt = 512;
+static WideBuilt *      s_built = NULL;
+static UINT             s_count = 0;
+static UINT             s_capacity = 0;
+static volatile size_t  s_low = (size_t)-1;
+static volatile size_t  s_high = 0;
+static volatile LONG    s_lock = 0;
 
-// Windows' MEMORY_BASIC_INFORMATION for 64 bits (the Xbox's is 28 bytes, which Windows' VirtualQuery refuses)
-#pragma pack(push, 8)
-struct WideRegion {
-	unsigned long long  BaseAddress;
-	unsigned long long  AllocationBase;
-	DWORD     AllocationProtect;
-	WORD      PartitionId;
-	unsigned long long  RegionSize;
-	DWORD     State;
-	DWORD     Protect;
-	DWORD     Type;
-	DWORD     pad;
-};
-#pragma pack(pop)
-static_assert(sizeof(WideRegion) == 48, "WideRegion");
-
-static BOOL WideAlive(const WideBuilt * b) {
-	WideRegion m;
-	if (VirtualQuery(b->disc, (MEMORY_BASIC_INFORMATION *)&m, 48) == 0 || m.State != MEM_COMMIT) {
-		return FALSE;
+static void WideLock(void) {
+	while (InterlockedExchange(&s_lock, 1) != 0) {
+		Sleep(0);
 	}
-	if ((size_t)b->disc + b->headSize > (size_t)m.BaseAddress + (size_t)m.RegionSize) {
-		return FALSE;
-	}
-	return memcmp(b->disc, b->head, b->headSize) == 0;
+}
+static void WideUnlock(void) {
+	InterlockedExchange(&s_lock, 0);
 }
 
-void WideSweep(void) {
-	UINT kept = 0;
-	for (UINT i = 0; i < s_count; i++) {
-		if (WideAlive(&s_built[i])) {
-			s_built[kept++] = s_built[i];
+// The index of the first entry whose address is at least address
+static UINT WideFirstAt(size_t address) {
+	UINT lo = 0, hi = s_count;
+	while (lo < hi) {
+		UINT mid = (lo + hi) / 2;
+		if (s_built[mid].inFile < address) {
+			lo = mid + 1;
 		} else {
-			operator delete(s_built[i].built);
+			hi = mid;
 		}
 	}
-	s_count = kept;
+	return lo;
 }
 
-static void WideKeep(const void * disc, void * built, UINT headSize) {
-	if (s_count >= s_sweepAt) {
-		WideSweep();
-		s_sweepAt = s_count * 2 > 512 ? s_count * 2 : 512;
+static void WideBounds(void) {
+	s_low = s_count ? s_built[0].inFile : (size_t)-1;
+	s_high = s_count ? s_built[s_count - 1].inFile : 0;
+}
+
+void WideOwn(const void * inFile, void * built) {
+	if (built == NULL) {
+		return;
 	}
+	WideLock();
 	if (s_count == s_capacity) {
 		UINT capacity = s_capacity ? s_capacity * 2 : 1024;
 		WideBuilt * list = (WideBuilt *)operator new(capacity * sizeof(WideBuilt));
@@ -72,13 +64,44 @@ static void WideKeep(const void * disc, void * built, UINT headSize) {
 		s_built = list;
 		s_capacity = capacity;
 	}
-	WideBuilt * b = &s_built[s_count++];
-	b->disc = disc;
-	b->built = built;
-	b->headSize = headSize;
-	memcpy(b->head, disc, headSize);
+	UINT at = WideFirstAt((size_t)inFile);
+	memmove(s_built + at + 1, s_built + at, (s_count - at) * sizeof(WideBuilt));
+	s_built[at].inFile = (size_t)inFile;
+	s_built[at].built = built;
+	s_count++;
+	WideBounds();
+	WideUnlock();
 }
 
+void WideBlockFreed(void * block, size_t size) {
+	size_t from = (size_t)block;
+	if (from > s_high || from + size <= s_low || size == 0) {
+		return;
+	}
+	for (;;) {
+		// up to 64 at a time are taken out of the list, and freed with the lock released (a free is a call of this)
+		void * batch[64];
+		UINT taken = 0;
+		WideLock();
+		UINT first = WideFirstAt(from);
+		UINT end = first;
+		while (end < s_count && taken < 64 && s_built[end].inFile - from < size) {
+			batch[taken++] = s_built[end++].built;
+		}
+		if (taken != 0) {
+			memmove(s_built + first, s_built + end, (s_count - end) * sizeof(WideBuilt));
+			s_count -= taken;
+			WideBounds();
+		}
+		WideUnlock();
+		for (UINT i = 0; i < taken; i++) {
+			operator delete(batch[i]);
+		}
+		if (taken < 64) {
+			return;
+		}
+	}
+}
 
 
 // ---- animation ---------------------------------------------------------------------------------------------------
@@ -111,7 +134,7 @@ Motion * WideLoadMotion(const MotionDisc * disc) {
 		return NULL;
 	}
 	WideBuildMotion(motion, disc);
-	WideKeep(disc, motion, sizeof(MotionDisc));
+	WideOwn(disc, motion);
 	return motion;
 }
 
@@ -183,6 +206,6 @@ CameraAnim * WideLoadCamera(const CameraDisc * disc) {
 	path->directionCount = directions;
 	path->angleACount_MAYBE = in->angleACount;
 	path->angleBCount_MAYBE = in->angleBCount;
-	WideKeep(disc, anim, sizeof(CameraDisc));
+	WideOwn(disc, anim);
 	return anim;
 }

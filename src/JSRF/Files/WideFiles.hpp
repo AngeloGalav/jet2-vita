@@ -9,8 +9,8 @@ the C structure no longer has the file's layout. So each format has here
 
 A built structure keeps the arrays of plain numbers (keys, vectors) where they are in the file's block, which stays loaded
 while the structure is used; it never changes the block. Whoever frees the block need not free what was built from it: the
-built structures are kept in a list, and the ones whose block is gone are freed by the next load (WideSweep) - the
-blocks of the file loaders are VirtualAlloc'ed and freed in many places.
+built structures are recorded with WideOwn, and the host frees them at the moment the block is freed (WideBlockFreed,
+called by every free of the host).
 
 One block per format; each block's loaders are in WideFiles.cpp under the same heading.
 */
@@ -102,7 +102,12 @@ CameraAnim * WideLoadCamera(const CameraDisc * disc);
 
 // ---- the built structures' list ----------------------------------------------------------------------------------
 
-// Frees what was built from blocks that are gone (called by each load once the list has doubled; can be called anywhere)
-void WideSweep(void);
+// Records that built (allocated with operator new) was built from the file block that holds inFile: it is deleted when
+// that block is freed. A structure of several allocations is recorded once for each.
+void WideOwn(const void * inFile, void * built);
+// Called by the host's every free of a block, [block, block + size) being what is freed (operator delete and the heap's
+// free, VirtualFree, HeapFree): deletes what was recorded for any address inside it, and forgets it. Almost every call
+// is answered without a lock or a search.
+void WideBlockFreed(void * block, size_t size);
 
 #endif
