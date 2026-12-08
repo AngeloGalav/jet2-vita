@@ -10,7 +10,9 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdarg.h>
+#ifdef _WIN32
 #include <wincodec.h>
+#endif
 #include <algorithm>
 #include <intrin.h>
 #include <array>
@@ -20,12 +22,16 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#ifdef _WIN32
 #include <wrl/client.h>
+#endif
 #include "gpu.h"
 #include "host.h"
 #include "portmap.h"
 
+#ifdef _WIN32
 using Microsoft::WRL::ComPtr;
+#endif
 
 void HostCreateWindow();
 void HostSkipToMission();
@@ -52,6 +58,7 @@ extern _D3DMATRIX g_projectionBuffer;     // MUSASHI's projection matrix
 
 // ---- the device ---------------------------------------------------------------------------------------------------
 
+gpu::Device * g_gpu;
 static bool s_device;   // made (InitDevice): g_gpu draws
 static UINT s_guestWidth = 640, s_guestHeight = 480;
 static UINT s_backWidth, s_backHeight;    // the host size of the back buffer
@@ -543,7 +550,8 @@ static unsigned __stdcall VBlankThread(void *) {
 	}
 }
 
-// Saves the picture in texture as a PNG, through the Windows Imaging Component, without its alpha.
+// Saves the picture in texture as a PNG, through the Windows Imaging Component (SDL on the other systems, posix/png.cpp),
+// without its alpha.
 static void SavePng(gpu::Texture * texture, const wchar_t * path) {
 	std::vector<uint8_t> bgra;
 	UINT width, height;
@@ -555,6 +563,9 @@ static void SavePng(gpu::Texture * texture, const wchar_t * path) {
 		rgb[i * 3 + 1] = bgra[i * 4 + 1];
 		rgb[i * 3 + 2] = bgra[i * 4 + 2];
 	}
+#ifndef _WIN32
+	if (!HostPngSave(path, rgb.data(), width, height, false)) HostLog("could not save %ls", path);
+#else
 	CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 	ComPtr<IWICImagingFactory> factory;
 	ComPtr<IWICStream> stream;
@@ -570,6 +581,7 @@ static void SavePng(gpu::Texture * texture, const wchar_t * path) {
 	    FAILED(frame->WritePixels(height, width * 3, (UINT)rgb.size(), rgb.data())) ||
 	    FAILED(frame->Commit()) || FAILED(encoder->Commit()))
 		HostLog("could not save %ls", path);
+#endif
 }
 
 // F12: a report of the next frame in reports\ beside the executable, for a picture that looks wrong. reportNNN.png is
@@ -1328,6 +1340,52 @@ static void Present() {
 	}
 }
 
+// Two things every renderer does the same way (gpu.h): a picture of 16-bit floats as BGRA bytes, and where a compiled
+// shader is kept.
+namespace gpu {
+
+void FloatToBgra(const void * data, UINT rowPitch, UINT width, UINT height, std::vector<uint8_t> & pixels) {
+	// a 16-bit float to 0..255, what is less than black or more than white (or not a number) clamped
+	auto byte = [](uint16_t h) -> uint8_t {
+		if (h & 0x8000) return 0;
+		int e = (h >> 10) & 31, m = h & 1023;
+		if (e == 31) return m ? 0 : 255;
+		float f = e ? ldexpf((float)(m | 1024), e - 25) : ldexpf((float)m, -24);
+		return f >= 1 ? 255 : (uint8_t)(f * 255 + 0.5f);
+	};
+	pixels.resize((size_t)width * height * 4);
+	for (UINT y = 0; y < height; y++) {
+		const uint16_t * from = (const uint16_t *)((const BYTE *)data + (size_t)y * rowPitch);
+		uint8_t * to = &pixels[(size_t)y * width * 4];
+		for (UINT x = 0; x < width; x++, from += 4, to += 4) {
+			to[0] = byte(from[2]);
+			to[1] = byte(from[1]);
+			to[2] = byte(from[0]);
+			to[3] = byte(from[3]);
+		}
+	}
+}
+
+std::wstring ShaderCachePath(const std::string & source, const char * profile, uint32_t flags) {
+	static std::wstring folder = [] {
+		wchar_t path[MAX_PATH];
+		GetModuleFileNameW(nullptr, path, MAX_PATH);
+		std::wstring s = path;
+		s = s.substr(0, s.find_last_of(L'\\') + 1) + L"shaders";
+		CreateDirectoryW(s.c_str(), nullptr);
+		return s + L"\\";
+	}();
+	uint64_t hash = 14695981039346656037ull;
+	for (const char * p = profile; *p; p++) hash = (hash ^ (uint8_t)*p) * 1099511628211ull;
+	hash = (hash ^ flags) * 1099511628211ull;
+	for (char c : source) hash = (hash ^ (uint8_t)c) * 1099511628211ull;
+	wchar_t name[32];
+	swprintf(name, 32, L"%016llx.bin", hash);
+	return folder + name;
+}
+
+}
+
 void HostProfileStart(HANDLE gameThread);   // host/profile.cpp
 
 static void UpdateDlaa();
@@ -1347,8 +1405,14 @@ static void InitDevice() {
 	HostHoldLow();
 	g_hostHoldingLow = 1;
 	if (g_options.vulkan) g_gpu = gpu::CreateVulkan(g_window, OutputWidth(), OutputHeight());
+#ifdef _WIN32
 	if (g_options.d3d12) g_gpu = gpu::CreateD3D12(g_window, OutputWidth(), OutputHeight());
 	if (!g_gpu) g_gpu = gpu::CreateD3D11(g_window, OutputWidth(), OutputHeight());
+#else
+	// the other systems have the one renderer
+	if (!g_gpu) g_gpu = gpu::CreateVulkan(g_window, OutputWidth(), OutputHeight());
+	if (!g_gpu) HostFatal("Vulkan could not be started");
+#endif
 	g_hostHoldingLow = 0;
 	HostLog("renderer %s", g_gpu->Name());
 	if (getenv("JSRF_TARGETLOG")) HostLogAddressSpace("after the renderer");
@@ -1368,7 +1432,9 @@ static void InitDevice() {
 	DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &s_gameThread, 0, FALSE, DUPLICATE_SAME_ACCESS);
 	s_lastPresent = GetTickCount();
 	_beginthreadex(nullptr, 0, Watchdog, nullptr, 0, nullptr);
+#ifdef _WIN32
 	HostProfileStart(s_gameThread);
+#endif
 }
 
 static void UpdateBackBufferSize() {

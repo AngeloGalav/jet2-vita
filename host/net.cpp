@@ -9,7 +9,7 @@
 // state is hashed twice a second and compared, so a game that goes its own way is noticed and ended.
 //
 // Safety: nothing but pads and a few checked numbers is ever read from the network. No file, save, name or text of
-// another player's reaches the game. Every packet carries a keyed hash (HMAC-SHA256, Windows' own, the key from the
+// another player's reaches the game. Every packet carries a keyed hash (HMAC-SHA256, the system's own, the key from the
 // invitation code), and one without it is dropped before anything in it is looked at; a session's packets are taken
 // from its players' addresses alone. Players do learn each other's IP address: that is what peer to peer means.
 //
@@ -21,10 +21,37 @@
 // each other until one gets through ("hole punching").
 //
 // The machines are a star: everyone talks to the host, which passes the pads on.
+//
+// The packets are the same on every system: what Windows does with Winsock, bcrypt and WinHTTP, the others do with
+// their own sockets and OpenSSL, to the same bytes.
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <bcrypt.h>
+#include <winhttp.h>
+#else
+#include <windows.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/ioctl.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <poll.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+#include <signal.h>
+#include <pthread.h>
+#include <spawn.h>
+#include <openssl/bn.h>
+#include <openssl/core_names.h>
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
+#include <openssl/rand.h>
+#include <openssl/ssl.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -36,7 +63,6 @@
 #include <deque>
 #include <mutex>
 #include <thread>
-#include <winhttp.h>
 #include <string>
 #include <vector>
 #include "host.h"
@@ -54,6 +80,41 @@ unsigned long HostTicks();
 const char * HostIniPath();        // host/window.cpp
 std::wstring HostDataFolder();     // host/files.cpp
 
+#ifndef _WIN32
+// Winsock's names, for the sockets of the other systems
+typedef int SOCKET;
+#define INVALID_SOCKET (-1)
+#define SOCKET_ERROR (-1)
+#define closesocket close
+#define WSAGetLastError() errno
+#define WSAECONNRESET ECONNRESET
+#define WSAEMSGSIZE EMSGSIZE
+static int ioctlsocket(SOCKET s, unsigned long request, u_long * value) {
+	int v = (int)*value;
+	return ioctl(s, request, &v);
+}
+
+// The window's, of the unit that has the window on these systems: its title, whether a key is down, the clipboard's
+// text (none: an empty string)
+extern "C" BOOL SetWindowTextA(HWND window, const char * text);
+extern "C" SHORT GetKeyState(int key);
+std::string HostClipboardGet();
+void HostClipboardSet(const char * text);
+#ifndef WM_KEYDOWN
+#define WM_KEYDOWN 0x0100
+#define WM_CHAR 0x0102
+#endif
+#ifndef VK_RETURN
+#define VK_RETURN 0x0D
+#define VK_CONTROL 0x11
+#define VK_ESCAPE 0x1B
+#endif
+#ifndef FILE_ATTRIBUTE_REPARSE_POINT
+#define FILE_ATTRIBUTE_REPARSE_POINT 0x400
+#endif
+extern char ** environ;   // what a process started from this one is given (Restart)
+#endif
+
 namespace {
 
 const uint32_t MAGIC = 0x324E324A;   // "J2N2"
@@ -66,7 +127,9 @@ enum Type : uint8_t { JOIN = 1, WELCOME, REFUSE, LOBBY, KEEP, START, STARTED, PU
 enum Refusal : uint8_t { REFUSE_VERSION = 1, REFUSE_FILES, REFUSE_FULL };
 
 SOCKET s_socket = INVALID_SOCKET;
+#ifdef _WIN32
 BCRYPT_ALG_HANDLE s_hmac;
+#endif
 uint8_t s_secret[8];    // of the invitation code
 uint8_t s_key[32];      // the packets' key, from it
 
@@ -112,10 +175,15 @@ struct Reader {
 	uint32_t u32() { uint32_t v; bytes(&v, 4); return v; }
 };
 
+// The hashes, the random numbers, the exchange and the seal are the system's: Windows' own (bcrypt), OpenSSL's
+// (libcrypto) on the others. Each is one function here with a body for either, and both give the same bytes.
+
+// SHA-256 of a and then b
 void Sha256(const void * a, size_t an, const void * b, size_t bn, uint8_t out[32]) {
+	memset(out, 0, 32);
+#ifdef _WIN32
 	BCRYPT_ALG_HANDLE alg;
 	BCRYPT_HASH_HANDLE hash;
-	memset(out, 0, 32);
 	if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) return;
 	if (BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) >= 0) {
 		BCryptHashData(hash, (PUCHAR)a, (ULONG)an, 0);
@@ -124,21 +192,48 @@ void Sha256(const void * a, size_t an, const void * b, size_t bn, uint8_t out[32
 		BCryptDestroyHash(hash);
 	}
 	BCryptCloseAlgorithmProvider(alg, 0);
+#else
+	EVP_MD_CTX * hash = EVP_MD_CTX_new();
+	if (!hash) return;
+	unsigned size = 0;
+	if (EVP_DigestInit_ex(hash, EVP_sha256(), nullptr) > 0) {
+		EVP_DigestUpdate(hash, a, an);
+		EVP_DigestUpdate(hash, b, bn);
+		EVP_DigestFinal_ex(hash, out, &size);
+	}
+	EVP_MD_CTX_free(hash);
+#endif
+}
+
+// Random bytes, the system's
+bool Random(void * out, size_t size) {
+#ifdef _WIN32
+	return BCryptGenRandom(nullptr, (PUCHAR)out, (ULONG)size, BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0;
+#else
+	return RAND_bytes((unsigned char *)out, (int)size) == 1;
+#endif
 }
 
 void SetSecret(const uint8_t secret[8]) {
 	memcpy(s_secret, secret, 8);
 	static const char purpose[] = "Jet2 multiplayer packets 2";
 	Sha256(secret, 8, purpose, sizeof purpose, s_key);
+#ifdef _WIN32
 	if (!s_hmac) BCryptOpenAlgorithmProvider(&s_hmac, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG);
+#endif
 }
 
 bool Tag(const uint8_t * data, size_t size, uint8_t out[TAG]) {
 	uint8_t full[32];
+#ifdef _WIN32
 	BCRYPT_HASH_HANDLE hash;
 	if (!s_hmac || BCryptCreateHash(s_hmac, &hash, nullptr, 0, s_key, sizeof s_key, 0) < 0) return false;
 	bool ok = BCryptHashData(hash, (PUCHAR)data, (ULONG)size, 0) >= 0 && BCryptFinishHash(hash, full, 32, 0) >= 0;
 	BCryptDestroyHash(hash);
+#else
+	unsigned length = 0;
+	bool ok = HMAC(EVP_sha256(), s_key, (int)sizeof s_key, data, size, full, &length) && length == 32;
+#endif
 	memcpy(out, full, TAG);
 	return ok;
 }
@@ -151,17 +246,26 @@ bool SameAddress(const sockaddr_in & a, const sockaddr_in & b) {
 // The invitation code only opens the door: JOIN and WELCOME are signed with its key, and carry each side's public key
 // of an elliptic-curve exchange (ECDH, P-256) made for this one game. What the two then say to each other is sealed
 // with a key that only they have (AES-256-GCM: unreadable, and unchangeable, by anyone else, the other players
-// included), each packet numbered so that one sent again is dropped. All of it is Windows' own (bcrypt).
+// included), each packet numbered so that one sent again is dropped. All of it is the system's own (bcrypt, or
+// OpenSSL).
+#ifdef _WIN32
+typedef BCRYPT_KEY_HANDLE PairKey, SealKey;
+BCRYPT_ALG_HANDLE s_ecdh, s_aes;
+void FreeSealKey(SealKey key) { BCryptDestroyKey(key); }
+#else
+typedef EVP_PKEY * PairKey;
+typedef EVP_CIPHER_CTX * SealKey;
+void FreeSealKey(SealKey key) { EVP_CIPHER_CTX_free(key); }
+#endif
 struct Link {
 	sockaddr_in address = {};
-	BCRYPT_KEY_HANDLE key = nullptr;
+	SealKey key = nullptr;
 	bool toHost = false;                 // this end is the joiner's
 	uint64_t sent = 0, highest = 0, seen = 0;   // the last number sent; the highest received, and which of the 64 before it
 };
 std::vector<Link> s_links;
-BCRYPT_ALG_HANDLE s_ecdh, s_aes;
-BCRYPT_KEY_HANDLE s_ownPair;
-uint8_t s_ownPublic[64];
+PairKey s_ownPair;
+uint8_t s_ownPublic[64];                 // the point's two coordinates, 32 bytes each, the highest first
 unsigned s_rejected;                     // sealed packets that did not open (a test reads it in the log)
 
 bool Sealed(Type type) {
@@ -177,7 +281,7 @@ Link * LinkOf(const sockaddr_in & address) {
 void DropLink(const sockaddr_in & address) {
 	for (size_t i = 0; i < s_links.size(); i++) {
 		if (!SameAddress(s_links[i].address, address)) continue;
-		if (s_links[i].key) BCryptDestroyKey(s_links[i].key);
+		if (s_links[i].key) FreeSealKey(s_links[i].key);
 		s_links.erase(s_links.begin() + i);
 		return;
 	}
@@ -185,12 +289,13 @@ void DropLink(const sockaddr_in & address) {
 
 void DropLinks() {
 	for (Link & l : s_links)
-		if (l.key) BCryptDestroyKey(l.key);
+		if (l.key) FreeSealKey(l.key);
 	s_links.clear();
 }
 
 // A new pair of keys for this game: the public one goes in JOIN or WELCOME
 bool MakeOwnPair() {
+#ifdef _WIN32
 	if (!s_ecdh && BCryptOpenAlgorithmProvider(&s_ecdh, BCRYPT_ECDH_P256_ALGORITHM, nullptr, 0) < 0) return false;
 	if (s_ownPair) BCryptDestroyKey(s_ownPair);
 	s_ownPair = nullptr;
@@ -200,12 +305,25 @@ bool MakeOwnPair() {
 	if (BCryptExportKey(s_ownPair, nullptr, BCRYPT_ECCPUBLIC_BLOB, blob, sizeof blob, &size, 0) < 0 || size != sizeof blob) return false;
 	memcpy(s_ownPublic, blob + sizeof(BCRYPT_ECCKEY_BLOB), 64);
 	return true;
+#else
+	if (s_ownPair) EVP_PKEY_free(s_ownPair);
+	s_ownPair = EVP_EC_gen("P-256");
+	if (!s_ownPair) return false;
+	BIGNUM * x = nullptr, * y = nullptr;
+	bool ok = EVP_PKEY_get_bn_param(s_ownPair, OSSL_PKEY_PARAM_EC_PUB_X, &x) > 0 &&
+	          EVP_PKEY_get_bn_param(s_ownPair, OSSL_PKEY_PARAM_EC_PUB_Y, &y) > 0 &&
+	          BN_bn2binpad(x, s_ownPublic, 32) == 32 && BN_bn2binpad(y, s_ownPublic + 32, 32) == 32;
+	BN_free(x);
+	BN_free(y);
+	return ok;
+#endif
 }
 
-// The link to the other end, from its public key (Windows refuses one that is not a point of the curve). The key is
-// of the exchange's secret, the code's key and both public keys: the joiner's first.
-bool MakeLink(const sockaddr_in & address, const uint8_t theirs[64], bool toHost) {
-	if (!s_ownPair) return false;
+// What the exchange gives this machine's pair and the other end's public key (either system refuses one that is not a
+// point of the curve): the SHA-256 of the secret the two have in common, which is the first coordinate of a point,
+// its highest byte first.
+bool Exchange(const uint8_t theirs[64], uint8_t shared[32]) {
+#ifdef _WIN32
 	uint8_t blob[sizeof(BCRYPT_ECCKEY_BLOB) + 64];
 	BCRYPT_ECCKEY_BLOB head = { BCRYPT_ECDH_PUBLIC_P256_MAGIC, 32 };
 	memcpy(blob, &head, sizeof head);
@@ -213,30 +331,105 @@ bool MakeLink(const sockaddr_in & address, const uint8_t theirs[64], bool toHost
 	BCRYPT_KEY_HANDLE peer = nullptr;
 	if (BCryptImportKeyPair(s_ecdh, nullptr, BCRYPT_ECCPUBLIC_BLOB, &peer, blob, sizeof blob, 0) < 0) return false;
 	BCRYPT_SECRET_HANDLE secret = nullptr;
-	uint8_t shared[32];
 	ULONG size = 0;
 	bool ok = BCryptSecretAgreement(s_ownPair, peer, &secret, 0) >= 0;
 	if (ok) {
 		BCryptBuffer hash = { (ULONG)sizeof BCRYPT_SHA256_ALGORITHM, KDF_HASH_ALGORITHM, (PVOID)BCRYPT_SHA256_ALGORITHM };
 		BCryptBufferDesc parameters = { BCRYPTBUFFER_VERSION, 1, &hash };
-		ok = BCryptDeriveKey(secret, BCRYPT_KDF_HASH, &parameters, shared, sizeof shared, &size, 0) >= 0 && size == 32;
+		ok = BCryptDeriveKey(secret, BCRYPT_KDF_HASH, &parameters, shared, 32, &size, 0) >= 0 && size == 32;
 		BCryptDestroySecret(secret);
 	}
 	BCryptDestroyKey(peer);
-	if (!ok) return false;
+	return ok;
+#else
+	// the public key as OpenSSL takes one: a 4, and the two coordinates
+	uint8_t point[65] = { 4 };
+	memcpy(point + 1, theirs, 64);
+	char curve[] = "P-256";
+	OSSL_PARAM parameters[] = {
+		OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_GROUP_NAME, curve, 0),
+		OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PUB_KEY, point, sizeof point),
+		OSSL_PARAM_construct_end(),
+	};
+	EVP_PKEY * peer = nullptr;
+	EVP_PKEY_CTX * import = EVP_PKEY_CTX_new_from_name(nullptr, "EC", nullptr);
+	bool ok = import && EVP_PKEY_fromdata_init(import) > 0 && EVP_PKEY_fromdata(import, &peer, EVP_PKEY_PUBLIC_KEY, parameters) > 0;
+	EVP_PKEY_CTX_free(import);
+	uint8_t secret[32];
+	size_t size = sizeof secret;
+	EVP_PKEY_CTX * agreement = ok ? EVP_PKEY_CTX_new_from_pkey(nullptr, s_ownPair, nullptr) : nullptr;
+	ok = agreement && EVP_PKEY_derive_init(agreement) > 0 && EVP_PKEY_derive_set_peer_ex(agreement, peer, 1) > 0 &&
+	     EVP_PKEY_derive(agreement, secret, &size) > 0 && size == 32;
+	EVP_PKEY_CTX_free(agreement);
+	EVP_PKEY_free(peer);
+	if (ok) Sha256(secret, 32, nullptr, 0, shared);
+	return ok;
+#endif
+}
+
+// The key a link's packets are sealed with (AES-256-GCM), from its 32 bytes; null if there is none to be had
+SealKey NewSealKey(const uint8_t key[32]) {
+#ifdef _WIN32
+	if (!s_aes) {
+		if (BCryptOpenAlgorithmProvider(&s_aes, BCRYPT_AES_ALGORITHM, nullptr, 0) < 0) return nullptr;
+		BCryptSetProperty(s_aes, BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_GCM, sizeof BCRYPT_CHAIN_MODE_GCM, 0);
+	}
+	SealKey made = nullptr;
+	if (BCryptGenerateSymmetricKey(s_aes, &made, nullptr, 0, (PUCHAR)key, 32, 0) < 0) return nullptr;
+	return made;
+#else
+	SealKey made = EVP_CIPHER_CTX_new();
+	if (made && EVP_CipherInit_ex(made, EVP_aes_256_gcm(), nullptr, key, nullptr, 1) > 0) return made;
+	EVP_CIPHER_CTX_free(made);
+	return nullptr;
+#endif
+}
+
+// Seals (or opens) size bytes from one place to another with the key and a nonce of twelve bytes; what is at also is
+// signed with them and not sealed. The tag is sixteen bytes: written when sealing, checked when opening, and nothing
+// opens whose tag is not the one its bytes, the signed ones and the nonce give.
+bool Gcm(SealKey key, bool seal, const uint8_t nonce[12], const uint8_t * also, size_t alsoSize, const uint8_t * from, size_t size,
+         uint8_t * to, uint8_t * tag) {
+#ifdef _WIN32
+	BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO info;
+	BCRYPT_INIT_AUTH_MODE_INFO(info);
+	info.pbNonce = (PUCHAR)nonce;
+	info.cbNonce = 12;
+	info.pbAuthData = (PUCHAR)also;
+	info.cbAuthData = (ULONG)alsoSize;
+	info.pbTag = tag;
+	info.cbTag = 16;
+	ULONG done = 0;
+	if (seal) return BCryptEncrypt(key, (PUCHAR)from, (ULONG)size, &info, nullptr, 0, to, (ULONG)size, &done, 0) >= 0;
+	return BCryptDecrypt(key, (PUCHAR)from, (ULONG)size, &info, nullptr, 0, to, (ULONG)size, &done, 0) >= 0;
+#else
+	int done = 0;
+	uint8_t rest[16];
+	if (EVP_CipherInit_ex(key, nullptr, nullptr, nullptr, nonce, seal) <= 0) return false;
+	if (!seal && EVP_CIPHER_CTX_ctrl(key, EVP_CTRL_GCM_SET_TAG, 16, tag) <= 0) return false;
+	if (EVP_CipherUpdate(key, nullptr, &done, also, (int)alsoSize) <= 0) return false;
+	if (size && EVP_CipherUpdate(key, to, &done, from, (int)size) <= 0) return false;
+	if (EVP_CipherFinal_ex(key, rest, &done) <= 0) return false;   // opening: the tag is checked here
+	return !seal || EVP_CIPHER_CTX_ctrl(key, EVP_CTRL_GCM_GET_TAG, 16, tag) > 0;
+#endif
+}
+
+// The link to the other end, from its public key. The key is of the exchange's secret, the code's key and both public
+// keys: the joiner's first.
+bool MakeLink(const sockaddr_in & address, const uint8_t theirs[64], bool toHost) {
+	if (!s_ownPair) return false;
+	uint8_t shared[32];
+	if (!Exchange(theirs, shared)) return false;
 	uint8_t mix[32 + 64 + 64], key[32];
 	memcpy(mix, s_key, 32);
 	memcpy(mix + 32, toHost ? s_ownPublic : theirs, 64);
 	memcpy(mix + 96, toHost ? theirs : s_ownPublic, 64);
 	Sha256(shared, 32, mix, sizeof mix, key);
-	if (!s_aes) {
-		if (BCryptOpenAlgorithmProvider(&s_aes, BCRYPT_AES_ALGORITHM, nullptr, 0) < 0) return false;
-		BCryptSetProperty(s_aes, BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_GCM, sizeof BCRYPT_CHAIN_MODE_GCM, 0);
-	}
 	Link link;
 	link.address = address;
 	link.toHost = toHost;
-	if (BCryptGenerateSymmetricKey(s_aes, &link.key, nullptr, 0, key, sizeof key, 0) < 0) return false;
+	link.key = NewSealKey(key);
+	if (!link.key) return false;
 	DropLink(address);
 	s_links.push_back(link);
 	return true;
@@ -249,17 +442,8 @@ size_t Seal(Link & l, uint8_t * packet, const uint8_t * body, size_t size) {
 	uint8_t nonce[12] = { (uint8_t)(l.toHost ? 1 : 0) };
 	memcpy(nonce + 4, &counter, 8);
 	memcpy(packet + HEADER, &counter, 8);
-	BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO info;
-	BCRYPT_INIT_AUTH_MODE_INFO(info);
-	info.pbNonce = nonce;
-	info.cbNonce = sizeof nonce;
-	info.pbAuthData = packet;
-	info.cbAuthData = (ULONG)(HEADER + 8);
-	info.pbTag = packet + HEADER + 8 + size;
-	info.cbTag = 16;
-	ULONG done = 0;
 	uint8_t none = 0;
-	if (BCryptEncrypt(l.key, (PUCHAR)(size ? body : &none), (ULONG)size, &info, nullptr, 0, packet + HEADER + 8, (ULONG)size, &done, 0) < 0)
+	if (!Gcm(l.key, true, nonce, packet, HEADER + 8, size ? body : &none, size, packet + HEADER + 8, packet + HEADER + 8 + size))
 		return 0;
 	return HEADER + SEALED + size;
 }
@@ -277,17 +461,8 @@ bool Open(Link & l, uint8_t * packet, size_t size, size_t & bodySize) {
 	uint8_t nonce[12] = { (uint8_t)(l.toHost ? 0 : 1) };   // the other end's direction
 	memcpy(nonce + 4, &counter, 8);
 	bodySize = size - HEADER - SEALED;
-	BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO info;
-	BCRYPT_INIT_AUTH_MODE_INFO(info);
-	info.pbNonce = nonce;
-	info.cbNonce = sizeof nonce;
-	info.pbAuthData = packet;
-	info.cbAuthData = (ULONG)(HEADER + 8);
-	info.pbTag = packet + size - 16;
-	info.cbTag = 16;
-	ULONG done = 0;
 	uint8_t plain[MAX_PACKET];
-	if (BCryptDecrypt(l.key, packet + HEADER + 8, (ULONG)bodySize, &info, nullptr, 0, plain, (ULONG)bodySize, &done, 0) < 0) return false;
+	if (!Gcm(l.key, false, nonce, packet, HEADER + 8, packet + HEADER + 8, bodySize, plain, packet + size - 16)) return false;
 	memcpy(packet + HEADER, plain, bodySize);
 	if (counter > l.highest) {
 		uint64_t forward = counter - l.highest;
@@ -356,11 +531,14 @@ bool s_bad = [] {
 
 bool FromSocket(Packet & p) {
 	for (;;) {
-		int fromSize = sizeof p.from;
-		p.size = recvfrom(s_socket, (char *)p.data, (int)sizeof p.data, 0, (sockaddr *)&p.from, &fromSize);
+		socklen_t fromSize = sizeof p.from;
+		p.size = (int)recvfrom(s_socket, (char *)p.data, (int)sizeof p.data, 0, (sockaddr *)&p.from, &fromSize);
 		if (p.size != SOCKET_ERROR) return true;
 		int error = WSAGetLastError();
 		if (error == WSAECONNRESET || error == WSAEMSGSIZE) continue;   // a port that was closed; a packet too long
+#ifndef _WIN32
+		if (error == EINTR) continue;   // a signal came first
+#endif
 		return false;
 	}
 }
@@ -429,12 +607,14 @@ bool Receive(Packet & p) {
 }
 
 bool OpenSocket(int port) {
+#ifdef _WIN32
 	static bool started;
 	if (!started) {
 		WSADATA data;
 		if (WSAStartup(MAKEWORD(2, 2), &data)) return false;
 		started = true;
 	}
+#endif
 	if (s_socket != INVALID_SOCKET) closesocket(s_socket);
 	s_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 	if (s_socket == INVALID_SOCKET) return false;
@@ -446,10 +626,15 @@ bool OpenSocket(int port) {
 	}
 	u_long on = 1;
 	ioctlsocket(s_socket, FIONBIO, &on);
-	// a packet to a port that has closed comes back as an error on the next call: not wanted (SIO_UDP_CONNRESET)
+#ifdef _WIN32
+	// a packet to a port that has closed comes back as an error on the next call: not wanted (SIO_UDP_CONNRESET).
+	// The other systems tell a socket that is not connected nothing of it.
 	BOOL off = FALSE;
 	DWORD bytes = 0;
 	WSAIoctl(s_socket, _WSAIOW(IOC_VENDOR, 12), &off, sizeof off, nullptr, 0, &bytes, nullptr, nullptr);
+#else
+	fcntl(s_socket, F_SETFD, FD_CLOEXEC);   // the session's process opens its own
+#endif
 	BOOL broadcast = TRUE;   // a joiner asks its own network for the host (JoinCode)
 	setsockopt(s_socket, SOL_SOCKET, SO_BROADCAST, (const char *)&broadcast, sizeof broadcast);
 	int size = 1 << 18;
@@ -465,7 +650,7 @@ void CloseSocket() {
 
 int LocalPort() {
 	sockaddr_in a = {};
-	int size = sizeof a;
+	socklen_t size = sizeof a;
 	if (s_socket == INVALID_SOCKET || getsockname(s_socket, (sockaddr *)&a, &size)) return 0;
 	return ntohs(a.sin_port);
 }
@@ -473,11 +658,16 @@ int LocalPort() {
 // Waits for a packet, at most the time given
 void WaitSocket(double seconds) {
 	if (s_socket == INVALID_SOCKET || s_bad) { Sleep(1); return; }
+#ifdef _WIN32
 	fd_set set;
 	FD_ZERO(&set);
 	FD_SET(s_socket, &set);
 	timeval time = { 0, (long)(seconds * 1e6) };
 	select(0, &set, nullptr, nullptr, &time);
+#else
+	pollfd waited = { s_socket, POLLIN, 0 };
+	poll(&waited, 1, std::max(1, (int)(seconds * 1000.0 + 0.5)));
+#endif
 }
 
 // ---- this build and this disc -----------------------------------------------------------------------------------------
@@ -489,13 +679,29 @@ uint32_t Fnv(uint32_t hash, const void * data, size_t size) {
 	return hash;
 }
 
+#ifndef _WIN32
+// Where this executable is, as the system writes a path
+std::string OwnPath() {
+	char path[4096] = "";
+	GetModuleFileNameA(nullptr, path, sizeof path);
+	for (char * c = path; *c; c++)
+		if (*c == '\\') *c = '/';
+	return path;
+}
+#endif
+
 uint32_t BuildHash() {
 	static uint32_t hash;
 	if (hash) return hash;
 	hash = Fnv(2166136261u, JET2_VERSION, sizeof JET2_VERSION);
+#ifdef _WIN32
 	wchar_t path[MAX_PATH];
 	GetModuleFileNameW(nullptr, path, MAX_PATH);
-	if (FILE * file = _wfopen(path, L"rb")) {
+	FILE * file = _wfopen(path, L"rb");
+#else
+	FILE * file = fopen(OwnPath().c_str(), "rb");
+#endif
+	if (file) {
 		static uint8_t buffer[1 << 16];
 		size_t n;
 		while ((n = fread(buffer, 1, sizeof buffer, file)) > 0) hash = Fnv(hash, buffer, n);
@@ -523,7 +729,9 @@ uint32_t FilesHash() {
 	}
 	std::sort(files.begin(), files.end());
 	for (auto & f : files) {
-		hash = Fnv(hash, f.first.data(), f.first.size() * sizeof(wchar_t));
+		// a name sixteen bits a character, as Windows has it, whatever a wchar_t is here
+		std::vector<uint16_t> name(f.first.begin(), f.first.end());
+		hash = Fnv(hash, name.data(), name.size() * sizeof(uint16_t));
 		hash = Fnv(hash, &f.second, sizeof f.second);
 	}
 	return hash ? hash : 1;
@@ -554,9 +762,11 @@ void RemoveFolder(const std::wstring & folder) {
 	RemoveDirectoryW(folder.c_str());
 }
 
+// This executable, started again in its own folder with this process's environment, which then ends
 [[noreturn]] void Restart() {
 	CloseSocket();
 	fflush(nullptr);
+#ifdef _WIN32
 	wchar_t exe[MAX_PATH];
 	GetModuleFileNameW(nullptr, exe, MAX_PATH);
 	std::wstring folder = exe;
@@ -568,6 +778,21 @@ void RemoveFolder(const std::wstring & folder) {
 		CloseHandle(pi.hThread);
 		CloseHandle(pi.hProcess);
 	}
+#else
+	// The new process is left the three standard files and nothing else this one has open (its window's connection,
+	// its devices): every other is marked to close as the new program begins.
+	std::string exe = OwnPath(), folder = exe.substr(0, exe.find_last_of('/'));
+	long files = sysconf(_SC_OPEN_MAX);
+	for (int file = 3; file < (files > 0 && files < 65536 ? files : 65536); file++) {
+		int flags = fcntl(file, F_GETFD);
+		if (flags >= 0) fcntl(file, F_SETFD, flags | FD_CLOEXEC);
+	}
+	if (!folder.empty() && chdir(folder.c_str())) Log("cannot go to %s", folder.c_str());
+	char * arguments[] = { exe.data(), nullptr };
+	pid_t started;
+	int error = posix_spawn(&started, exe.c_str(), nullptr, nullptr, arguments, environ);
+	if (error) Log("cannot start %s again (%d)", exe.c_str(), error);
+#endif
 	PortMapClose(true);
 	TerminateProcess(GetCurrentProcess(), 0);
 	for (;;) {}
@@ -958,6 +1183,231 @@ void End(const char * why) {
 
 }  // namespace net
 
+#ifndef _WIN32
+// ---- HTTP, where there is no WinHTTP -----------------------------------------------------------------------------------
+// One request and its answer, over a connection of its own that the server is asked to close after it: what the list
+// of public games and the router (host/portmap.cpp) are asked with. An https address is spoken to over TLS (OpenSSL's
+// libssl), the server's certificate checked against the system's authorities and its name. No proxy is used and a
+// redirection is not followed: the status is the answer's own.
+namespace {
+
+struct Stream {
+	int s = -1;
+	SSL * ssl = nullptr;
+	ULONGLONG until = 0;      // when the request is given up, however far it is
+	int step = 0;             // the longest any one wait is, in milliseconds
+};
+
+// Until the socket can be read (or written): false when it could not in time
+bool StreamWait(Stream & m, short events) {
+	for (;;) {
+		ULONGLONG now = GetTickCount64();
+		if (now >= m.until) return false;
+		pollfd waited = { m.s, events, 0 };
+		int ready = poll(&waited, 1, (int)std::min<ULONGLONG>((ULONGLONG)m.step, m.until - now));
+		if (ready < 0 && errno == EINTR) continue;
+		return ready > 0;
+	}
+}
+
+// A step of TLS that is not done yet waits for what it needs; false: it failed, or the other end closed
+bool StreamAgain(Stream & m, int result) {
+	int error = SSL_get_error(m.ssl, result);
+	return error == SSL_ERROR_WANT_READ ? StreamWait(m, POLLIN) : error == SSL_ERROR_WANT_WRITE ? StreamWait(m, POLLOUT) : false;
+}
+
+// Up to size bytes; 0 when the server has closed, or nothing more came in time
+int StreamRead(Stream & m, char * buffer, int size) {
+	for (;;) {
+		if (m.ssl) {
+			int got = SSL_read(m.ssl, buffer, size);
+			if (got > 0) return got;
+			if (!StreamAgain(m, got)) return 0;
+		} else {
+			ssize_t got = recv(m.s, buffer, (size_t)size, 0);
+			if (got > 0) return (int)got;
+			if (got == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) return 0;
+			if (!StreamWait(m, POLLIN)) return 0;
+		}
+	}
+}
+
+bool StreamWrite(Stream & m, const char * data, size_t size) {
+	while (size) {
+		ssize_t sent;
+		if (m.ssl) {
+			sent = SSL_write(m.ssl, data, (int)size);
+			if (sent <= 0) {
+				if (!StreamAgain(m, (int)sent)) return false;
+				continue;
+			}
+		} else {
+			sent = send(m.s, data, size, 0);
+			if (sent < 0) {
+				if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return false;
+				if (!StreamWait(m, POLLOUT)) return false;
+				continue;
+			}
+		}
+		data += sent;
+		size -= (size_t)sent;
+	}
+	return true;
+}
+
+// A connection to the first of the name's addresses that takes one
+bool StreamConnect(Stream & m, const std::string & host, int port) {
+	addrinfo hints = {}, * found = nullptr;
+	hints.ai_socktype = SOCK_STREAM;
+	if (getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &found)) return false;
+	for (addrinfo * a = found; a; a = a->ai_next) {
+		m.s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+		if (m.s < 0) continue;
+		fcntl(m.s, F_SETFD, FD_CLOEXEC);
+		fcntl(m.s, F_SETFL, fcntl(m.s, F_GETFL) | O_NONBLOCK);
+		int error = 0;
+		socklen_t size = sizeof error;
+		if (!connect(m.s, a->ai_addr, a->ai_addrlen) ||
+		    (errno == EINPROGRESS && StreamWait(m, POLLOUT) && !getsockopt(m.s, SOL_SOCKET, SO_ERROR, &error, &size) && !error))
+			break;
+		close(m.s);
+		m.s = -1;
+	}
+	freeaddrinfo(found);
+	return m.s >= 0;
+}
+
+// Writing to a connection the other end has closed is a signal (SIGPIPE) that ends the program unless something
+// takes it. For as long as one of these lives its thread takes none, and one that came meanwhile is taken off
+// before the thread is as it was.
+struct NoPipeSignal {
+	sigset_t pipe, before;
+	NoPipeSignal() {
+		sigemptyset(&pipe);
+		sigaddset(&pipe, SIGPIPE);
+		pthread_sigmask(SIG_BLOCK, &pipe, &before);
+	}
+	~NoPipeSignal() {
+		sigset_t waiting;
+		int taken;
+		if (!sigismember(&before, SIGPIPE) && !sigpending(&waiting) && sigismember(&waiting, SIGPIPE)) sigwait(&pipe, &taken);
+		pthread_sigmask(SIG_SETMASK, &before, nullptr);
+	}
+};
+
+}  // namespace
+
+// The request of the address (http://host:port/path, or https), with its method, any more header lines (each ended
+// "\r\n") and a body if there is one. False if no answer came; else the answer's status, and its body up to about
+// `most` bytes, whatever of it came in time.
+bool HostHttp(const std::string & url, const char * method, const std::string & headers, const std::string & body, int milliseconds,
+              size_t most, int & status, std::string & answer) {
+	const size_t none = std::string::npos;
+	bool secure = !strncasecmp(url.c_str(), "https://", 8);
+	if (!secure && strncasecmp(url.c_str(), "http://", 7)) return false;
+	size_t at = secure ? 8 : 7, end = url.find_first_of("/?#", at);
+	std::string authority = url.substr(at, end == none ? none : end - at), path = end == none ? "" : url.substr(end);
+	path = path.substr(0, path.find('#'));
+	if (path.empty() || path[0] != '/') path = "/" + path;
+	if (authority.rfind('@') != none) authority.erase(0, authority.rfind('@') + 1);
+	std::string host = authority;
+	int port = secure ? 443 : 80;
+	size_t colon = authority.rfind(':');
+	if (colon != none && authority.find(']', colon) == none) {
+		port = atoi(authority.c_str() + colon + 1);
+		host = authority.substr(0, colon);
+	}
+	if (host.size() > 2 && host[0] == '[' && host.back() == ']') host = host.substr(1, host.size() - 2);   // an IPv6 address
+	if (host.empty() || port <= 0 || port > 65535) return false;
+
+	NoPipeSignal quiet;
+	Stream m;
+	m.step = milliseconds;
+	m.until = GetTickCount64() + 4 * (ULONGLONG)milliseconds;
+	SSL_CTX * context = nullptr;
+	bool ok = StreamConnect(m, host, port);
+	if (ok && secure) {
+		context = SSL_CTX_new(TLS_client_method());
+		ok = context && SSL_CTX_set_default_verify_paths(context) == 1 && SSL_CTX_set_min_proto_version(context, TLS1_2_VERSION) == 1;
+		if (ok) {
+			SSL_CTX_set_verify(context, SSL_VERIFY_PEER, nullptr);
+			m.ssl = SSL_new(context);
+		}
+		ok = ok && m.ssl && SSL_set_fd(m.ssl, m.s) == 1 && SSL_set_tlsext_host_name(m.ssl, host.c_str()) == 1 &&
+		     SSL_set1_host(m.ssl, host.c_str()) == 1;
+		while (ok) {
+			int result = SSL_connect(m.ssl);
+			if (result == 1) break;
+			ok = StreamAgain(m, result);
+		}
+	}
+	if (ok) {
+		std::string request = std::string(method) + " " + path + " HTTP/1.1\r\nHost: " + authority +
+		                      "\r\nUser-Agent: Jet2\r\nConnection: close\r\n";
+		if (!body.empty() || strcmp(method, "GET")) request += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+		request += headers + "\r\n" + body;
+		ok = StreamWrite(m, request.data(), request.size());
+	}
+	// the status line and the header lines, to the empty line after them (and again past a "100 Continue")
+	std::string raw;
+	char buffer[4096];
+	size_t head = none;
+	status = 0;
+	while (ok) {
+		while (ok && (head = raw.find("\r\n\r\n")) == none) {
+			int got = raw.size() > 65536 ? 0 : StreamRead(m, buffer, sizeof buffer);
+			if (got <= 0) ok = false;
+			else raw.append(buffer, (size_t)got);
+		}
+		if (ok && sscanf(raw.c_str(), "HTTP/%*d.%*d %d", &status) != 1) ok = false;
+		if (!ok || status != 100) break;
+		raw.erase(0, head + 4);
+	}
+	if (ok) {
+		// the body: as long as the server said, or in pieces each after its length (in hexadecimal, one of none the
+		// last), or all there is until the server closes
+		std::string lines = raw.substr(0, head + 2);
+		for (char & c : lines) c = (char)tolower((unsigned char)c);
+		size_t line = lines.find("\ncontent-length:");
+		long long length = line == none ? -1 : atoll(lines.c_str() + line + 16);
+		line = lines.find("\ntransfer-encoding:");
+		bool pieces = line != none && lines.substr(line + 1, lines.find('\r', line) - line - 1).find("chunked") != none;
+		raw.erase(0, head + 4);
+		answer.clear();
+		size_t piece = 0;   // where in raw the next piece's length is
+		for (bool done = false;;) {
+			if (pieces) {
+				for (size_t after; !done && (after = raw.find("\r\n", piece)) != none;) {
+					size_t size = strtoul(raw.c_str() + piece, nullptr, 16);
+					if (!size || size > (1u << 24)) done = true;
+					else if (raw.size() < after + 2 + size + 2) break;
+					else {
+						answer.append(raw, after + 2, size);
+						piece = after + 2 + size + 2;
+					}
+				}
+				if (raw.size() - piece > most + 65536) done = true;
+			} else {
+				answer += raw;
+				raw.clear();
+				if (length >= 0 && answer.size() >= (size_t)length) {
+					answer.resize((size_t)length);
+					done = true;
+				}
+			}
+			if (done || answer.size() >= most) break;
+			int got = StreamRead(m, buffer, sizeof buffer);
+			if (got <= 0) break;
+			raw.append(buffer, (size_t)got);
+		}
+	}
+	if (m.ssl) SSL_free(m.ssl);
+	if (context) SSL_CTX_free(context);
+	if (m.s >= 0) close(m.s);
+	return ok;
+}
+#endif
+
 // ---- the lobby --------------------------------------------------------------------------------------------------------
 // In the game as it is played alone, from the title's Multiplayer: hosting or joining, until the host starts the game
 // and every machine starts itself again as a session.
@@ -1037,13 +1487,13 @@ void FindAddresses() {
 	s_mappedPort = 0;
 	s_stunTries = 0;
 	s_stunSent = 0;
-	BCryptGenRandom(nullptr, s_stunId, sizeof s_stunId, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+	Random(s_stunId, sizeof s_stunId);
 	// the address the machine would send from: a UDP socket "connected" to an address outside sends nothing
 	s_lan = Address(htonl(INADDR_LOOPBACK), htons((u_short)LocalPort()));
 	SOCKET probe = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 	if (probe != INVALID_SOCKET) {
 		sockaddr_in outside = Address(htonl(0x08080808), htons(53)), mine = {};
-		int size = sizeof mine;
+		socklen_t size = sizeof mine;
 		if (!connect(probe, (sockaddr *)&outside, sizeof outside) && !getsockname(probe, (sockaddr *)&mine, &size) &&
 		    mine.sin_addr.s_addr)
 			s_lan.sin_addr = mine.sin_addr;
@@ -1202,6 +1652,7 @@ void SetClipboard(const std::string & text) {
 		}
 		return;
 	}
+#ifdef _WIN32
 	if (!OpenClipboard(g_window)) return;
 	EmptyClipboard();
 	if (HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, text.size() + 1)) {
@@ -1210,6 +1661,9 @@ void SetClipboard(const std::string & text) {
 		if (!SetClipboardData(CF_TEXT, memory)) GlobalFree(memory);
 	}
 	CloseClipboard();
+#else
+	HostClipboardSet(text.c_str());
+#endif
 }
 
 std::string GetClipboard() {
@@ -1223,6 +1677,7 @@ std::string GetClipboard() {
 		}
 		return text;
 	}
+#ifdef _WIN32
 	if (!OpenClipboard(g_window)) return text;
 	if (HANDLE data = GetClipboardData(CF_TEXT)) {
 		if (const char * p = (const char *)GlobalLock(data)) {
@@ -1231,6 +1686,9 @@ std::string GetClipboard() {
 		}
 	}
 	CloseClipboard();
+#else
+	text = HostClipboardGet().substr(0, 128);
+#endif
 	return text;
 }
 
@@ -1315,7 +1773,7 @@ void WordsSecret(const sockaddr_in & a, uint8_t secret[8]) {
 	memcpy(secret, hash, 8);
 }
 
-// -- the list of public games (tools/lobbylist.py), asked over HTTP (WinHTTP) by a thread of its own --
+// -- the list of public games (tools/lobbylist.py), asked over HTTP (WinHTTP, or HostHttp) by a thread of its own --
 // What comes back is plain text, taken apart line by line here with every field checked: the list is no more
 // trusted than a stranger is.
 enum HttpKind { HTTP_NONE, HTTP_LIST, HTTP_HOST };
@@ -1330,6 +1788,8 @@ LONG s_httpBusy;
 
 void HttpThread(HttpKind kind, std::string method, std::string path, std::string body, std::string url) {
 	std::string answer;
+	bool ok = false;
+#ifdef _WIN32
 	std::wstring wide(url.begin(), url.end());
 	URL_COMPONENTS parts = { sizeof parts };
 	wchar_t host[128] = L"", base[128] = L"";
@@ -1337,7 +1797,6 @@ void HttpThread(HttpKind kind, std::string method, std::string path, std::string
 	parts.dwHostNameLength = 128;
 	parts.lpszUrlPath = base;
 	parts.dwUrlPathLength = 128;
-	bool ok = false;
 	if (WinHttpCrackUrl(wide.c_str(), 0, 0, &parts)) {
 		std::wstring full = std::wstring(base);
 		while (!full.empty() && full.back() == L'/') full.pop_back();
@@ -1364,6 +1823,11 @@ void HttpThread(HttpKind kind, std::string method, std::string path, std::string
 		if (connect) WinHttpCloseHandle(connect);
 		if (session) WinHttpCloseHandle(session);
 	}
+#else
+	while (!url.empty() && url.back() == '/') url.pop_back();
+	int status = 0;
+	ok = HostHttp(url + path, method.c_str(), "", body, 4000, 16384, status, answer) && status == 200;
+#endif
 	if (kind != HTTP_NONE) {
 		std::lock_guard<std::mutex> guard(s_httpLock);
 		s_httpDone.push_back({ kind, ok ? answer : std::string("\x01") });   // \x01: the list did not answer
@@ -1940,7 +2404,7 @@ void HostNetHost(void) {
 	if (s_lobby != CLOSED && s_lobby != FAILED) return;
 	if (!OpenSocket(DEFAULT_PORT) && !OpenSocket(0)) { Fail("Could not open a network port."); return; }
 	uint8_t secret[8];
-	if (BCryptGenRandom(nullptr, secret, sizeof secret, BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) { Fail("No random numbers."); return; }
+	if (!Random(secret, sizeof secret)) { Fail("No random numbers."); return; }
 	SetSecret(secret);
 	if (!MakeOwnPair()) { Fail("No keys."); return; }
 	DropLinks();

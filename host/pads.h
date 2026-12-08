@@ -4,16 +4,24 @@
 // state, its buttons named by where they are on an Xbox pad (A the lower face button, B the right one, ...).
 // A header with everything in it: each of the two programs has it in one unit. XInput, hid.dll and setupapi.dll are
 // loaded by hand (XInput's names are the Xbox's own functions, which the host defines).
+// On the other systems the pads are SDL's, which knows the same ones: the names, the keys and the state here are
+// every system's, and the five functions at the end are defined in host/posix/pads.cpp.
 #pragma once
 #include <windows.h>
+#ifdef _WIN32
 #include <xinput.h>
 #include <setupapi.h>
+#else
+#include <winuser.h>   // the keys' numbers
+#endif
 #include <stdint.h>
 #include <string.h>
 #include <wchar.h>
+#ifdef _WIN32
 extern "C" {
 #include <hidsdi.h>
 }
+#endif
 
 namespace pads {
 
@@ -49,6 +57,8 @@ struct State {
 	uint8_t lt, rt;       // the triggers, 0 to 255
 	short lx, ly, rx, ry; // the sticks, up and right positive
 };
+
+#ifdef _WIN32
 
 namespace detail {
 
@@ -492,5 +502,15 @@ inline bool Rumble(int port, WORD left, WORD right) {
 	}
 	return true;
 }
+
+#else
+
+void Load();                                  // nothing: SDL is started by Start, on the game's thread
+void Start();                                 // looks for the pads, now and from then on as they are read
+State Read(int port);                         // the pad of one of the four ports; not connected when there is none
+bool Connected(int port);
+bool Rumble(int port, WORD left, WORD right); // the two motors, 0 to 65535 each: the large left one and the small right one
+
+#endif
 
 }  // namespace pads

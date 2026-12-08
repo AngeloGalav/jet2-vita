@@ -1,14 +1,25 @@
 // The graphics API on Vulkan 1.3 (gpu.h): dynamic rendering, push descriptors, and the shaders device.cpp writes in
 // HLSL compiled to SPIR-V by Microsoft's DirectX Shader Compiler (dxcompiler.dll beside the executable).
+// On the systems that are not Windows the window is SDL's (g_window is its SDL_Window), which loads the system's
+// Vulkan and makes the surface, and the compiler is libdxcompiler.so beside the executable (posix/dxcapi.h).
 //
 // One command buffer records a frame; the textures made during it are uploaded by a second one, submitted before it.
 // Every image stays in VK_IMAGE_LAYOUT_GENERAL, and a barrier over all memory goes between one target's draws and
 // whatever follows them (a copy, a clear, another target's draws): the frame has a few dozen of those at most.
 #define VK_NO_PROTOTYPES
+#ifdef _WIN32
 #define VK_USE_PLATFORM_WIN32_KHR
+#endif
 #include "gpu.h"
+#ifdef _WIN32
 #include <objbase.h>
+#endif
 #include <vulkan/vulkan.h>
+#ifndef _WIN32
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
+#include <dlfcn.h>
+#endif
 #include <dxcapi.h>
 #include <algorithm>
 #include <map>
@@ -19,12 +30,17 @@
 
 namespace gpu {
 
+#ifdef _WIN32
+#define VK_SURFACE(X) X(vkCreateWin32SurfaceKHR)
+#else
+#define VK_SURFACE(X)   // SDL makes the surface
+#endif
 #define VK_GLOBAL(X) X(vkCreateInstance) X(vkEnumerateInstanceVersion) X(vkEnumerateInstanceExtensionProperties)
 #define VK_INSTANCE(X) \
 	X(vkDestroyInstance) X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties) X(vkGetPhysicalDeviceFeatures) \
 	X(vkGetPhysicalDeviceQueueFamilyProperties) X(vkGetPhysicalDeviceMemoryProperties) \
 	X(vkGetPhysicalDeviceFormatProperties) X(vkEnumerateDeviceExtensionProperties) X(vkCreateDevice) X(vkGetDeviceProcAddr) \
-	X(vkCreateWin32SurfaceKHR) X(vkGetPhysicalDeviceSurfaceSupportKHR) X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) \
+	VK_SURFACE(X) X(vkGetPhysicalDeviceSurfaceSupportKHR) X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) \
 	X(vkGetPhysicalDeviceSurfaceFormatsKHR) X(vkGetPhysicalDeviceSurfacePresentModesKHR) X(vkGetPhysicalDeviceFeatures2)
 #define VK_DEVICE(X) \
 	X(vkGetDeviceQueue) X(vkDeviceWaitIdle) X(vkCreateSwapchainKHR) X(vkDestroySwapchainKHR) X(vkGetSwapchainImagesKHR) \
@@ -160,6 +176,7 @@ class Vulkan : public Device {
 	bool colourSpaces = false;            // the instance has VK_EXT_swapchain_colorspace: HDR10 can be asked for
 	bool hdrWanted = false, hdr = false;  // SetHdr: asked for, and what the swapchain is
 	UINT outputWidth = 0, outputHeight = 0;
+	bool windowSized = false;   // the surface has no size of its own: the swapchain's is the window's (CreateSwapchain)
 	HWND window = nullptr;
 	VkFormat depthFormat = VK_FORMAT_D24_UNORM_S8_UINT;
 
@@ -257,6 +274,7 @@ class Vulkan : public Device {
 		GetModuleFileNameW(nullptr, path, MAX_PATH);
 		std::wstring folder = path;
 		folder = folder.substr(0, folder.find_last_of(L'\\') + 1);
+#ifdef _WIN32
 #ifdef _WIN64
 		dxc = LoadLibraryW((folder + L"dxcompiler.dll").c_str());
 #else
@@ -264,13 +282,30 @@ class Vulkan : public Device {
 #endif
 		if (!dxc) return Fail("dxcompiler.dll is missing beside the executable");
 		dxcCreate = (DxcCreateInstanceProc)GetProcAddress(dxc, "DxcCreateInstance");
+#else
+#ifdef __APPLE__
+		const wchar_t * name = L"libdxcompiler.dylib";
+#else
+		const wchar_t * name = L"libdxcompiler.so";
+#endif
+		// with its names its own: the library has a compiler's worth of them
+		dxc = dlopen(HostNativePath((folder + name).c_str()).c_str(), RTLD_NOW | RTLD_LOCAL);
+		if (!dxc) return Fail("libdxcompiler is missing beside the executable");
+		dxcCreate = (DxcCreateInstanceProc)dlsym(dxc, "DxcCreateInstance");
+#endif
 		return dxcCreate != nullptr;
 	}
 
 	bool CreateInstance() {
+#ifdef _WIN32
 		library = LoadLibraryW(L"vulkan-1.dll");
 		if (!library) return Fail("no vulkan-1.dll (the graphics driver has no Vulkan)");
 		vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)GetProcAddress(library, "vkGetInstanceProcAddr");
+#else
+		if (!SDL_Vulkan_LoadLibrary(nullptr)) return Fail("no Vulkan library (the graphics driver has no Vulkan)");
+		vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)SDL_Vulkan_GetVkGetInstanceProcAddr();
+		if (!vkGetInstanceProcAddr) return Fail("no vkGetInstanceProcAddr");
+#endif
 #define VK_LOAD_GLOBAL(name) name = (PFN_##name)vkGetInstanceProcAddr(nullptr, #name);
 		VK_GLOBAL(VK_LOAD_GLOBAL)
 		uint32_t version = 0;
@@ -279,7 +314,15 @@ class Vulkan : public Device {
 		VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
 		app.pApplicationName = "Jet2";
 		app.apiVersion = VK_API_VERSION_1_3;
+#ifdef _WIN32
 		std::vector<const char *> extensions = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME };
+#else
+		// those a surface of SDL's window needs: VK_KHR_surface and the one of the system's windows
+		Uint32 needed = 0;
+		const char * const * names = SDL_Vulkan_GetInstanceExtensions(&needed);
+		if (!names) return Fail("SDL names no surface extensions");
+		std::vector<const char *> extensions(names, names + needed);
+#endif
 		surfaceCapabilities2 = HasInstanceExtension(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
 		if (surfaceCapabilities2) extensions.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
 		colourSpaces = HasInstanceExtension(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
@@ -316,11 +359,19 @@ class Vulkan : public Device {
 	}
 
 	bool CreateDevice() {
+#ifdef _WIN32
 		VkWin32SurfaceCreateInfoKHR si = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
 		si.hinstance = GetModuleHandleW(nullptr);
 		si.hwnd = window;
 		VkResult r = vkCreateWin32SurfaceKHR(instance, &si, nullptr, &surface);
 		if (r != VK_SUCCESS) return Fail("vkCreateWin32SurfaceKHR", r);
+#else
+		VkResult r = VK_SUCCESS;
+		if (!SDL_Vulkan_CreateSurface((SDL_Window *)window, instance, nullptr, &surface)) {
+			HostLog("vulkan: %s", SDL_GetError());
+			return Fail("SDL_Vulkan_CreateSurface");
+		}
+#endif
 		uint32_t count = 0;
 		vkEnumeratePhysicalDevices(instance, &count, nullptr);
 		std::vector<VkPhysicalDevice> devices(count);
@@ -348,7 +399,9 @@ class Vulkan : public Device {
 		if (!physical) return Fail("no GPU with Vulkan 1.3, push descriptors and a queue that draws to the window");
 		vkGetPhysicalDeviceProperties(physical, &properties);
 		vkGetPhysicalDeviceMemoryProperties(physical, &memoryProperties);
+#ifdef _WIN32
 		fullScreenExclusive = surfaceCapabilities2 && HasExtension(physical, VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME);
+#endif
 		VkPhysicalDeviceFeatures available;
 		vkGetPhysicalDeviceFeatures(physical, &available);
 		VkPhysicalDeviceVulkan13Features available13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
@@ -368,7 +421,9 @@ class Vulkan : public Device {
 		qi.queueCount = 1;
 		qi.pQueuePriorities = &priority;
 		std::vector<const char *> extensions = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME };
+#ifdef _WIN32
 		if (fullScreenExclusive) extensions.push_back(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME);
+#endif
 		VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &features13 };
 		di.queueCreateInfoCount = 1;
 		di.pQueueCreateInfos = &qi;
@@ -395,7 +450,15 @@ class Vulkan : public Device {
 		if (r != VK_SUCCESS) return Fail("surface capabilities", r);
 		if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return Fail("swapchain transfer destination is unavailable");
 		VkExtent2D extent = caps.currentExtent;
-		if (extent.width == 0xFFFFFFFF) extent = { outputWidth, outputHeight };
+		windowSized = extent.width == 0xFFFFFFFF;
+		if (windowSized) extent = { outputWidth, outputHeight };
+#ifndef _WIN32
+		// a surface that leaves its size to the swapchain (Wayland's does): the window's, in pixels. Nothing tells when
+		// that changes: Present looks at it again each frame.
+		int windowWidth = 0, windowHeight = 0;
+		if (windowSized && SDL_GetWindowSizeInPixels((SDL_Window *)window, &windowWidth, &windowHeight) && windowWidth > 0 && windowHeight > 0)
+			extent = { (uint32_t)windowWidth, (uint32_t)windowHeight };
+#endif
 		if (!extent.width || !extent.height) {   // minimised
 			swapExtent = extent;
 			return true;
@@ -429,9 +492,11 @@ class Vulkan : public Device {
 			for (auto m : modes) if (m == VK_PRESENT_MODE_IMMEDIATE_KHR) presentMode = m;
 		}
 		VkSwapchainCreateInfoKHR info = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
+#ifdef _WIN32
 		VkSurfaceFullScreenExclusiveInfoEXT fullScreen = { VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT };
 		fullScreen.fullScreenExclusive = VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT;
 		if (fullScreenExclusive) info.pNext = &fullScreen;
+#endif
 		info.surface = surface;
 		info.minImageCount = std::max(caps.minImageCount, 2u);
 		if (caps.maxImageCount) info.minImageCount = std::min(info.minImageCount, caps.maxImageCount);
@@ -1199,8 +1264,8 @@ public:
 		RECT all = { 0, 0, (LONG)target->width, (LONG)target->height };
 		for (UINT i = 0; i < (rects ? count : 1); i++) {
 			RECT r = rects ? rects[i] : all;
-			r.left = std::max(r.left, 0L);
-			r.top = std::max(r.top, 0L);
+			r.left = std::max(r.left, (LONG)0);
+			r.top = std::max(r.top, (LONG)0);
 			r.right = std::min(r.right, (LONG)target->width);
 			r.bottom = std::min(r.bottom, (LONG)target->height);
 			if (r.right <= r.left || r.bottom <= r.top) continue;
@@ -1385,8 +1450,8 @@ public:
 
 	void Submit(const Draw & r) override {
 		RECT s = r.scissor;
-		s.left = std::max(s.left, 0L);
-		s.top = std::max(s.top, 0L);
+		s.left = std::max(s.left, (LONG)0);
+		s.top = std::max(s.top, (LONG)0);
 		s.right = std::min(s.right, (LONG)r.colour->width);
 		s.bottom = std::min(s.bottom, (LONG)r.colour->height);
 		if (s.right <= s.left || s.bottom <= s.top || (!r.geometry && !r.indexCount)) return;
@@ -1607,6 +1672,15 @@ public:
 		} else if (!swapchain) {
 			CreateSwapchain();   // after the window was minimised
 		}
+#ifndef _WIN32
+		// the window's size changed under a swapchain that has it (CreateSwapchain)
+		int windowWidth = 0, windowHeight = 0;
+		if (windowSized && swapchain && SDL_GetWindowSizeInPixels((SDL_Window *)window, &windowWidth, &windowHeight) &&
+		    windowWidth > 0 && windowHeight > 0 && ((uint32_t)windowWidth != swapExtent.width || (uint32_t)windowHeight != swapExtent.height)) {
+			vkDeviceWaitIdle(device);
+			CreateSwapchain();
+		}
+#endif
 		// pipelines made this frame kept for the next run, at most every ten seconds
 		if (newPipelines && HostSeconds() - cacheSaved > 10) {
 			SavePipelineCache();
@@ -1651,7 +1725,11 @@ public:
 Device * CreateVulkan(HWND window, UINT width, UINT height) {
 	Vulkan * v = new Vulkan;
 	if (!v->Init(window, width, height)) {
+#ifdef _WIN32
 		HostLog("vulkan: not available, drawing with D3D11");
+#else
+		HostLog("vulkan: not available");
+#endif
 		return nullptr;   // what it made is left: the game goes on with D3D11
 	}
 	return v;

@@ -70,6 +70,26 @@ char * _gcvt(double value, int digits, char * text);
 #define fmax game_fmax
 #define P32_LONG_IS_INT 1
 
+// The library's functions that take or give a long, which is the game's int: the host has them for the game
+// (host/posix/kernel.cpp). Its sprintf and vsprintf read a format as Windows' do, where %ld is 32 bits.
+#ifdef __cplusplus
+extern "C" {
+#endif
+int game_sprintf(char * out, const char * format, ...);
+int game_vsprintf(char * out, const char * format, va_list arguments);
+struct game_ldiv_t { int quot, rem; };
+struct game_ldiv_t game_ldiv(int numerator, int denominator);
+#ifdef __cplusplus
+}
+#endif
+#define sprintf game_sprintf
+#define vsprintf game_vsprintf
+#define ldiv_t game_ldiv_t
+#define ldiv game_ldiv
+
+// The program's main is the host's (host/posix/memory.cpp), which calls the game's
+#define main game_main
+
 // The XDK's sockets have the names of the system's, with other shapes. The system's were declared above; from here
 // the names are the XDK's own, under these
 #define fd_set xbox_fd_set

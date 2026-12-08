@@ -22,6 +22,9 @@
 #include "host.h"
 #include "dsp56300.h"
 #include "video.h"
+#ifndef _WIN32
+#include <SDL3/SDL.h>
+#endif
 
 namespace {
 
@@ -1328,20 +1331,21 @@ void Mix(float * out) {
 }
 
 unsigned __stdcall MixerThread(void *) {
+	// JSRF_MUTE=1 (tools/test.py): no device, as without one; the mixer still runs at its pace
+	bool muted = getenv("JSRF_MUTE") && atoi(getenv("JSRF_MUTE"));
+	bool silent = muted;
+	static float samples[BLOCKS][BLOCK * 2];
+#ifdef _WIN32
 	HANDLE done = CreateEventA(nullptr, FALSE, FALSE, nullptr);
 	// 32-bit float to the device: the 24 bits of the console's mix are kept whole
 	WAVEFORMATEX format = { 3 /* WAVE_FORMAT_IEEE_FLOAT */, 2, RATE, RATE * 8, 8, 32, 0 };
 	HWAVEOUT device = nullptr;
-	// JSRF_MUTE=1 (tools/test.py): no device, as without one; the mixer still runs at its pace
-	bool muted = getenv("JSRF_MUTE") && atoi(getenv("JSRF_MUTE"));
-	bool silent = muted;
 	bool pcm16 = false;
 	if (!silent && waveOutOpen(&device, WAVE_MAPPER, &format, (DWORD_PTR)done, 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) {
 		format = { WAVE_FORMAT_PCM, 2, RATE, RATE * 4, 4, 16, 0 };
 		pcm16 = true;
 		silent = waveOutOpen(&device, WAVE_MAPPER, &format, (DWORD_PTR)done, 0, CALLBACK_EVENT) != MMSYSERR_NOERROR;
 	}
-	static float samples[BLOCKS][BLOCK * 2];
 	static SHORT samples16[BLOCKS][BLOCK * 2];
 	WAVEHDR headers[BLOCKS] = {};
 	if (!silent)
@@ -1351,6 +1355,19 @@ unsigned __stdcall MixerThread(void *) {
 			waveOutPrepareHeader(device, &headers[i], sizeof(WAVEHDR));
 			headers[i].dwFlags |= WHDR_DONE;
 		}
+#else
+	// SDL's device, 32-bit float as on Windows. What is queued and not yet played is kept to the same four blocks.
+	SDL_AudioStream * stream = nullptr;
+	if (!silent) {
+		SDL_AudioSpec format = { SDL_AUDIO_F32, 2, RATE };
+		if (SDL_InitSubSystem(SDL_INIT_AUDIO)) stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &format, nullptr, nullptr);
+		if (stream) SDL_ResumeAudioStreamDevice(stream);
+		else {
+			HostLog("sound: no device (%s)", SDL_GetError());
+			silent = true;
+		}
+	}
+#endif
 	LARGE_INTEGER frequency, last;
 	QueryPerformanceFrequency(&frequency);
 	QueryPerformanceCounter(&last);
@@ -1366,6 +1383,13 @@ unsigned __stdcall MixerThread(void *) {
 			for (; owed >= BLOCK; owed -= BLOCK) Mix(samples[0]);
 			continue;
 		}
+#ifndef _WIN32
+		while (SDL_GetAudioStreamQueued(stream) <= (int)((BLOCKS - 1) * sizeof samples[0])) {
+			Mix(samples[0]);
+			SDL_PutAudioStreamData(stream, samples[0], sizeof samples[0]);
+		}
+		Sleep(1);
+#else
 		for (int i = 0; i < BLOCKS; i++)
 			if (headers[i].dwFlags & WHDR_DONE) {
 				headers[i].dwFlags &= ~WHDR_DONE;
@@ -1375,6 +1399,7 @@ unsigned __stdcall MixerThread(void *) {
 				waveOutWrite(device, &headers[i], sizeof(WAVEHDR));
 			}
 		WaitForSingleObject(done, 20);
+#endif
 	}
 }
 

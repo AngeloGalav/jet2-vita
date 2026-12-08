@@ -1,6 +1,8 @@
 // The Xbox's gamepads: the PC's pads (host/pads.h), and the keyboard on the first port.
 #include <windows.h>
+#ifdef _WIN32
 #include <xinput.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,13 +27,20 @@ struct XPadState {
 	XPad pad;
 };
 
-// The pads are host/pads.h's: XInput's, and Sony's, Nintendo's and other HID pads. XInput is loaded before main (see
-// pads::Load).
+// The pads are host/pads.h's: XInput's, and Sony's, Nintendo's and other HID pads (SDL's on the systems that are not
+// Windows). XInput is loaded before main (see pads::Load).
 static struct PadLoader {
 	PadLoader() { pads::Load(); }
 } s_padLoader;
 
 const char * HostIniPath();   // host/window.cpp
+
+// What the keyboard and the mouse ask the window where it is SDL's (host/posix/window.cpp)
+#ifndef _WIN32
+bool HostPointerInWindow();                          // the pointer is over the picture
+void HostMouseHold(bool hold);                       // the pointer hidden and held in the window, or let go
+bool HostKeyName(int key, char * name, int size);    // a key's name as the keyboard's layout has it
+#endif
 
 // The controls as the player set them in the launcher's Controls window (Modern; Classic keeps the pad as it is and
 // the keys as they always were; Modern's own are pads::MODERN_KEYS until the player sets others): which of the pad's buttons is each of the game's ("pad=" of jsrf.ini, sixteen
@@ -94,10 +103,14 @@ static DWORD s_known;
 static bool Key(int key) {
 	if (!key || !(GetAsyncKeyState(key) & 0x8000)) return false;
 	if (key >= 7 || key == VK_CANCEL) return true;
+#ifdef _WIN32
 	RECT client;
 	POINT pointer;
 	if (!GetClientRect(g_window, &client) || !GetCursorPos(&pointer) || !ScreenToClient(g_window, &pointer)) return true;
 	return PtInRect(&client, pointer) != 0;
+#else
+	return HostPointerInWindow();
+#endif
 }
 
 // One of the game's controls, held on the keyboard
@@ -165,9 +178,13 @@ extern "C" const char * HostKeyHint(int control) {
 		out[0] = (char)key, out[1] = 0;
 		return out;
 	}
+#ifdef _WIN32
 	UINT scan = MapVirtualKeyA(key, MAPVK_VK_TO_VSC);
 	bool extended = key == VK_INSERT || key == VK_DELETE || key == VK_HOME || key == VK_END || key == VK_PRIOR || key == VK_NEXT;
 	if (!scan || !GetKeyNameTextA((LONG)(scan << 16 | (extended ? 1 << 24 : 0)), out, 24)) snprintf(out, 24, "Key %d", key);
+#else
+	if (!HostKeyName(key, out, 24)) snprintf(out, 24, "Key %d", key);
+#endif
 	return out;
 }
 
@@ -202,6 +219,7 @@ static void Mouse(XPad & pad) {
 		active = true;
 	} else if (active) {
 		// held in the picture once the pointer is in it (the window's edge and title stay within reach until then)
+#ifdef _WIN32
 		RECT client;
 		POINT corner = { 0, 0 }, pointer;
 		GetClientRect(g_window, &client);
@@ -210,10 +228,19 @@ static void Mouse(XPad & pad) {
 		if (!held && GetCursorPos(&pointer) && PtInRect(&client, pointer) && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) held = true;
 		if (!held) active = false;
 		else if (polls++ % 16 == 0) ClipCursor(&client);
+#else
+		if (!held && HostPointerInWindow() && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) held = true;
+		if (!held) active = false;
+		else HostMouseHold(true);
+#endif
 	} else if (held) {
 		held = false;
 		polls = 0;
+#ifdef _WIN32
 		ClipCursor(nullptr);
+#else
+		HostMouseHold(false);
+#endif
 	}
 	if (!active) {
 		restX = restY = 0;
@@ -269,7 +296,7 @@ BOOL __stdcall XGetDeviceChanges(const XDeviceType * type, DWORD * inserted, DWO
 	return TRUE;
 }
 
-HANDLE __stdcall XInputOpen(const XDeviceType *, DWORD port, DWORD, const void *) { return (HANDLE)(port + 1); }
+HANDLE __stdcall XInputOpen(const XDeviceType *, DWORD port, DWORD, const void *) { return (HANDLE)(DWORD_PTR)(port + 1); }
 void __stdcall XInputClose(HANDLE) {}
 DWORD __stdcall XInputPoll(HANDLE) { return ERROR_SUCCESS; }
 
@@ -328,7 +355,7 @@ DWORD __stdcall HostInputGetCapabilities(HANDLE, void * out) {
 
 DWORD __stdcall HostInputSetState(HANDLE device, BYTE * feedback) {
 	// XINPUT_FEEDBACK's header occupies 68 bytes on the Xbox build; the two motor words follow it.
-	DWORD port = (DWORD)device - 1;
+	DWORD port = (DWORD)(DWORD_PTR)device - 1;
 	DWORD result = ERROR_DEVICE_NOT_CONNECTED;
 	// in a network session this machine's player is on the session's port, and holds the first pad
 	if (net::Session()) {
@@ -491,7 +518,7 @@ extern "C" void HostNetTick(void) {
 }
 
 static DWORD PadState(HANDLE device, XPadState * out) {
-	DWORD port = (DWORD)device - 1;
+	DWORD port = (DWORD)(DWORD_PTR)device - 1;
 	if (port > 3) return ERROR_DEVICE_NOT_CONNECTED;
 	XPad pad;
 	if (net::Session()) {

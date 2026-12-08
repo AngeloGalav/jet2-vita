@@ -8,15 +8,19 @@
 // in texdump\ as <hash>_<width>x<height>_<format>.png: the names to give replacements.
 #include "xd3d.h"
 #include "video.h"
+#ifdef _WIN32
 #include <wincodec.h>
 #include <wrl/client.h>
+#endif
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include "host.h"
 
+#ifdef _WIN32
 using Microsoft::WRL::ComPtr;
+#endif
 
 int HostWatchChanged(const void * data, SIZE_T bytes, uint32_t & seen);   // watch.cpp
 
@@ -207,6 +211,7 @@ static std::wstring ExecutableFolder() {
 	return s.substr(0, s.find_last_of(L'\\') + 1);
 }
 
+#ifdef _WIN32
 static IWICImagingFactory * Wic() {
 	static IWICImagingFactory * factory = [] {
 		CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -216,6 +221,7 @@ static IWICImagingFactory * Wic() {
 	}();
 	return factory;
 }
+#endif
 
 // hd\'s PNGs by the hash their name starts with, looked for once
 static const std::unordered_map<uint64_t, std::wstring> & Replacements() {
@@ -242,6 +248,13 @@ static const std::unordered_map<uint64_t, std::wstring> & Replacements() {
 
 // The PNG at path as BGRA (not premultiplied).
 static bool LoadPng(const std::wstring & path, std::vector<uint32_t> & pixels, UINT & width, UINT & height) {
+#ifndef _WIN32
+	uint32_t * bgra = nullptr;
+	if (!HostPngLoad(path.c_str(), &bgra, &width, &height)) return false;
+	pixels.assign(bgra, bgra + (size_t)width * height);
+	free(bgra);
+	return true;
+#else
 	IWICImagingFactory * wic = Wic();
 	if (!wic) return false;
 	ComPtr<IWICBitmapDecoder> decoder;
@@ -255,9 +268,13 @@ static bool LoadPng(const std::wstring & path, std::vector<uint32_t> & pixels, U
 		return false;
 	pixels.resize((size_t)width * height);
 	return SUCCEEDED(converter->CopyPixels(nullptr, width * 4, (UINT)pixels.size() * 4, (BYTE *)pixels.data()));
+#endif
 }
 
 static void SavePng(const std::wstring & path, const uint32_t * pixels, UINT width, UINT height) {
+#ifndef _WIN32
+	if (!HostPngSave(path.c_str(), pixels, width, height, true)) HostLog("could not save %ls", path.c_str());
+#else
 	IWICImagingFactory * wic = Wic();
 	if (!wic) return;
 	ComPtr<IWICStream> stream;
@@ -272,6 +289,7 @@ static void SavePng(const std::wstring & path, const uint32_t * pixels, UINT wid
 	    FAILED(frame->WritePixels(height, width * 4, width * height * 4, (BYTE *)pixels)) ||
 	    FAILED(frame->Commit()) || FAILED(encoder->Commit()))
 		HostLog("could not save %ls", path.c_str());
+#endif
 }
 
 // One 4x4 block of BC1/2/3 as BGRA.
@@ -339,7 +357,7 @@ static void Dump(const XTextureInfo & info, const uint8_t * data, uint64_t hash)
 		for (UINT y = 0; y < height; y++) Convert(info.format, source + (size_t)y * pitch, &pixels[(size_t)y * width], width);
 	}
 	wchar_t name[64];
-	swprintf_s(name, L"%016llx_%ux%u_%02lx.png", (unsigned long long)hash, width, height, info.format);
+	swprintf_s(name, L"%016llx_%ux%u_%02x.png", (unsigned long long)hash, width, height, (unsigned)info.format);
 	SavePng(folder + name, pixels.data(), width, height);
 }
 

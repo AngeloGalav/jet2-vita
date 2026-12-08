@@ -1,0 +1,133 @@
+// The pads of the systems that are not Windows (host/pads.h): SDL's gamepads, which are the Xbox's, Sony's and
+// Nintendo's pads and any other SDL has a mapping for, each read into pads::State with its buttons named by where they
+// are on an Xbox pad. Everything here is called on the game's thread, which the window and SDL's events are on too.
+#include <SDL3/SDL.h>
+#include "pads.h"
+#include "host.h"
+
+namespace pads {
+
+namespace {
+
+SDL_Gamepad * s_pads[4];     // the pad of each of the game's four ports, or none
+WORD s_left[4], s_right[4];  // its two motors as they were last set
+Uint64 s_rumbled[4];         // and when SDL was last told of them, in milliseconds
+bool s_started;
+
+// The ports: a pad keeps the port it has for as long as it is plugged in, and one that arrives takes the first port
+// that is free, the first to arrive first.
+void Scan() {
+	for (int port = 0; port < 4; port++) {
+		if (s_pads[port] && !SDL_GamepadConnected(s_pads[port])) {
+			SDL_CloseGamepad(s_pads[port]);
+			s_pads[port] = nullptr;
+		}
+	}
+	int count = 0;
+	SDL_JoystickID * ids = SDL_GetGamepads(&count);
+	for (int i = 0; ids && i < count; i++) {
+		int free = -1;
+		bool placed = false;
+		for (int port = 3; port >= 0; port--) {
+			if (!s_pads[port]) free = port;
+			else if (SDL_GetGamepadID(s_pads[port]) == ids[i]) placed = true;
+		}
+		if (placed || free < 0) continue;
+		s_pads[free] = SDL_OpenGamepad(ids[i]);
+		s_left[free] = s_right[free] = 0;
+	}
+	SDL_free(ids);
+}
+
+// SDL plays a rumble for a time, a minute and some at most; the Xbox's motors turn until they are told to stop
+void Rumbling(int port) {
+	bool on = s_left[port] || s_right[port];
+	SDL_RumbleGamepad(s_pads[port], s_left[port], s_right[port], on ? 60000 : 0);
+	s_rumbled[port] = SDL_GetTicks();
+}
+
+// The pads as they are now, read from the system once a millisecond at most (SDL's events have them once a frame,
+// and the game reads them every tick); the ports are looked over every second and a half, and a rumble that goes on
+// is told again every half minute.
+void Refresh() {
+	static Uint64 updated, scanned;
+	Uint64 now = SDL_GetTicks();
+	if (now == updated) return;
+	updated = now;
+	SDL_UpdateGamepads();
+	if (now - scanned >= 1500) {
+		scanned = now;
+		Scan();
+	}
+	for (int port = 0; port < 4; port++)
+		if (s_pads[port] && (s_left[port] || s_right[port]) && now - s_rumbled[port] >= 30000) Rumbling(port);
+}
+
+}  // namespace
+
+void Load() {}
+
+void Start() {
+	if (s_started) return;
+	// a pad is read whether or not the window has the keyboard, as on Windows
+	SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+	if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
+		HostLog("pads: SDL has none (%s)", SDL_GetError());
+		return;
+	}
+	s_started = true;
+	Scan();
+}
+
+State Read(int port) {
+	State s = {};
+	if (port < 0 || port > 3 || !s_started) return s;
+	Refresh();
+	SDL_Gamepad * pad = s_pads[port];
+	if (!pad || !SDL_GamepadConnected(pad)) return s;
+	static const struct { SDL_GamepadButton from; int button; } map[] = {
+		{ SDL_GAMEPAD_BUTTON_SOUTH, A }, { SDL_GAMEPAD_BUTTON_EAST, B }, { SDL_GAMEPAD_BUTTON_WEST, X },
+		{ SDL_GAMEPAD_BUTTON_NORTH, Y }, { SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, LB }, { SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, RB },
+		{ SDL_GAMEPAD_BUTTON_BACK, BACK }, { SDL_GAMEPAD_BUTTON_START, START }, { SDL_GAMEPAD_BUTTON_LEFT_STICK, L3 },
+		{ SDL_GAMEPAD_BUTTON_RIGHT_STICK, R3 }, { SDL_GAMEPAD_BUTTON_DPAD_UP, UP }, { SDL_GAMEPAD_BUTTON_DPAD_DOWN, DOWN },
+		{ SDL_GAMEPAD_BUTTON_DPAD_LEFT, LEFT }, { SDL_GAMEPAD_BUTTON_DPAD_RIGHT, RIGHT } };
+	s.connected = true;
+	for (auto & m : map)
+		if (SDL_GetGamepadButton(pad, m.from)) s.buttons |= 1 << m.button;
+	// a trigger is 0 to 32767 to SDL, and 0 to 255 here
+	auto trigger = [&](SDL_GamepadAxis axis) {
+		int v = SDL_GetGamepadAxis(pad, axis);
+		return (uint8_t)(v <= 0 ? 0 : v * 255 / 32767);
+	};
+	s.lt = trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
+	s.rt = trigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+	if (s.lt > 85) s.buttons |= 1 << LT;
+	if (s.rt > 85) s.buttons |= 1 << RT;
+	// a stick is XInput's numbers but for its second axis, which is down to SDL
+	auto up = [&](SDL_GamepadAxis axis) {
+		int v = -SDL_GetGamepadAxis(pad, axis);
+		return (short)(v > 32767 ? 32767 : v);
+	};
+	s.lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
+	s.ly = up(SDL_GAMEPAD_AXIS_LEFTY);
+	s.rx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
+	s.ry = up(SDL_GAMEPAD_AXIS_RIGHTY);
+	return s;
+}
+
+bool Connected(int port) {
+	if (port < 0 || port > 3 || !s_started) return false;
+	Refresh();
+	return s_pads[port] != nullptr;
+}
+
+bool Rumble(int port, WORD left, WORD right) {
+	if (port < 0 || port > 3 || !s_pads[port]) return false;
+	if (s_left[port] == left && s_right[port] == right) return true;
+	s_left[port] = left;
+	s_right[port] = right;
+	Rumbling(port);
+	return true;
+}
+
+}  // namespace pads

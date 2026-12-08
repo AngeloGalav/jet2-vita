@@ -12,11 +12,23 @@
 //
 // The mapping is taken away when the game is no longer hosted. Only addresses of a private network are spoken to: what
 // answers the search says where its description is, and that is not to be anywhere else.
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <iphlpapi.h>
 #include <winhttp.h>
+#else
+#include <windows.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <poll.h>
+#include <unistd.h>
+#include <errno.h>
+#include "net.h"   // HostHttp
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +38,13 @@
 #include <vector>
 #include "host.h"
 #include "portmap.h"
+
+#ifndef _WIN32
+// Winsock's names, for the sockets of the other systems
+typedef int SOCKET;
+#define INVALID_SOCKET (-1)
+#define closesocket close
+#endif
 
 namespace {
 
@@ -47,12 +66,49 @@ bool Private(uint32_t ip) {      // in the network's byte order
 	return a >> 24 == 10 || a >> 20 == 0xAC1 || a >> 16 == 0xC0A8 || a >> 16 == 0xA9FE;
 }
 
+// Whether something has come to the socket, waited for that long at most
+bool Readable(SOCKET s, long long microseconds) {
+#ifdef _WIN32
+	fd_set set;
+	FD_ZERO(&set);
+	FD_SET(s, &set);
+	timeval wait = { 0, (long)microseconds };
+	return select(0, &set, nullptr, nullptr, &wait) > 0;
+#else
+	pollfd waited = { s, POLLIN, 0 };
+	return poll(&waited, 1, (int)((microseconds + 999) / 1000)) > 0;
+#endif
+}
+
 // ---- NAT-PMP (RFC 6886) ----
 
+// The router: where this machine sends what is for the internet (in the network's byte order), 0 if it cannot be told
 uint32_t Gateway() {
+#ifdef _WIN32
 	MIB_IPFORWARDROW row = {};
 	if (GetBestRoute(htonl(0x08080808), 0, &row) != NO_ERROR) return 0;
 	return row.dwForwardNextHop;
+#elif defined(__linux__)
+	// The kernel's table of routes, a line each: the interface, the destination, the gateway, the flags, two counts,
+	// the metric and the mask, the numbers in hexadecimal but the metric, an address as its four bytes are in memory.
+	// The route to everywhere (no destination, no mask) through a gateway (flag 2) of the lowest metric is the one.
+	uint32_t gateway = 0;
+	unsigned best = ~0u;
+	if (FILE * routes = fopen("/proc/net/route", "r")) {
+		char line[256];
+		while (fgets(line, sizeof line, routes)) {
+			unsigned destination, via, flags, metric, mask;
+			if (sscanf(line, "%*s %x %x %x %*d %*d %u %x", &destination, &via, &flags, &metric, &mask) != 5) continue;
+			if (destination || mask || !(flags & 2) || !via || metric >= best) continue;
+			gateway = via;
+			best = metric;
+		}
+		fclose(routes);
+	}
+	return gateway;
+#else
+	return 0;
+#endif
 }
 
 // The mapping asked for a time (0: taken away)
@@ -71,13 +127,9 @@ bool NatPmp(uint32_t gateway, int port, int seconds, int & externalPort) {
 		                        (uint8_t)(seconds >> 24), (uint8_t)(seconds >> 16), (uint8_t)(seconds >> 8), (uint8_t)seconds };
 		for (int tries = 0; tries < 2 && !ok; tries++) {
 			if (send(s, (const char *)request, sizeof request, 0) != sizeof request) break;
-			fd_set set;
-			FD_ZERO(&set);
-			FD_SET(s, &set);
-			timeval wait = { 0, 250000 << tries };
-			if (select(0, &set, nullptr, nullptr, &wait) <= 0) continue;
+			if (!Readable(s, 250000 << tries)) continue;
 			uint8_t answer[16];
-			int got = recv(s, (char *)answer, sizeof answer, 0);
+			int got = (int)recv(s, (char *)answer, sizeof answer, 0);
 			if (got < 0) break;      // nothing at that port: no NAT-PMP here
 			if (got == 16 && answer[0] == 0 && answer[1] == 129 && !answer[2] && !answer[3] &&
 			    (answer[8] << 8 | answer[9]) == port) {
@@ -127,14 +179,11 @@ std::vector<std::string> Search(uint32_t lan) {
 	for (;;) {
 		ULONGLONG now = GetTickCount64();
 		if (now >= until) break;
-		fd_set set;
-		FD_ZERO(&set);
-		FD_SET(s, &set);
-		timeval wait = { 0, (long)(until - now) * 1000 };
-		if (select(0, &set, nullptr, nullptr, &wait) <= 0) break;
+		if (!Readable(s, (long)(until - now) * 1000)) break;
 		char answer[2048];
 		sockaddr_in who = {};
-		int size = sizeof who, got = recvfrom(s, answer, sizeof answer - 1, 0, (sockaddr *)&who, &size);
+		socklen_t size = sizeof who;
+		int got = (int)recvfrom(s, answer, sizeof answer - 1, 0, (sockaddr *)&who, &size);
 		if (got <= 0) continue;
 		answer[got] = 0;
 		if (strncmp(answer, "HTTP/1.1 200", 12)) continue;
@@ -157,6 +206,15 @@ std::vector<std::string> Search(uint32_t lan) {
 // A request of something on the local network, plain HTTP: a GET, or with an action a SOAP POST. The status and
 // what was answered; false if nothing was
 bool Request(const std::string & url, const std::string & action, const std::string & body, int & status, std::string & answer) {
+#ifndef _WIN32
+	if (strncasecmp(url.c_str(), "http://", 7)) return false;
+	size_t end = url.find_first_of(":/?#", 7);
+	std::string host = url.substr(7, end == std::string::npos ? end : end - 7), headers;
+	in_addr ip = {};
+	if (inet_pton(AF_INET, host.c_str(), &ip) != 1 || !Private(ip.s_addr)) return false;
+	if (!action.empty()) headers = "Content-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"" + action + "\"\r\n";
+	return HostHttp(url, action.empty() ? "GET" : "POST", headers, body, 2000, 1 << 19, status, answer);
+#else
 	std::wstring wide(url.begin(), url.end());
 	wchar_t host[128] = {}, path[1024] = {};
 	URL_COMPONENTS parts = { sizeof parts };
@@ -196,6 +254,7 @@ bool Request(const std::string & url, const std::string & action, const std::str
 	if (connect) WinHttpCloseHandle(connect);
 	if (session) WinHttpCloseHandle(session);
 	return ok;
+#endif
 }
 
 // What is between <name> and </name>, the first from `from`

@@ -69,46 +69,6 @@ bool DisplayHdr(HWND window, float * peak) {
 	return hdr;
 }
 
-void FloatToBgra(const void * data, UINT rowPitch, UINT width, UINT height, std::vector<uint8_t> & pixels) {
-	// a 16-bit float to 0..255, what is less than black or more than white (or not a number) clamped
-	auto byte = [](uint16_t h) -> uint8_t {
-		if (h & 0x8000) return 0;
-		int e = (h >> 10) & 31, m = h & 1023;
-		if (e == 31) return m ? 0 : 255;
-		float f = e ? ldexpf((float)(m | 1024), e - 25) : ldexpf((float)m, -24);
-		return f >= 1 ? 255 : (uint8_t)(f * 255 + 0.5f);
-	};
-	pixels.resize((size_t)width * height * 4);
-	for (UINT y = 0; y < height; y++) {
-		const uint16_t * from = (const uint16_t *)((const BYTE *)data + (size_t)y * rowPitch);
-		uint8_t * to = &pixels[(size_t)y * width * 4];
-		for (UINT x = 0; x < width; x++, from += 4, to += 4) {
-			to[0] = byte(from[2]);
-			to[1] = byte(from[1]);
-			to[2] = byte(from[0]);
-			to[3] = byte(from[3]);
-		}
-	}
-}
-
-std::wstring ShaderCachePath(const std::string & source, const char * profile, uint32_t flags) {
-	static std::wstring folder = [] {
-		wchar_t path[MAX_PATH];
-		GetModuleFileNameW(nullptr, path, MAX_PATH);
-		std::wstring s = path;
-		s = s.substr(0, s.find_last_of(L'\\') + 1) + L"shaders";
-		CreateDirectoryW(s.c_str(), nullptr);
-		return s + L"\\";
-	}();
-	uint64_t hash = 14695981039346656037ull;
-	for (const char * p = profile; *p; p++) hash = (hash ^ (uint8_t)*p) * 1099511628211ull;
-	hash = (hash ^ flags) * 1099511628211ull;
-	for (char c : source) hash = (hash ^ (uint8_t)c) * 1099511628211ull;
-	wchar_t name[32];
-	swprintf(name, 32, L"%016llx.bin", hash);
-	return folder + name;
-}
-
 namespace {
 
 void Check(HRESULT hr, const char * what) {
@@ -921,4 +881,3 @@ Device * CreateD3D11(HWND window, UINT width, UINT height) {
 
 }  // namespace gpu
 
-gpu::Device * g_gpu;

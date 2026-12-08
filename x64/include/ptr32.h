@@ -139,6 +139,16 @@ template <class F> inline decltype(auto) OUT32_CALLP(long * slot, F && f) { retu
 template <class F> inline decltype(auto) OUT32_CALLP(unsigned int * slot, F && f) { return OUT32_INT(slot, (F &&)f); }
 template <class F> inline decltype(auto) OUT32_CALLP(int * slot, F && f) { return OUT32_INT(slot, (F &&)f); }
 template <class F, class P> inline decltype(auto) OUT32_CALLP(P * slot, F && f) { return f(slot); }
+#ifdef __clang__
+// (the address of a member reached through a 32-bit pointer, as OUT32_CALL's above)
+template <class F, class T> inline decltype(auto) OUT32_CALLP(const P32<P32<T>> & slot, F && f) {
+	return OUT32_CALL((T * __ptr32 *)slot, (F &&)f);
+}
+#ifdef P32_LONG_IS_INT
+template <class F> inline decltype(auto) OUT32_CALLP(const P32<unsigned int> & slot, F && f) { return OUT32_INT((unsigned int *)slot, (F &&)f); }
+template <class F> inline decltype(auto) OUT32_CALLP(const P32<int> & slot, F && f) { return OUT32_INT((int *)slot, (F &&)f); }
+#endif
+#endif
 
 /* P32P() * &x: an argument of a function that keeps the address it is given to write through later
    (X64_KEEP_FUNCTIONS), which takes a `void * __ptr32 *`: a 32-bit pointer's address as that, refused for a native

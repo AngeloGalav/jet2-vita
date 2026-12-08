@@ -116,8 +116,10 @@ static std::vector<BYTE> IconImage(int size) {
 	return dib;
 }
 
+#ifdef _WIN32
 // The icon at one size as a window takes it, or null
 static HICON TitleIcon(int size) {
 	std::vector<BYTE> image = IconImage(size);
 	return CreateIconFromResourceEx(image.data(), (DWORD)image.size(), TRUE, 0x00030000, size, size, 0);
 }
+#endif

@@ -124,7 +124,7 @@ static const SIZE_T LARGE = 64 * 1024;
 extern "C" void * __stdcall HostHeapAlloc(HANDLE heap, DWORD flags, SIZE_T bytes) {
 	if (bytes >= LARGE)
 		if (void * base = HostWatchAlloc(bytes)) return base;
-#ifdef _WIN64
+#if defined(_WIN64) || !defined(_WIN32)
 	return malloc(bytes);   // below 2 GB (host/lowmem.cpp), zeroed
 #else
 	return HeapAlloc(heap, flags, bytes);
@@ -133,7 +133,7 @@ extern "C" void * __stdcall HostHeapAlloc(HANDLE heap, DWORD flags, SIZE_T bytes
 
 extern "C" int __stdcall HostHeapFree(HANDLE heap, DWORD flags, void * p) {
 	if (p && HostWatchFree(p)) return TRUE;
-#ifdef _WIN64
+#if defined(_WIN64) || !defined(_WIN32)
 	free(p);
 	return TRUE;
 #else

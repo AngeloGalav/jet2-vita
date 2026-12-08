@@ -7,7 +7,9 @@
 #include <vector>
 #include <string>
 #include "host.h"
+#ifdef _WIN32
 #include "titleicon.h"
+#endif
 #include "portmap.h"
 
 std::wstring HostDataFolder();
@@ -17,7 +19,17 @@ HWND g_window;
 volatile bool g_dumpRequested;
 
 void HostResizeWindow();
+void HostMonitorSize(int & width, int & height);
 
+// The window itself is Windows' here, and SDL's on the other systems (host/posix/window.cpp), which has its own
+// HostCreateWindow, HostResizeWindow, HostPumpMessages and HostMonitorSize, and tells this file what it asks the
+// system for:
+#ifndef _WIN32
+bool HostWindowRoom(int & width, int & height);                    // the largest picture a window on the desktop holds
+void HostDisplayModes(std::vector<std::pair<int, int>> & modes);   // the sizes the monitor can show, 640x480 and up
+#endif
+
+#ifdef _WIN32
 // The monitor the game's window is on (the primary one before there is a window).
 static RECT MonitorRect() {
 	POINT point = { 0, 0 };
@@ -35,18 +47,26 @@ void HostMonitorSize(int & width, int & height) {
 	height = r.bottom - r.top;
 }
 
-static void FitWindowedResolution() {
-	if (g_options.fullscreen) return;
+// The largest picture a window on the monitor holds: its work area, less a window's frame.
+static bool HostWindowRoom(int & width, int & height) {
 	POINT point = { 0, 0 };
 	HMONITOR monitor = g_window ? MonitorFromWindow(g_window, MONITOR_DEFAULTTONEAREST)
 	                            : MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY);
 	MONITORINFO info = { sizeof info };
-	if (!GetMonitorInfoA(monitor, &info)) return;
+	if (!GetMonitorInfoA(monitor, &info)) return false;
 	RECT work = info.rcWork;
 	RECT frame = { 0, 0, 0, 0 };
 	AdjustWindowRect(&frame, WS_OVERLAPPEDWINDOW, FALSE);
-	int maxWidth = work.right - work.left - (frame.right - frame.left);
-	int maxHeight = work.bottom - work.top - (frame.bottom - frame.top);
+	width = work.right - work.left - (frame.right - frame.left);
+	height = work.bottom - work.top - (frame.bottom - frame.top);
+	return true;
+}
+#endif
+
+static void FitWindowedResolution() {
+	if (g_options.fullscreen) return;
+	int maxWidth, maxHeight;
+	if (!HostWindowRoom(maxWidth, maxHeight)) return;
 	if (maxWidth < 640 || maxHeight < 480) return;
 	float scale = 1.0f;
 	if (g_options.width > maxWidth) scale = (float)maxWidth / g_options.width;
@@ -67,6 +87,15 @@ void HostMouseTake(long * x, long * y) {
 	*x = InterlockedExchange(&s_mouseX, 0);
 	*y = InterlockedExchange(&s_mouseY, 0);
 }
+#ifndef _WIN32
+// The mouse moved by so many counts (host/posix/window.cpp)
+void HostMouseMoved(int x, int y) {
+	InterlockedExchangeAdd(&s_mouseX, x);
+	InterlockedExchangeAdd(&s_mouseY, y);
+}
+#endif
+
+#ifdef _WIN32
 static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
 	if ((message == WM_KEYDOWN || message == WM_CHAR) && HostNetKey(message, wparam)) return 0;
 	switch (message) {
@@ -103,6 +132,7 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 	}
 	return DefWindowProcA(window, message, wparam, lparam);
 }
+#endif
 
 // jsrf.ini beside the executable, or the file JSRF_INI names (a test's own settings, tools/test.py).
 const char * HostIniPath();
@@ -115,6 +145,10 @@ const char * HostIniPath() {
 		} else {
 			GetModuleFileNameA(nullptr, path, MAX_PATH);
 			strcpy(strrchr(path, '\\') + 1, "jsrf.ini");
+#ifndef _WIN32
+			// the path is for fopen, which takes the system's own
+			for (char * p = path; *p; p++) if (*p == '\\') *p = '/';
+#endif
 		}
 	}
 	return path;
@@ -130,10 +164,12 @@ static void ReadOptions() {
 	FILE * file = fopen(IniPath(), "r");
 	char line[512];
 	int percent = -1;
+#ifdef _WIN32
 	// the renderer when the file names none: D3D12 (D3D11 if it does not start), and under Wine, on Linux, Vulkan
 	bool wine = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") != nullptr;
 	g_options.vulkan = wine;
 	g_options.d3d12 = !wine;
+#endif
 	while (file && fgets(line, sizeof line, file)) {
 		char * equals = strchr(line, '=');
 		if (!equals) continue;
@@ -180,8 +216,13 @@ static void ReadOptions() {
 		g_options.drawDistance = percent ? percent * 50 : 22000;
 	}
 	if (g_options.width <= 0 || g_options.height <= 0) {   // no size given: the desktop's
+#ifdef _WIN32
 		g_options.width = GetSystemMetrics(SM_CXSCREEN);
 		g_options.height = GetSystemMetrics(SM_CYSCREEN);
+#else
+		HostMonitorSize(g_options.width, g_options.height);
+		if (g_options.width <= 0 || g_options.height <= 0) g_options.width = 640, g_options.height = 480;
+#endif
 	}
 	g_options.drawDistance = std::clamp(g_options.drawDistance, 5000, 22000);
 	g_options.objectDistance = std::clamp(g_options.objectDistance, 500, 22000);
@@ -190,7 +231,7 @@ static void ReadOptions() {
 	g_options.renderScale = std::clamp(g_options.renderScale, 50, 400);
 	if (g_options.language > 4) g_options.language = -1;
 	g_options.paperWhite = std::clamp(g_options.paperWhite, 80, 500);
-#ifndef _WIN64
+#if defined(_WIN32) && !defined(_WIN64)
 	// jsrf_x86.exe is the Classic mode whatever the file says: Jet2's code has no tick rate of its own, so at 240 it
 	// would run four times as fast
 	g_options.authentic = true;
@@ -215,11 +256,21 @@ static void ReadOptions() {
 		g_options.hrtf = true;
 		g_options.language = -1;
 	}
-#ifndef _WIN64
+#ifndef _WIN32
+	// Vulkan is the one renderer of the other systems, whatever the file names
+	g_options.vulkan = true;
+	g_options.d3d12 = false;
+#elif !defined(_WIN64)
 	// Classic mode remains on D3D11, so it does not depend on the 64-bit Vulkan compiler runtime.
 	g_options.vulkan = g_options.d3d12 = false;
 #endif
 }
+
+#ifndef _WIN32
+// For the window's own unit (host/posix/window.cpp)
+void HostReadOptions() { ReadOptions(); }
+void HostFitWindow() { FitWindowedResolution(); }
+#endif
 
 // The object draw distance, for the game's culling: the factor its distances are multiplied by, the units over the
 // original's 500 (where the stage's objects are gone), 1 as on the Xbox, up to 44.
@@ -266,6 +317,7 @@ extern "C" int HostFreeLook(void) {
 	return g_options.freeLook;
 }
 
+#ifdef _WIN32
 void HostCreateWindow() {
 	SetProcessDPIAware();
 	ReadOptions();
@@ -313,6 +365,7 @@ void HostResizeWindow() {
 	SetWindowPos(g_window, g_options.fullscreen ? HWND_TOP : nullptr, rect.left, rect.top, rect.right - rect.left,
 	             rect.bottom - rect.top, SWP_FRAMECHANGED | SWP_NOACTIVATE | (g_options.fullscreen ? 0 : SWP_NOZORDER));
 }
+#endif
 
 void HostSaveDisplayOptions() {
 	const char * path = IniPath();
@@ -351,11 +404,15 @@ void HostSaveDisplayOptions() {
 
 extern "C" void HostCycleResolution(int direction) {
 	std::vector<std::pair<int, int>> modes;
+#ifdef _WIN32
 	DEVMODEA mode = { sizeof mode };
 	for (DWORD i = 0; EnumDisplaySettingsA(nullptr, i, &mode); i++) {
 		if (mode.dmPelsWidth >= 640 && mode.dmPelsHeight >= 480)
 			modes.push_back({ (int)mode.dmPelsWidth, (int)mode.dmPelsHeight });
 	}
+#else
+	HostDisplayModes(modes);
+#endif
 	if (modes.empty()) return;
 	std::sort(modes.begin(), modes.end());
 	modes.erase(std::unique(modes.begin(), modes.end()), modes.end());
@@ -549,6 +606,7 @@ extern "C" void HostGraphicsText(int item, char * text, int size) {
 	}
 }
 
+#ifdef _WIN32
 void HostPumpMessages() {
 	MSG message;
 	while (PeekMessageA(&message, nullptr, 0, 0, PM_REMOVE)) {
@@ -556,3 +614,4 @@ void HostPumpMessages() {
 		DispatchMessageA(&message);
 	}
 }
+#endif

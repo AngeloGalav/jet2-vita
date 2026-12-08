@@ -4,6 +4,7 @@
 #include <string.h>
 #include "host.h"
 
+#ifdef _WIN32
 class exception {
 public:
 	exception();
@@ -29,12 +30,34 @@ public:
 void _String_base::_Xlen() const { HostFatal("string too long"); }
 void _String_base::_Xran() const { HostFatal("string position out of range"); }
 }
+#endif
+
+#ifndef _WIN32
+// On the other systems a program's malloc would be every library's too, the graphics driver's among them, and all
+// of it would be in the game's 2 GB. The link gives these four names to the program's own objects only (build.py:
+// --wrap), and a block that is not in the arena is the C library's, allocated by a library and freed here.
+#include <windows.h>
+#include "p32.h"
+#define malloc __wrap_malloc
+#define free __wrap_free
+#define calloc __wrap_calloc
+#define realloc __wrap_realloc
+extern "C" {
+void __real_free(void * p);
+void * __real_realloc(void * p, size_t bytes);
+}
+static bool Foreign(void * p) { return (char *)p < p32_arena || (char *)p >= p32_arena + P32_ARENA_BYTES; }
+#else
+static bool Foreign(void *) { return false; }
+#endif
 
 extern "C" {
+#ifdef _WIN32
 __declspec(dllimport) void * __stdcall GetProcessHeap();
 __declspec(dllimport) void * __stdcall HeapAlloc(void * heap, unsigned long flags, size_t bytes);
 __declspec(dllimport) int __stdcall HeapFree(void * heap, unsigned long flags, void * p);
 __declspec(dllimport) void * __stdcall HeapCreate(unsigned long options, size_t initial, size_t maximum);
+#endif
 // Set while the renderer is made with the space below 2 GB held (host/device.cpp): what is allocated then is the
 // host's and the graphics driver's own, and comes from the process's heap, wherever that is.
 volatile long g_hostHoldingLow;
@@ -63,6 +86,7 @@ extern "C" {
 void * __cdecl malloc(size_t bytes) {
 	if (bytes > 0x7FFF0000) return nullptr;
 	// large blocks, the files the game loads its textures from among them, are watched for writes
+#ifdef _WIN32
 	if (g_hostHoldingLow) {
 		char * raw = (char *)HeapAlloc(GetProcessHeap(), 8, bytes + sizeof(Header) + 16);
 		if (!raw) return nullptr;
@@ -70,6 +94,7 @@ void * __cdecl malloc(size_t bytes) {
 		((Header *)p)[-1] = { GetProcessHeap(), raw, bytes, MARK_PROCESS };
 		return p;
 	}
+#endif
 	if (bytes >= LARGE) {
 		// the header's room in front, a multiple of sixteen
 		constexpr size_t FRONT = (sizeof(Header) + 15) & ~(size_t)15;
@@ -79,7 +104,7 @@ void * __cdecl malloc(size_t bytes) {
 			return p;
 		}
 	}
-#ifdef _WIN64
+#if defined(_WIN64) || !defined(_WIN32)
 	void * heap = nullptr;
 	char * raw = (char *)HostLowHeapAlloc(bytes + sizeof(Header) + 16, &heap);
 #else
@@ -94,6 +119,12 @@ void * __cdecl malloc(size_t bytes) {
 
 void __cdecl free(void * p) {
 	if (!p) return;
+#ifndef _WIN32
+	if (Foreign(p)) {
+		__real_free(p);
+		return;
+	}
+#endif
 	Header * header = (Header *)p - 1;
 	if (header->mark == MARK_WATCHED) {
 		header->mark = 0;
@@ -117,6 +148,9 @@ void * __cdecl calloc(size_t count, size_t bytes) { return malloc(count * bytes)
 
 void * __cdecl realloc(void * p, size_t bytes) {
 	if (!p) return malloc(bytes);
+#ifndef _WIN32
+	if (Foreign(p)) return __real_realloc(p, bytes);
+#endif
 	void * q = malloc(bytes);
 	if (q) {
 		size_t old = ((Header *)p - 1)->bytes;

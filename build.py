@@ -111,7 +111,7 @@ X64_REWRITES = [
     # The matrix library's pointer variables are read and written as four bytes by its functions translated from
     # assembly (x64/MUSASHI): they are 32-bit pointers, like a structure's
     (re.compile(r'^((?:extern )?[\w ]+?)((?:\*\s*)+)(?=(?:g_lplpCurrentMatrix|s_lpSinCosTable|g_lpMMatrixLookAt|'
-                r'g_lpMatrixStackBase|g_lpMatrixStackHead|g_lpMMatrix1Vector|g_currentMatrixSlot)\b)', re.M),
+                r'g_lpMatrixStackBase|g_lpMatrixStackHead|g_lpMMatrix1Vector|g_currentMatrixSlot|g_sinCosTable)\b)', re.M),
      lambda m: m.group(1) + m.group(2).replace(' ', '').replace('*', '* __ptr32 ')),
     (re.compile(r'= \(float \* \*\)(?=lpState->m_lplpCurrentMatrix;)'), '= '),
     # a layout's size check holds for the x86 build: x64 widens the pointers of a structure the game alone makes
@@ -591,6 +591,195 @@ def mismatched_c_functions(out):
     return '\n'.join(sorted(conform.values())) + '\n'
 
 
+# The host's units that are Windows' alone: the other systems have host/posix's in their place.
+WINDOWS_ONLY = {'lowmem.cpp', 'p32.cpp', 'gpu_d3d11.cpp', 'gpu_d3d12.cpp', 'profile.cpp'}
+# host/posix's units that deal in native pointers only, and are not passed through tools/p32pass
+POSIX_NATIVE = {'kernel.cpp', 'memory.cpp'}
+
+
+def alias_pairs():
+    """Jet2's JSRF/aliases.asm: (alias, target) of each, as MSVC's x86 names and as llvm-undname reads them."""
+    text = (SHADOW / 'JSRF/aliases.asm').read_text(encoding='latin-1')
+    pairs = re.findall(r'^ALIAS\s*<(\?[^>]+)>\s*=\s*<(\?[^>]+)>', text, re.M)   # the C++ names: the C ones are the host's
+    names = [n for pair in pairs for n in pair]
+    out = subprocess.run([str(CLANG / 'llvm-undname.exe'), *names], capture_output=True, text=True).stdout
+    read = [l.strip() for l in out.splitlines() if l.strip() and not l.startswith(('?', '_'))]
+    if len(read) != len(names):
+        sys.exit('llvm-undname did not read every name of JSRF/aliases.asm')
+    return [(pairs[i], read[2 * i], read[2 * i + 1]) for i in range(len(pairs))]
+
+
+def signature_key(text):
+    """(qualified name, count of parameters) of a function as a demangler writes it."""
+    depth, end = 0, text.rfind(')')
+    if end < 0:
+        return text, 0
+    i = 0
+    for i in range(end, -1, -1):
+        depth += {')': 1, '(': -1}.get(text[i], 0)
+        if depth == 0:
+            break
+    inside = text[i + 1:end].strip()
+    count, depth = (0 if inside in ('', 'void') else 1), 0
+    for c in inside:
+        depth += {'<': 1, '(': 1, '>': -1, ')': -1}.get(c, 0)
+        count += c == ',' and depth == 0
+    return text[:i].split(' ')[-1], count
+
+
+def virtual_aliases():
+    """build/src/MUSASHI/VirtualAlias_CLASS.cpp, for the systems other than Windows. Jet2 leaves some functions
+    undefined that the Xbox's linker folded into another class's of the same code, and names the other one for each
+    (JSRF/aliases.asm). Where such a function is virtual and its class's first, these systems' compilers emit the
+    class's table of virtual functions with that function's definition and nowhere else: each is defined here, in a
+    unit of its own, as a call of the function it is an alias of. The other class is only named there, by a
+    declaration of that one function: its header and the first class's do not always go together."""
+    def header_of(name):
+        for h in sorted(SHADOW.rglob('*.hpp')):
+            if re.search(r'^(?:struct|class)\s+%s\b[^;{]*\{' % name, h.read_text(encoding='latin-1'), re.M):
+                return h
+        sys.exit(f'no header defines {name}, which JSRF/aliases.asm has a virtual function of')
+
+    for _, alias, target in alias_pairs():
+        m = re.fullmatch(r'public: virtual (.+?) __stdcall (\w+)::(\w+)\((.*)\)', alias)
+        if not m:
+            continue
+        result, owner, method, parameters = m.groups()
+        other = re.search(r'(\w+)::(\w+)\(', target).group(1)
+        parameters = [] if parameters == 'void' else [x.strip() for x in parameters.split(',')]
+        named = ', '.join(f'{kind} a{i}' for i, kind in enumerate(parameters))
+        passed = ', '.join(f'a{i}' for i in range(len(parameters)))
+        text = '\n'.join([
+            '// Made by build.py (virtual_aliases) from JSRF/aliases.asm.',
+            f'#include "{Path(os.path.relpath(header_of(owner), SHADOW / "MUSASHI")).as_posix()}"',
+            f'struct {other} {{ {result} {method}({", ".join(parameters)}); }};',
+            f'{result} {owner}::{method}({named}) {{ return (({other} *)this)->{method}({passed}); }}', ''])
+        to = SHADOW / f'MUSASHI/VirtualAlias_{owner}.cpp'
+        if not to.exists() or to.read_text() != text:
+            to.write_text(text)
+
+
+def link_posix(env, target, objs):
+    """The host's units for another system and the link: jsrf in the repository root."""
+    sysroot = SYSROOTS[target]
+    out = BUILD / f'host-{target}'
+    out.mkdir(exist_ok=True)
+    p32pass = build_p32pass(env)
+    clang = [str(CLANG / 'clang++.exe'), f'--target={target}', f'--sysroot={sysroot}', '-stdlib=libc++']
+    common = [*clang, '-c', '-g', '-O2', '-fPIC', '-std=c++20', '-fms-extensions', '-fdeclspec', '-ffp-contract=off', '-w',
+              '-ferror-limit=40', '-DP32_BASED', '-DNOMINMAX', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"',
+              f'-I{HOST / "posix"}', f'-I{HOST}']
+    headers = max(p.stat().st_mtime for p in [*HOST.glob('*.h'), *(HOST / 'posix').glob('*.h')])
+    sources = [s for s in sorted(HOST.glob('*.cpp')) if s.name not in WINDOWS_ONLY] + sorted((HOST / 'posix').glob('*.cpp'))
+
+    def host_unit(src):
+        # host/posix has units of the same names as host's (window.cpp), so its objects are named apart
+        obj = out / (('posix_' if src.parent.name == 'posix' else '') + src.stem + '.o')
+        if obj.exists() and obj.stat().st_mtime >= max(src.stat().st_mtime, headers):
+            return obj
+        if src.parent.name == 'posix' and src.name in POSIX_NATIVE:
+            r = subprocess.run([*common, '-o', str(obj), str(src)], capture_output=True, text=True, errors='replace')
+        else:
+            ir, bc = obj.with_suffix('.ll'), obj.with_suffix('.bc')
+            r = subprocess.run([*common, '-Xclang', '-emit-llvm', '-Xclang', '-disable-llvm-passes', '-o', str(ir), str(src)],
+                               capture_output=True, text=True, errors='replace')
+            if not r.returncode:
+                r = subprocess.run([str(p32pass), str(ir), str(bc)], capture_output=True, text=True, errors='replace')
+            if not r.returncode:
+                r = subprocess.run([*common, '-o', str(obj), str(bc)], capture_output=True, text=True, errors='replace')
+        if r.returncode:
+            obj.unlink(missing_ok=True)
+            return src.name + ':\n' + (r.stdout + r.stderr)[-12000:]
+        return obj
+
+    with ThreadPoolExecutor(JOBS) as pool:
+        results = list(pool.map(host_unit, sources))
+    failed = [r for r in results if isinstance(r, str)]
+    if failed:
+        (BUILD / 'errors.txt').write_text('\n'.join(failed))
+        if not os.environ.get('PARTIAL'):   # PARTIAL=1: link what compiled, to see what else is missing
+            sys.exit(f'{len(failed)} of {len(sources)} host units failed: build/errors.txt')
+        print(f'{len(failed)} host units failed and are left out: ' + ' '.join(f.split(':')[0] for f in failed))
+    hosts = [str(r) for r in results if not isinstance(r, str)]
+
+    # CRI's commons, as commons_obj has them for Windows
+    text = (SHADOW / 'CRI/data_00269A40.asm').read_text(encoding='latin-1')
+    lines = [f'__attribute__((aligned(16))) char {name}[{int(size) * 2}];' for name, size in re.findall(r'^COMM\s+NEAR\s+_(\w+):BYTE:(\d+)', text, re.M)]
+    (out / 'commons.c').write_text('\n'.join(lines) + '\n')
+    r = subprocess.run([str(CLANG / 'clang.exe'), f'--target={target}', '-c', '-fPIC', '-o', str(out / 'commons.o'), str(out / 'commons.c')],
+                       capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(r.stderr[-3000:])
+
+    # The first definition of a name is the one linked, and the host's units come first: the host has its own of
+    # some functions the game defines. malloc and free are the host's (crt.cpp) for the program's own objects, and
+    # the C library's for the system's libraries.
+    exe = PORT / 'jsrf'
+    link = [*clang, '-fuse-ld=lld', '-static-libstdc++', '-o', str(exe), '-Wl,--allow-multiple-definition', '-Wl,--error-limit=0', '-Wl,--no-demangle',
+            *[f'-Wl,--wrap={n}' for n in ('malloc', 'free', 'calloc', 'realloc')]]
+    libs = ['-lSDL3', '-lvulkan', '-lssl', '-lcrypto', '-lm']
+    inputs = [*hosts, str(out / 'commons.o'), *objs]
+
+    def run_link(extra):
+        rsp = out / 'link.rsp'
+        rsp.write_text('\n'.join('"' + a.replace('\\', '/') + '"' for a in [*inputs, *extra]))
+        return subprocess.run([*link, f'@{rsp}', *libs], capture_output=True, text=True, errors='replace')
+
+    def undefined(r):
+        return sorted(set(re.findall(r'undefined symbol: (\S+)', r.stderr)))
+
+    r = run_link([])
+    missing = undefined(r)
+    extra = []
+    if missing:
+        # the aliases: each name the link misses that Jet2 gives another function for is that function
+        nm = subprocess.run([str(CLANG / 'llvm-nm.exe'), '--defined-only', '-g', '-j', f'@{out / "link.rsp"}'], capture_output=True, text=True).stdout
+        defined = sorted({l.strip() for l in nm.splitlines() if l.strip() and not l.endswith(':')})
+        filt = lambda names: subprocess.run([str(CLANG / 'llvm-cxxfilt.exe')], input='\n'.join(names), capture_output=True, text=True).stdout.splitlines()
+        by_key = {}
+        for name, text in zip(defined, filt(defined)):
+            if '(' in text:
+                by_key.setdefault(signature_key(text), name)
+        aliases = {signature_key(alias): signature_key(to) for _, alias, to in alias_pairs()}
+        # A constructor or destructor has two names here, for the whole object and for it as a base, and an inline
+        # one that Jet2 defines in one unit for the others (INLINE_EMITTED) is emitted under the second alone
+        for name in missing:
+            other = name.replace('C1E', 'C2E').replace('D1E', 'D2E')
+            if other != name and other in defined:
+                extra.append(f'-Wl,--defsym={name}={other}')
+        # a C name that is another name of a C++ function (NoOp)
+        text = (SHADOW / 'JSRF/aliases.asm').read_text(encoding='latin-1')
+        for c_name, to in re.findall(r'^ALIAS\s*<_(\w+)>\s*=\s*<(\?[^>]+)>', text, re.M):
+            read = subprocess.run([str(CLANG / 'llvm-undname.exe'), to], capture_output=True, text=True).stdout.splitlines()
+            key = signature_key([l.strip() for l in read if l.strip() and not l.startswith('?')][0])
+            if c_name in missing and key in by_key:
+                extra.append(f'-Wl,--defsym={c_name}={by_key[key]}')
+        for name, text in zip(missing, filt(missing)):
+            if '(' in text and signature_key(text) in aliases and aliases[signature_key(text)] in by_key:
+                extra.append(f'-Wl,--defsym={name}={by_key[aliases[signature_key(text)]]}')
+        r = run_link(extra)
+        missing = undefined(r)
+    if missing:
+        # what is still missing reports its first call and returns 0 (host/stubs.cpp)
+        lines = ['void HostStubCalled(const char * name);']
+        for i, name in enumerate(missing):
+            lines.append(f'long stub{i}(void) __asm__("{name}");\nlong stub{i}(void) {{ HostStubCalled("{name}"); return 0; }}')
+        (out / 'missing.c').write_text('\n'.join(lines) + '\n')
+        s = subprocess.run([str(CLANG / 'clang.exe'), f'--target={target}', '-c', '-fPIC', '-o', str(out / 'missing.o'), str(out / 'missing.c')],
+                           capture_output=True, text=True)
+        if s.returncode:
+            sys.exit(s.stderr[-3000:])
+        r = run_link([*extra, str(out / 'missing.o')])
+    (BUILD / f'link-{target}.log').write_text(r.stderr)
+    (BUILD / f'stubbed-{target}.txt').write_text('\n'.join(missing))
+    if r.returncode:
+        print('\n'.join(r.stderr.splitlines()[-40:]))
+        sys.exit(1)
+    # the HLSL compiler the Vulkan renderer loads, beside the program
+    shutil.copy2(PORT / '.local/dxc-linux/lib/libdxcompiler.so', PORT / 'libdxcompiler.so')
+    print(f'linked {exe.name}, {len(extra)} aliases, {len(missing)} stubbed')
+
+
 def stub_args(name):
     """The bytes a stub pops: stdcall and fastcall names say it."""
     if name[0] in '_@':
@@ -692,9 +881,11 @@ def main():
     overlaid = sync_shadow()
     if overlaid:
         print(f'{len(overlaid)} files of src/')
+    if args.target:
+        virtual_aliases()
     objs = compile_game(env, args.clang, args.based, args.target)
     if args.target:
-        return
+        return link_posix(env, args.target, objs)
     hosts = []
     headers = max((p.stat().st_mtime for p in HOST.glob('*.h')), default=0)
     host_includes = [f'/I{VULKAN_HEADERS}', f'/I{DXC / "inc"}', f'/I{DLSS / "include"}',
