@@ -3,6 +3,206 @@
 x64/ptr32_fixes.py). A file of src/ is changed there. tools/widecheck.py counts what is left."""
 
 WIDE = {
+    'MUSASHI/InputEntryPoints.cpp': [
+        ('CreateInputWrapperManager(DWORD instance, DWORD version,',
+         'CreateInputWrapperManager(void * instance, DWORD version,'),
+    ],
+    'MUSASHI/CManagerFactory.hpp': [
+        ('CreateInputWrapperManager(DWORD instance, DWORD version,',
+         'CreateInputWrapperManager(void * instance, DWORD version,'),
+    ],
+    'MUSASHI/CInputClassFactory.hpp': [
+        ('CreateInputWrapperManager(DWORD instance, DWORD version,',
+         'CreateInputWrapperManager(void * instance, DWORD version,'),
+    ],
+    'MUSASHI/CDirectInput8.hpp': [
+        ('MakeControllers(DWORD instance, DWORD version) = 0;',
+         'MakeControllers(void * instance, DWORD version) = 0;'),
+        ('MakeControllers(DWORD instance, DWORD version);',
+         'MakeControllers(void * instance, DWORD version);'),
+        ('DWORD instance;                      // 0x10',
+         'void * instance;                    // 0x10'),
+    ],
+    'MUSASHI/CDirectInput8.cpp': [
+        ('CDirectInput8::MakeControllers(DWORD instance, DWORD version) {',
+         'CDirectInput8::MakeControllers(void * instance, DWORD version) {'),
+    ],
+    'JSRF/Files/CResourceManager.hpp': [
+        ('union OffPtr {\n\tvoid * p;\n\tUINT   o;\n};',
+         'struct OffPtr {   // the 64-bit build has no offset to read: the file records are built (WideFiles.hpp)\n\tvoid * p;\n};'),
+    ],
+    'MUSASHI/CGamepad.cpp': [
+        ('this->instance.guidInstance.Data1 = (DWORD)this->manager;',
+         '((GamepadId *)&this->instance.guidInstance)->manager = this->manager;'),
+        ('CGamepad::OpenWithId(DWORD hinst, DWORD version,',
+         'CGamepad::OpenWithId(void * hinst, DWORD version,'),
+    ],
+    'MUSASHI/CGamepad.hpp': [
+        ('struct GamepadId {\n\tvoid * manager;\n\tWORD  index;       // the port plus one\n\tWORD  unused;\n\tDWORD pad_0x08[2];\n};',
+         '#include <stddef.h>\nstruct GamepadId {   // laid over a GUID: Data1, Data2 (the index), Data3, Data4 (the manager: the whole address)\n\tDWORD pad_0x00;\n\tWORD  index;       // the port plus one\n\tWORD  unused;\n\tvoid * manager;    // 0x08\n};\nstatic_assert(offsetof(GamepadId, index) == 4 && offsetof(GamepadId, manager) == 8, "GamepadId: the layout of the GUID it is laid over");'),
+        ('OpenWithId(DWORD hinst, DWORD version,',
+         'OpenWithId(void * hinst, DWORD version,'),
+    ],
+    'MUSASHI/AsyncFile.cpp': [
+        ('hr = (HRESULT)((DWORD)g_failedFileName | 0x80000000);',
+         'hr = E_FAIL;   // the name is in g_failedFileName'),
+    ],
+    'MUSASHI/InputManager.cpp': [
+        ('CreateInputManager(DWORD instance, DWORD window, DWORD unused, IInputManager * * out, IUnknown * outer) {',
+         'CreateInputManager(void * instance, HWND window, DWORD unused, IInputManager * * out, IUnknown * outer) {'),
+    ],
+    'MUSASHI/DirectInputWrapper.hpp': [
+        ('SetCooperativeLevel)(IDirectInputDevice8 * self, DWORD hwnd, DWORD flags);',
+         'SetCooperativeLevel)(IDirectInputDevice8 * self, HWND hwnd, DWORD flags);'),
+        ('RunControlPanel)(IDirectInputDevice8 * self, DWORD hwnd, DWORD flags);',
+         'RunControlPanel)(IDirectInputDevice8 * self, HWND hwnd, DWORD flags);'),
+        ('RunControlPanel)(IDirectInput8 * self, DWORD hwnd, DWORD flags);',
+         'RunControlPanel)(IDirectInput8 * self, HWND hwnd, DWORD flags);'),
+    ],
+    'CRI/mfci.c': [
+        ('Uint32 mfci_get_adr_size(const char *name, Uint32 *size)\n{\n\tchar *endp;\n\tUint32 addr;\n',
+         'size_t mfci_get_adr_size(const char *name, Uint32 *size)\n{\n\tchar *endp;\n\tsize_t addr;\n'),
+        ('\taddr = strtoul(name, &endp, 16);\n',
+         "\taddr = 0;   // strtoul reads 32 bits: the digits, as many as there are (16 for a 64-bit address), are read here\n\tfor (endp = (char *)name; (*endp >= '0' && *endp <= '9') || ((*endp | 0x20) >= 'a' && (*endp | 0x20) <= 'f'); endp++)\n\t\taddr = addr * 16 + (*endp <= '9' ? *endp - '0' : (*endp | 0x20) - 'a' + 10);\n"),
+        ('\tSint32 base;\n\tif (h == 0) {',
+         '\tsize_t base;\n\tif (h == 0) {'),
+    ],
+    'JSRF/Mission/MissionClock.cpp': [
+        ('\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));',
+         '\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));'),
+    ],
+    'JSRF/Menu/CEndingPictures.cpp': [
+        ('\t\tint texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_ENDING, 0, 2, index >> 1));',
+         '\t\tint texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_ENDING, 0, 2, index >> 1));'),
+    ],
+    'JSRF/Hud/NumberCounter.cpp': [
+        ('\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));',
+         '\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));'),
+    ],
+    'JSRF/Hud/FillBar.cpp': [
+        ('\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));',
+         '\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));'),
+    ],
+    'JSRF/Hud/DigitCounter.cpp': [
+        ('\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));',
+         '\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));'),
+    ],
+    'JSRF/Hud/CTotalCounter.cpp': [
+        ('\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_MARKFONTORDEFAULT,3,0,0));',
+         '\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_MARKFONTORDEFAULT,3,0,0));'),
+    ],
+    'JSRF/Hud/CTickGauge.cpp': [
+        ('\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));',
+         '\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));'),
+    ],
+    'JSRF/Hud/CSummaryGlyphs_MAYBE.cpp': [
+        ('\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));',
+         '\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));'),
+    ],
+    'JSRF/Hud/CSlotGlyphs_MAYBE.cpp': [
+        ('\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));',
+         '\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));'),
+    ],
+    'JSRF/Hud/CScoreCounter.cpp': [
+        ('\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));',
+         '\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));'),
+    ],
+    'JSRF/Hud/CResultCounters.cpp': [
+        ('\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_MARKFONTORDEFAULT,3,0,0));',
+         '\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_MARKFONTORDEFAULT,3,0,0));'),
+    ],
+    'JSRF/Hud/CPlayerBadges.cpp': [
+        ('\tthis->texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));',
+         '\tthis->texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));'),
+    ],
+    'JSRF/Hud/CounterWindow.cpp': [
+        ('\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));',
+         '\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));'),
+    ],
+    'JSRF/Hud/CNumberPair.cpp': [
+        ('\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));',
+         '\t\tthis->texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));'),
+    ],
+    'JSRF/Hud/CCanCounter.cpp': [
+        ('\tthis->texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));',
+         '\tthis->texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_SPRNORM, 0, 0, 0));'),
+    ],
+    'JSRF/Menu/SaveMenu.cpp': [
+        ("SaveGame('U', this->m_lpvSaveData, (DWORD)g_saveFileName)",
+         "SaveGame('U', this->m_lpvSaveData, (size_t)g_saveFileName)"),
+        ("CreateSave('U', data, (DWORD)g_saveFileName)",
+         "CreateSave('U', data, (size_t)g_saveFileName)"),
+    ],
+    'JSRF/Mission/Progress.cpp': [
+        ('BOOL CXboxSaveManager::CreateSave(char cDriveLetter, void * lpvFileBuffer, DWORD unused) {',
+         'BOOL CXboxSaveManager::CreateSave(char cDriveLetter, void * lpvFileBuffer, size_t unused) {'),
+        ('BOOL CXboxSaveManager::SaveGame(char cDriveLetter, void * lpvSaveData, DWORD unused) {',
+         'BOOL CXboxSaveManager::SaveGame(char cDriveLetter, void * lpvSaveData, size_t unused) {'),
+    ],
+    'JSRF/Files/CXboxSaveManager.hpp': [
+        ('BOOL CreateSave(char cDriveLetter, void* lpvFileBuffer, DWORD unused);',
+         'BOOL CreateSave(char cDriveLetter, void* lpvFileBuffer, size_t unused);'),
+        ('BOOL SaveGame(char cDriveLetter, void* lpvSaveData, DWORD unused);',
+         'BOOL SaveGame(char cDriveLetter, void* lpvSaveData, size_t unused);'),
+    ],
+    'JSRF/Menu/PauseWindow.cpp': [
+        ('} while ((int)connected < (int)&g_activeControllerInput_MAYBE.connected);',
+         '} while (connected < &g_activeControllerInput_MAYBE.connected);'),
+    ],
+    'JSRF/Menu/CSaveMenu.cpp': [
+        ('\t\t\t\t\tg_XboxSaveManager.Nop3Arg(header, (int)&this->headers[header].alwaysZero, name);',
+         '\t\t\t\t\tg_XboxSaveManager.Nop3Arg(header, (int)(size_t)&this->headers[header].alwaysZero, name);'),
+    ],
+    'JSRF/Files/LogoFiles.cpp': [
+        ('\t\treturn (void *)this->logoFileBufs[id];',
+         '\t\treturn (void *)(size_t)this->logoFileBufs[id];'),
+    ],
+    'JSRF/Files/FileManagerPlayerGet.cpp': [
+        ('\t\treturn (void *)ch->pvFileId;',
+         '\t\treturn (void *)(size_t)ch->pvFileId;'),
+    ],
+    'JSRF/Effect/EffectTables.cpp': [
+        ('\tcase 1: return (void *)g_effectFileStates[id].textures[z];',
+         '\tcase 1: return (void *)(size_t)g_effectFileStates[id].textures[z];'),
+    ],
+    'JSRF/Menu/VersusTagDraw.cpp': [
+        ('\tif (g_backgroundQuad->BeginBatch() >= 0) {\n\t\tint texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_GARAGE, 1, 1, 3));',
+         '\tif (g_backgroundQuad->BeginBatch() >= 0) {\n\t\tint texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_GARAGE, 1, 1, 3));'),
+        ('\t\tint texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_GARAGE, 1, 1, 3));',
+         '\t\tint texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_GARAGE, 1, 1, 3));'),
+        ('\t\t\t\tint texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_GARAGE, 1, 1, 4));',
+         '\t\t\t\tint texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_GARAGE, 1, 1, 4));'),
+    ],
+    'JSRF/Menu/VersusModeSelect.cpp': [
+        ('\t\t\t\t\tint texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_GARAGE, 1, 1, 2));',
+         '\t\t\t\t\tint texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_GARAGE, 1, 1, 2));'),
+        ('\t\t\ttexIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_GARAGE, 1, 1, 3));',
+         '\t\t\ttexIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_GARAGE, 1, 1, 3));'),
+        ('\t\t\ttexIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_GARAGE, 1, 1, 2));',
+         '\t\t\ttexIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_GARAGE, 1, 1, 2));'),
+        ('\t\t\tint texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_GARAGE, 1, 1, 2));',
+         '\t\t\tint texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_GARAGE, 1, 1, 2));'),
+        ('\t\t\tint texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_GARAGE, 1, 1, 3));',
+         '\t\t\tint texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_GARAGE, 1, 1, 3));'),
+    ],
+    'JSRF/Menu/Opening.cpp': [
+        ('\tthis->creditsTexKey = (int)FileGet(eFILETYPE_LOGO, 0, 0, 0);',
+         '\tthis->creditsTexKey = (int)(size_t)FileGet(eFILETYPE_LOGO, 0, 0, 0);'),
+        ('\tthis->legalTexKey = (int)FileGet(eFILETYPE_LOGO, 1, 0, 0);',
+         '\tthis->legalTexKey = (int)(size_t)FileGet(eFILETYPE_LOGO, 1, 0, 0);'),
+    ],
+    'JSRF/Menu/CharacterGridMenu.cpp': [
+        ('\tif (this->quads[0]->BeginBatch() >= 0) {\n\t\tint texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_GARAGE, 1, 1, 3));',
+         '\tif (this->quads[0]->BeginBatch() >= 0) {\n\t\tint texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_GARAGE, 1, 1, 3));'),
+        ('\t\tint texIndex = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_GARAGE, 1, 1, 3));',
+         '\t\tint texIndex = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_GARAGE, 1, 1, 3));'),
+    ],
+    'JSRF/Stage/CSysColiManager.cpp': [
+        ('void CSysColiManager::RelocateTree(CollisionTreeNode * node, int offset) {',
+         '#if 0   // the old relocation: the 64-bit build builds the tree (WideStage.cpp)\nvoid CSysColiManager::RelocateTree(CollisionTreeNode * node, int offset) {'),
+        ('}\n\n// Address: 0x000197E0',
+         '}\n#endif\n\n// Address: 0x000197E0'),
+    ],
     'JSRF/Actor/HoverMember_MAYBE.hpp': [
         ('struct HoverRecords {\n\tBYTE                 pad_0x00[0x0C];\n',
          'struct HoverRecords {\n\tUINT kind_; int testIndex_; void * region_;   // the first words of the MissionRecord (MissionObjectManager.hpp) this is a view of\n'),
@@ -107,6 +307,8 @@ WIDE = {
     ],
     'JSRF/Event/EventPlayerTypes.hpp': [
         ('BYTE  pad_0x04[0x18 - 0x04];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
+        ('struct EventEffectFile {\n\tint file;\n\tint unused_0x04;\n',
+         'struct EventEffectFile {\n\tvoid * file;          // the head of an EventEffectList\n\tvoid * unused_0x04;   // its tail\n'),
     ],
     'JSRF/Player/PlayerSnapshot.hpp': [
         ('BYTE        pad_0x04[0x18 - 0x04];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
@@ -138,6 +340,10 @@ WIDE = {
         ('void FileFree(eFILETYPE fileType, UINT id) {', 'void FileFree(eFILETYPE fileType, size_t id) {'),
         ('BOOL FileManager::QueueFile(eFILETYPE FileType, UINT dwFileId) {', 'BOOL FileManager::QueueFile(eFILETYPE FileType, size_t dwFileId) {'),
         ('UINT id = this->currentFileId;', 'size_t id = this->currentFileId;'),
+        ('void RelocateSection(FileSection * file) {',
+         '#if 0   // the old relocation: no reader of the 64-bit build adds an address to a section\nvoid RelocateSection(FileSection * file) {'),
+        ('}\n\n// Address: 0x00025310',
+         '}\n#endif\n\n// Address: 0x00025310'),
     ],
     # pointer-table sizes follow the element type
     "JSRF/Effect/EffectView.cpp": [
@@ -416,6 +622,10 @@ WIDE = {
          '\t\t\t\tModelNodes built((void *)SectionData(this->stageObjSection, entry), nodes);\n'
          '\t\t\t\tnodes = (void *)built.nodes;\n'
          '\t\t\t\tthis->stageObjPending->models[i] = new Progress;'),
+        ('\t\tcase 0: return (void *)file->textures1[z];',
+         '\t\tcase 0: return (void *)(size_t)file->textures1[z];'),
+        ('\t\tcase 1: return (void *)file->textures2[z];',
+         '\t\tcase 1: return (void *)(size_t)file->textures2[z];'),
     ],
     "JSRF/Files/CacheCarEndingFiles.cpp": [
         ('BOOL FileManager::readCacheTable() {\n\tchar pathBuf[260];\n',
@@ -742,6 +952,10 @@ WIDE = {
          '\tDemoFileDisc * demo = (DemoFileDisc *)file;'),
         ('\tthis->ending.entries = demo->entries;\n\tfor (UINT i = 0; i < this->ending.count; i++) {\n\t\tfor (UINT k = 0; k < 4; k++) {\n\t\t\tif (this->ending.entries[i].players[k] != NULL) {\n\t\t\t\tthis->ending.entries[i].players[k] = (EndingPlayer *)((BYTE *)this->ending.entries[i].players[k] + (UINT)demo);\n\t\t\t\tthis->ending.entries[i].players[k]->trailer = &this->ending.entries[i].players[k]->trailerStart;\n\t\t\t}\n\t\t}\n\t\tif (this->ending.entries[i].cameras != NULL) {\n\t\t\tthis->ending.entries[i].cameras = (EndingCamera *)((BYTE *)this->ending.entries[i].cameras + (UINT)demo);\n\t\t\tfor (UINT t = 0; t < this->ending.entries[i].cameraCount; t++) {\n\t\t\t\tif (this->ending.entries[i].cameras[t].keys != NULL) {\n\t\t\t\t\tthis->ending.entries[i].cameras[t].keys = (BYTE *)this->ending.entries[i].cameras[t].keys + (UINT)demo;\n\t\t\t\t\tRelocateCameraMotion(this->ending.entries[i].cameras[t].keys);\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n\n',
          '\tthis->ending.entries = WideLoadDemo(demo);\n}\n\n'),
+        ('\t\treturn (void *)obj->textures1[z];',
+         '\t\treturn (void *)(size_t)obj->textures1[z];'),
+        ('\t\t\treturn (void *)this->ending.textures[z];',
+         '\t\t\treturn (void *)(size_t)this->ending.textures[z];'),
     ],
     "JSRF/Files/FontGarageFiles.cpp": [
         ('reader.cur->modelData = (void * __ptr32 *)operator new(section->count * 4);',
@@ -918,6 +1132,10 @@ WIDE = {
          '\t\t\t\t\tModelNodes built((void *)SectionData(reader.section, entry), data);\n'
          '\t\t\t\t\tdata = (void *)built.nodes;\n'
          '\t\t\t\t\treader.cur->models[i] = new Progress;'),
+        ('\t\t\tcase 0: return (void *)obj->textures1[z];',
+         '\t\t\tcase 0: return (void *)(size_t)obj->textures1[z];'),
+        ('\t\t\tcase 1: return (void *)obj->textures2[z];',
+         '\t\t\tcase 1: return (void *)(size_t)obj->textures2[z];'),
     ],
     "JSRF/Files/IconAndSprNormLoaders.cpp": [
         ('this->sprNormPending->data = (void * __ptr32 *)operator new(section->count << 2);',
@@ -1463,6 +1681,8 @@ WIDE = {
          '\t\t\t\tModelNodes built((void *)SectionData(this->sprNormSection, entry), nodes);\n'
          '\t\t\t\tnodes = (void *)built.nodes;\n'
          '\t\t\t\tthis->sprNormPending->models[i] = new Progress;'),
+        ('\t\t\treturn (void *)files->textures[z];',
+         '\t\t\treturn (void *)(size_t)files->textures[z];'),
     ],
     "JSRF/Files/MapStageLoaders.cpp": [
         ('this->mapPending->data = (void * __ptr32 *)operator new(section->count * 4);',
@@ -1607,6 +1827,8 @@ WIDE = {
          '\t\t\t\tModelNodes built((void *)SectionData(this->mapSection, entry), nodes);\n'
          '\t\t\t\tnodes = (void *)built.nodes;\n'
          '\t\t\t\tthis->mapPending->models[i] = new Progress;'),
+        ('\t\tcase 0: return (void *)p->textures[z];',
+         '\t\tcase 0: return (void *)(size_t)p->textures[z];'),
     ],
     "JSRF/Files/TitleFiles.cpp": [
         ('this->titleBinB = (void * __ptr32 *)operator new(this->titleBinBCount * 4);',
@@ -1713,6 +1935,8 @@ WIDE = {
          'this->pendingMissionBin->built = WideLoadMission(this->pendingMissionBin->buf);'),
         ('\t\tif (mission->id == id && y == 0) {\n\t\t\treturn mission->buf;',
          '\t\tif (mission->id == id && y == 0) {\n\t\t\treturn mission->built;'),
+        ('\t\t\treturn (void *)misc->textureKeysFirst[z];',
+         '\t\t\treturn (void *)(size_t)misc->textureKeysFirst[z];'),
     ],
     "JSRF/Files/EventFiles.cpp": [
         ('eventInfo->pathPoints = (void * __ptr32 *)operator new(eventInfo->pathCnt * 4);',
@@ -1792,6 +2016,10 @@ WIDE = {
          '\t\t\tModelNodes built((BYTE *)(entry - 1), entry);\n'
          '\t\t\tentry = (FileSectionEntry *)built.nodes;\n'
          '\t\t\tinfo->clothModels[i] = new Progress;'),
+        ('\t\tstrcpy(eventInfo->resourceNames[i], name);\n\t\tfilePos = (UINT *)((BYTE *)filePos + length);\n\t\tUINT rest = (UINT)filePos & 3;',
+         '\t\tstrcpy(eventInfo->resourceNames[i], name);\n\t\tfilePos = (UINT *)((BYTE *)filePos + length);\n\t\tUINT rest = (UINT)((size_t)filePos & 3);'),
+        ('\t\tUINT rest = (UINT)filePos & 3;',
+         '\t\tUINT rest = (UINT)((size_t)filePos & 3);'),
     ],
     'JSRF/Input/PlayerRumble.cpp': [
         ('// Address: 0x000A1C50\n// Status: matching\nint CPlayer::StartTiredLoop() {\n\treturn playSound((UINT)this->playerSfxFileID, 15, &this->position);\n}', '// Address: 0x000A1C50\n// Status: matching\nint CPlayer::StartTiredLoop() {\n\treturn playSound(this->playerSfxFileID, 15, &this->position);\n}'),
@@ -1871,6 +2099,10 @@ WIDE = {
          '\t\t\t\t\t\t\t}\n'
          '\t\t\t\t\t\t}\n'
          '\t\t\t\t\t}\n', ''),
+        ('\t\treturn (void *)(&ch->textureKey)[z];',
+         '\t\treturn (void *)(size_t)(&ch->textureKey)[z];'),
+        ('\t\treturn (void *)ch->pvFileId;',
+         '\t\treturn (void *)(size_t)ch->pvFileId;'),
     ],
     'JSRF/Files/ProgressFileLoaders.cpp': [
         ('\t\t\t\tRelocateModels(file + entry->offset, data);\n'
@@ -1957,6 +2189,8 @@ WIDE = {
          '\tthis->fileVisuals = this->built->visuals;\n'),
         ('\tif (this->modelSets != NULL) {\n\t\toperator delete(this->modelSets);\n\t}\n}\n',
          '\tif (this->modelSets != NULL) {\n\t\toperator delete(this->modelSets);\n\t}\n\tdelete this->built;\n}\n'),
+        ('// Turns an offset from base into a pointer\n#define RELOCATE(field, base) ((field)->p = (BYTE *)(base) + (field)->o)\n',
+         ''),
     ],
     # the file formats read through their Disc layouts (JSRF/Files/WideFiles.hpp)
     'JSRF/Core/CTextureSlots.cpp': [
@@ -2055,6 +2289,8 @@ WIDE = {
     'JSRF/Effect/EffectView.hpp': [
         ('\tEffectRecord * next;\n};\n',
          '\tEffectRecord * next;\n};\nstatic_assert(offsetof(EffectRecord, texture) == 0x658, "EffectRecord: the run-time slots of ptcl*.dat start at 0x658");\n'),
+        ('\tDWORD params[2];\n',
+         '\tstruct { DWORD word; void * list; } params;   // list: g_effectListHead_MAYBE, in every entry of the table; nothing reads either\n'),
     ],
     'JSRF/Files/FileTypeReaders.hpp': [
         ('\tEventEffect * next; // 0x668\n};\n',
@@ -2132,7 +2368,8 @@ WIDE = {
     'JSRF/Musashi.cpp': [
         ('g_inputManager->FindDevice((void *)4, (BYTE)connectedIndex, &device)', 'g_inputManager->FindDevice(4, (BYTE)connectedIndex, &device)'),
         ('int CMusashi::Init(UINT * instance, UINT window) {', 'int CMusashi::Init(UINT * instance, HWND window) {'),
-        ('CreateInputManager((UINT)this->instance, this->window, 0,', 'CreateInputManager((UINT)this->instance, (DWORD)(size_t)this->window, 0,'),
+        ('CreateInputManager((UINT)this->instance, this->window,',
+         'CreateInputManager(this->instance, this->window,'),
     ],
     'MUSASHI/ControllerItemTypes.hpp': [
         ('DWORD key;           // the first argument of slot 6 of the device source', 'void * key;          // the first argument of slot 6 of the device source: a name, a product id or a type number'),
@@ -2144,6 +2381,18 @@ WIDE = {
         ('\tvoid * block = operator new(size + 0x14);\n\tif (block != NULL) {\n\t\tvoid * aligned = (void *)(((DWORD)block + 0x13) & ~0xF);\n\t\t((void **)aligned)[-1] = block;\n\t\tresult = aligned;',
          '\tvoid * block = operator new(size + 0x10 + sizeof(void *));\n\tif (block != NULL) {\n\t\tvoid * aligned = (void *)(((size_t)block + sizeof(void *) + 0xF) & ~(size_t)0xF);\n\t\tmemcpy((char *)aligned - sizeof(void *), &block, sizeof(void *));\n\t\tresult = aligned;'),
         ('\toperator delete(((void **)block)[-1]);', '\tvoid * original;\n\tmemcpy(&original, (char *)block - sizeof(void *), sizeof(void *));\n\toperator delete(original);'),
+        ('void __stdcall RelocateModels(void * table, void * models) {',
+         '#if 0   // the old relocation: the 64-bit build builds the file with ModelNodes (WideFiles.cpp)\nvoid __stdcall RelocateModels(void * table, void * models) {'),
+        ('}\n\n// Address: 0x0006EA40',
+         '}\n#endif\n\n// Address: 0x0006EA40'),
+        ('void __stdcall RelocateEntries(void * data) {',
+         '#if 0   // the old relocation: the 64-bit build uses WideLoadMotion\nvoid __stdcall RelocateEntries(void * data) {'),
+        ('}\n\n// Address: 0x0006EA90',
+         '}\n#endif\n\n// Address: 0x0006EA90'),
+        ('void __stdcall RelocateCameraMotion(void * data) {',
+         '#if 0   // the old relocation: the 64-bit build uses WideLoadMotion\nvoid __stdcall RelocateCameraMotion(void * data) {'),
+        ('}\n\n// Address: 0x0006EBB0',
+         '}\n#endif\n\n// Address: 0x0006EBB0'),
     ],
     'JSRF/Musashi.hpp': [
         ('typedef char ParticleParams_size_check[sizeof(ParticleParams) == 0x66C ? 1 : -1];\n',
@@ -2174,23 +2423,41 @@ WIDE = {
         ('(((DWORD)g_lightVectorStorage + 15) & ~15)', '(((size_t)g_lightVectorStorage + 15) & ~(size_t)15)'),
     ],
     'MUSASHI/CInputDevice.hpp': [
-        ('Initialize(DWORD manager, DWORD window,', 'Initialize(void * manager, DWORD window,'),
+        ('Initialize(DWORD manager, DWORD window,', 'Initialize(void * manager, HWND window,'),
         ('DWORD                 manager;', 'void *                manager;'),
+        ('ApplyCooperativeLevel(DWORD hwnd, DWORD flags)',
+         'ApplyCooperativeLevel(HWND hwnd, DWORD flags)'),
+        ('DWORD                 window;      // 0x10',
+         'HWND__ *              window;      // 0x10'),
     ],
     'MUSASHI/CInputDevice.cpp': [
-        ('CInputDevice::Initialize(DWORD manager, DWORD window,', 'CInputDevice::Initialize(void * manager, DWORD window,'),
+        ('CInputDevice::Initialize(DWORD manager, DWORD window,', 'CInputDevice::Initialize(void * manager, HWND window,'),
         ('DWORD mapping = (DWORD)data.held;', 'BYTE * mapping = (BYTE *)data.held;'),
         ('mapped = *(DWORD *)(entry + mapping);\n     value = values[offset];', 'mapped = *(DWORD *)(mapping + entry);\n     value = values[offset];'),
         ('mapped = *(DWORD *)(entry + mapping);\n     value = *(DWORD *)(values + offset);', 'mapped = *(DWORD *)(mapping + entry);\n     value = *(DWORD *)(values + offset);'),
+        ('CInputDevice::ApplyCooperativeLevel(DWORD hwnd, DWORD flags)',
+         'CInputDevice::ApplyCooperativeLevel(HWND hwnd, DWORD flags)'),
     ],
     'MUSASHI/ControllerCOM_MAYBEInterface.hpp': [
-        ('Initialize(DWORD manager, DWORD window, IDirectInputDevice8 * device) = 0;', 'Initialize(void * manager, DWORD window, IDirectInputDevice8 * device) = 0;'),
+        ('Initialize(DWORD manager, DWORD window, IDirectInputDevice8 * device) = 0;', 'Initialize(void * manager, HWND window, IDirectInputDevice8 * device) = 0;'),
         ('CreateController(void * entry, DWORD * out) = 0;', 'CreateController(void * entry, CController * * out) = 0;'),
         ('FindDevice(void * key, UINT kindAndIndex, IInputDevice * * out) = 0;', 'FindDevice(size_t key, UINT kindAndIndex, IInputDevice * * out) = 0;'),
+        ('Initialize(DWORD instance, DWORD window, DWORD unused) = 0;',
+         'Initialize(void * instance, HWND window, DWORD unused) = 0;'),
+        ('ApplyCooperativeLevel(DWORD hwnd, DWORD flags) = 0;',
+         'ApplyCooperativeLevel(HWND hwnd, DWORD flags) = 0;'),
+        ('CreateInputManager(DWORD instance, DWORD window, DWORD unused, IInputManager * * out',
+         'CreateInputManager(void * instance, HWND window, DWORD unused, IInputManager * * out'),
     ],
     'MUSASHI/CInputManager.hpp': [
         ('CreateController(void * entry, DWORD * out);', 'CreateController(void * entry, CController * * out);'),
         ('FindDevice(void * key, UINT kindAndIndex, IInputDevice * * out);', 'FindDevice(size_t key, UINT kindAndIndex, IInputDevice * * out);'),
+        ('Initialize(DWORD instance, DWORD window, DWORD unused);',
+         'Initialize(void * instance, HWND window, DWORD unused);'),
+        ('DWORD                 window;     // 0x10',
+         'HWND__ *              window;     // 0x10'),
+        ('DWORD                 instance;   // 0x0C',
+         'void *                instance;   // 0x0C'),
     ],
     'MUSASHI/CInputManager.cpp': [
         ('object->Initialize((DWORD)con, con->window, lower);', 'object->Initialize(con, con->window, lower);'),
@@ -2199,6 +2466,8 @@ WIDE = {
         ('this->CreateController(&setup->entries[i],(DWORD *)&this->controllers[i]);', 'this->CreateController(&setup->entries[i], &this->controllers[i]);'),
         ('CInputManager::FindDevice(void * key, UINT kindAndIndex, IInputDevice * * out) {', 'CInputManager::FindDevice(size_t key, UINT kindAndIndex, IInputDevice * * out) {'),
         ('if (key != NULL) {\n\t\t\t\t\tif ((BYTE)(kindAndIndex >> 8) == 1) {', 'if (key != 0) {\n\t\t\t\t\tif ((BYTE)(kindAndIndex >> 8) == 1) {'),
+        ('CInputManager::Initialize(DWORD instance, DWORD window, DWORD unused) {',
+         'CInputManager::Initialize(void * instance, HWND window, DWORD unused) {'),
     ],
     'MUSASHI/CController.hpp': [
         ('DWORD           initialized;', 'IUnknown *      initialized;'),

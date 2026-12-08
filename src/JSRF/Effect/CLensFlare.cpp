@@ -321,8 +321,8 @@ int CLensFlare::UpdateVisibility() {
 // them then.
 static void UpdateFlare(CLensFlare * flare, BOOL frame) {
 	if (flare->filesPending && FileCheck(eFILETYPE_EFFECT, flare->stageId)) {
-		flare->layer1Texture = (UINT)FileGet(eFILETYPE_EFFECT, flare->stageId, 1, 0);
-		flare->layer2Texture = (UINT)FileGet(eFILETYPE_EFFECT, flare->stageId, 1, 1);
+		flare->layer1Texture = (UINT)(size_t)FileGet(eFILETYPE_EFFECT, flare->stageId, 1, 0);
+		flare->layer2Texture = (UINT)(size_t)FileGet(eFILETYPE_EFFECT, flare->stageId, 1, 1);
 		flare->filesPending = FALSE;
 	}
 	if (!flare->fixedView) {

@@ -162,8 +162,8 @@ CPlayer::CPlayer(CActBase * lpParent, eACTID ActID, eACTFLAG Flags, PlayerSetup 
 	this->cameraRegionMember = g_CameraRegionManager.AddMember();
 	this->deathWarpMember = g_DeathWarpManager.AddMember();
 	this->challengeRegionMember = g_ChallengeRegionManager.AddMember(this->controllerIndex);
-	this->commonSfxFileID = (UINT)FileGet(eFILETYPE_CURRENT_PLAYER, slot->charId_MAYBE, 9, 0);
-	this->playerSfxFileID = (UINT)FileGet(eFILETYPE_CURRENT_PLAYER, slot->charId_MAYBE, 10, 0);
+	this->commonSfxFileID = (UINT)(size_t)FileGet(eFILETYPE_CURRENT_PLAYER, slot->charId_MAYBE, 9, 0);
+	this->playerSfxFileID = (UINT)(size_t)FileGet(eFILETYPE_CURRENT_PLAYER, slot->charId_MAYBE, 10, 0);
 	this->ownLockOnPoint = g_pointRegistry.AddMember(0, FALSE, this->m_ActID, this->team);
 	new PointDrawAction(this, eACTID_NOTINDEXED, eACTFLAG_NONE, this->ownLockOnPoint);
 

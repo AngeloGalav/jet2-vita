@@ -18,6 +18,7 @@ are shared by the four vtables.
 #include <string.h>
 #include "ThrownObject.hpp"
 #include "../Files/Files.hpp"
+#include "../Files/FileManager.hpp" // PeopleRecord
 #include "../Core/TickRate.hpp"
 
 // The effect function of TouchTrigger (cdecl)
@@ -195,7 +196,7 @@ void CThrownObject::DrawListDefault(unsigned phase) {
 // Thrown object 0x1CDEB0: the model 3 of the enemy file 0x12, effect 0x1D.
 CThrownKind0::CThrownKind0(CActBase * lpParent, eACTID ActID, eACTFLAG Flags, D3DVECTOR * position, D3DVECTOR * direction)
 	: CThrownObject(lpParent, ActID, Flags, position, direction) {
-	this->model = (*(Progress ***)FileGet(eFILETYPE_ENEMY, 0x12, 0, 0))[3];
+	this->model = ((PeopleRecord *)FileGet(eFILETYPE_ENEMY, 0x12, 0, 0))->models[3];
 	CEffectManager * effects = (CEffectManager *)g_lpActMan->GetAction(eACTID_EFFECTMANAGER);
 	if (effects != NULL) {
 		effects->CreateEffect(0x1D, position, direction);
@@ -219,7 +220,7 @@ inline void CThrownKind0::DrawModel() {
 // Thrown object 0x1CDF00: the model 1 of the enemy file 0x12, effect 0x2D.
 CThrownKind1::CThrownKind1(CActBase * lpParent, eACTID ActID, eACTFLAG Flags, D3DVECTOR * position, D3DVECTOR * direction)
 	: CThrownObject(lpParent, ActID, Flags, position, direction) {
-	this->model = (*(Progress ***)FileGet(eFILETYPE_ENEMY, 0x12, 0, 0))[1];
+	this->model = ((PeopleRecord *)FileGet(eFILETYPE_ENEMY, 0x12, 0, 0))->models[1];
 	CEffectManager * effects = (CEffectManager *)g_lpActMan->GetAction(eACTID_EFFECTMANAGER);
 	if (effects != NULL) {
 		effects->CreateEffect(0x2D, position, direction);
@@ -246,7 +247,7 @@ inline void CThrownKind1::OnHit() {
 // a thicker collider, effect 0x2A.
 CThrownKind2::CThrownKind2(CActBase * lpParent, eACTID ActID, eACTFLAG Flags, D3DVECTOR * position, D3DVECTOR * direction)
 	: CThrownObject(lpParent, ActID, Flags, position, direction) {
-	this->model = (*(Progress ***)FileGet(eFILETYPE_ENEMY, 0x12, 0, 0))[2];
+	this->model = ((PeopleRecord *)FileGet(eFILETYPE_ENEMY, 0x12, 0, 0))->models[2];
 	this->framesLeft = 300;
 	this->cylinder->parts->radius = 2.0f;
 	CEffectManager * effects = (CEffectManager *)g_lpActMan->GetAction(eACTID_EFFECTMANAGER);
@@ -279,7 +280,7 @@ inline void CThrownKind2::OnHit() {
 // at the position and 0x29 two lengths of the direction back.
 CThrownKind3::CThrownKind3(CActBase * lpParent, eACTID ActID, eACTFLAG Flags, D3DVECTOR * position, D3DVECTOR * direction)
 	: CThrownObject(lpParent, ActID, Flags, position, direction) {
-	this->model = (*(Progress ***)FileGet(eFILETYPE_ENEMY, 0x12, 0, 0))[1];
+	this->model = ((PeopleRecord *)FileGet(eFILETYPE_ENEMY, 0x12, 0, 0))->models[1];
 	CEffectManager * effects = (CEffectManager *)g_lpActMan->GetAction(eACTID_EFFECTMANAGER);
 	if (effects != NULL) {
 		effects->CreateEffect(0x28, position, direction);

@@ -17,6 +17,7 @@ Exec0Default calls forward into the next object (0x000F6A30, HoverAnimations_MAY
 
 #include "../Mission/SpecialFlagRecord.hpp"
 #include "../Files/Files.hpp"
+#include "../Files/FileManager.hpp" // PeopleRecord
 #include "../Core/KeyframeAnimation.hpp"
 #include "../Core/TickRate.hpp"
 
@@ -119,9 +120,9 @@ CHoverMember_MAYBE::CHoverMember_MAYBE(CFlock * lpParent, eACTID ActID, eACTFLAG
 	if (this->point != -1) {
 		g_pointRegistry.SetPointEnabled(this->point, FALSE);
 	}
-	void ** file = (void **)FileGet(eFILETYPE_ENEMY, 0x12, 0, 0);
+	PeopleRecord * file = (PeopleRecord *)FileGet(eFILETYPE_ENEMY, 0x12, 0, 0);
 	if (file != NULL) {
-		this->shadowModel_MAYBE = **(EnemyModel ***)file;
+		this->shadowModel_MAYBE = (EnemyModel *)file->models[0];
 	} else {
 		this->shadowModel_MAYBE = NULL;
 	}

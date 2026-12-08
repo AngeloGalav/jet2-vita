@@ -1142,7 +1142,7 @@ void CMission::endTestRun_3() {
 	CPlayerSlots * child = (CPlayerSlots *)g_lpActMan->GetAction(eACTID_MISSIONMANAGERCHILD_0xB);
 	includesPosAndAngles = child->perPlayer[0];
 	if (coordIndex >= 0) {
-		Coordinates * coord = (Coordinates *)(coordIndex * sizeof(Coordinates) + layout->coordinates.offset.o);
+		Coordinates * coord = &((Coordinates *)layout->coordinates.offset.p)[coordIndex];
 		SomePerPlayerObjMember * member = &includesPosAndAngles;
 		member->state = 0xA;
 		vCopy(&member->startPosMaybe, &coord->startPos);
@@ -1675,7 +1675,7 @@ void CMission::victoryDance_5() {
 		SomePerPlayerObjMember * member = &includesPosAndAngles + slot;
 		*member = child->perPlayer[slot];
 		if (coordIndex >= 0) {
-			Coordinates * coord = (Coordinates *)(coordIndex * sizeof(Coordinates) + layout->coordinates.offset.o);
+			Coordinates * coord = &((Coordinates *)layout->coordinates.offset.p)[coordIndex];
 			member->state = 0xA;
 			vCopy(&member->startPosMaybe, &coord->startPos);
 			vCopy(&member->startAngleX, coord->startAngles);
@@ -1797,7 +1797,7 @@ void CMission::ResultsStep1() {
 				SomePerPlayerObjMember * member = &includesPosAndAngles + slot;
 				*member = child->perPlayer[slot];
 				if (coordIndex >= 0) {
-					Coordinates * coord = (Coordinates *)(coordIndex * sizeof(Coordinates) + layout->coordinates.offset.o);
+					Coordinates * coord = &((Coordinates *)layout->coordinates.offset.p)[coordIndex];
 					member->state = 0xA;
 					vCopy(&member->startPosMaybe, &coord->startPos);
 					vCopy(&member->startAngleX, coord->startAngles);
@@ -1920,7 +1920,7 @@ void CMission::ResultsStep2() {
 				SomePerPlayerObjMember * member = &includesPosAndAngles + slot;
 				*member = child->perPlayer[slot];
 				if (coordIndex >= 0) {
-					Coordinates * coord = (Coordinates *)(coordIndex * sizeof(Coordinates) + layout->coordinates.offset.o);
+					Coordinates * coord = &((Coordinates *)layout->coordinates.offset.p)[coordIndex];
 					member->state = 0xA;
 					vCopy(&member->startPosMaybe, &coord->startPos);
 					vCopy(&member->startAngleX, coord->startAngles);
@@ -2071,7 +2071,7 @@ void CMission::PlaceResultPlayers() {
 				SomePerPlayerObjMember * member = &includesPosAndAngles + slot;
 				*member = child->perPlayer[slot];
 				if (coordIndex >= 0) {
-					Coordinates * coord = (Coordinates *)(coordIndex * sizeof(Coordinates) + layout->coordinates.offset.o);
+					Coordinates * coord = &((Coordinates *)layout->coordinates.offset.p)[coordIndex];
 					member->state = 0xA;
 					vCopy(&member->startPosMaybe, &coord->startPos);
 					vCopy(&member->startAngleX, coord->startAngles);
@@ -2136,7 +2136,7 @@ void CMission::ResultsStep3() {
 				SomePerPlayerObjMember * member = &includesPosAndAngles + slot;
 				*member = child->perPlayer[slot];
 				if (coordIndex >= 0) {
-					Coordinates * coord = (Coordinates *)(coordIndex * sizeof(Coordinates) + layout->coordinates.offset.o);
+					Coordinates * coord = &((Coordinates *)layout->coordinates.offset.p)[coordIndex];
 					member->state = 0xA;
 					vCopy(&member->startPosMaybe, &coord->startPos);
 					vCopy(&member->startAngleX, coord->startAngles);
@@ -2213,7 +2213,7 @@ void CMission::ResultsStep4() {
 				SomePerPlayerObjMember * member = &includesPosAndAngles + slot;
 				*member = child->perPlayer[slot];
 				if (coordIndex >= 0) {
-					Coordinates * coord = (Coordinates *)(coordIndex * sizeof(Coordinates) + layout->coordinates.offset.o);
+					Coordinates * coord = &((Coordinates *)layout->coordinates.offset.p)[coordIndex];
 					member->state = 0xA;
 					vCopy(&member->startPosMaybe, &coord->startPos);
 					vCopy(&member->startAngleX, coord->startAngles);
@@ -5338,6 +5338,7 @@ void CResourceManager::FreeCharacter_MAYBE(UINT * keepIds, UINT idCount) {
 	}
 }
 
+#if defined(_WIN32) && !defined(_WIN64)   // the old relocation: the 64-bit build builds the file with WideLoadMission
 // Mission bin offsets to pointers. The bin stores every pointer as an offset
 // from its start; a zero offset stays zero.
 static inline void RebasePtr(MissionBin * bin, BinTagEntry * __ptr32 & field) {   // port: the bin's fields are 32-bit pointers (x64)
@@ -5753,6 +5754,7 @@ void resolveMissionBinPtrs(MissionBin * mssn) {
 		}
 	}
 }
+#endif
 
 // Address: 0x0004E930
 // Status: matching

@@ -21,6 +21,7 @@ slots 27 and 38 into 0x000C7CD0, 32 and 36 into 0x000C7DB0. Slot 15 is folded in
 #include "CPathEnemy.hpp"
 #include "CRouteWalker.hpp"
 #include "../Files/Files.hpp"
+#include "../Files/FileManager.hpp" // PeopleRecord
 #include "../Core/KeyframeAnimation.hpp"
 #include "../Core/TickRate.hpp"
 
@@ -35,9 +36,9 @@ static D3DVECTOR g_footOffsets[3] = { { -3.0f, 0.0f, -8.0f }, { 3.0f, 0.0f, -8.0
 CPathEnemy::CPathEnemy(CActBase * lpParent, eACTID ActID, eACTFLAG Flags)
 	: CActBase(lpParent, ActID, Flags) {
 	this->m_ActFlag = (eACTFLAG)(this->m_ActFlag | 0x100);
-	void ** file = (void **)FileGet(eFILETYPE_ENEMY, 0x12, 0, 0);
+	PeopleRecord * file = (PeopleRecord *)FileGet(eFILETYPE_ENEMY, 0x12, 0, 0);
 	if (file != NULL) {
-		this->extraModel_MAYBE = **(EnemyModel ***)file;
+		this->extraModel_MAYBE = (EnemyModel *)file->models[0];
 	} else {
 		this->extraModel_MAYBE = NULL;
 	}

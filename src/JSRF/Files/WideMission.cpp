@@ -2,6 +2,7 @@
 #include <string.h>
 #include "WideMission.hpp"
 #include "WideFiles.hpp"
+#include "WideDemo.hpp"   // PlayerRecordDisc
 #include "../Mission/CMission.hpp"
 #include "../Mission/MissionObjectManager.hpp"
 #include "../Mission/RacePathManager.hpp"
@@ -482,18 +483,18 @@ MissionBin * WideLoadMission(void * block) {
 			SomePerPlayerObjMember ** table = TakeArray<SomePerPlayerObjMember *>(a, d->recordings.count);
 			const UINT * offsets = (const UINT *)(base + d->recordings.offset);
 			for (UINT i = 0; i < d->recordings.count; i++) {
-				const MissionPlayerRecordDisc * r = (const MissionPlayerRecordDisc *)(base + offsets[i]);
+				const PlayerRecordDisc * r = (const PlayerRecordDisc *)(base + offsets[i]);
 				SomePerPlayerObjMember * m = (SomePerPlayerObjMember *)Take(a, sizeof(SomePerPlayerObjMember));
 				m->state = r->state;
 				m->startFlags_MAYBE = r->startFlags;
 				m->startSpeed = r->startSpeed;
 				m->startPosMaybe = Vec(r->startPos);
-				m->startAngleX = r->startAngles[0];
-				m->startAngleMaybe = r->startAngles[1];
-				m->startAngleZ = r->startAngles[2];
+				m->startAngleX = r->startAngleX;
+				m->startAngleMaybe = r->startAngleMaybe;
+				m->startAngleZ = r->startAngleZ;
 				m->movementState = r->movementState;
 				m->recordOffset = r->recordOffset;
-				m->inputRecord = (DWORD *)(base + offsets[i] + sizeof(MissionPlayerRecordDisc));   // the input data follows the block
+				m->inputRecord = (DWORD *)(base + offsets[i] + sizeof(PlayerRecordDisc));   // the input data follows the block
 				m->path = (void *)(size_t)r->path;
 				table[i] = m;
 			}

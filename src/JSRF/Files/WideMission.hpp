@@ -53,7 +53,7 @@ struct MissionBinDisc {
 	MissionListDisc racePathLists;          // 0xCC, ListDisc of plain sections
 	MissionListDisc cameraRegions;          // 0xD4, plain
 	MissionListDisc playerPaths;            // 0xDC, PlayerPathDisc
-	MissionListDisc recordings;             // 0xE4, UINT offsets of MissionPlayerRecordDisc
+	MissionListDisc recordings;             // 0xE4, UINT offsets of PlayerRecordDisc (WideDemo.hpp)
 	MissionListDisc mapObjects;             // 0xEC, plain
 	MissionListDisc deathWarps;             // 0xF4, DeathWarpDisc
 	MissionListDisc copSpawnCameras;        // 0xFC, plain
@@ -241,21 +241,6 @@ struct PathSectionDisc {    // 8 bytes
 	UINT data;          // 0x04, offset (eight vectors, or a volume)
 };
 static_assert(sizeof(PathSectionDisc) == 8, "PathSectionDisc");
-
-// A recording of a player's input (the offsets of the recordings are in the list): a player's state block of 0x34
-// bytes, whose input pointer is the data that follows it
-struct MissionPlayerRecordDisc {
-	UINT  state;            // 0x00
-	UINT  startFlags;       // 0x04
-	float startSpeed;       // 0x08
-	float startPos[3];      // 0x0C
-	UINT  startAngles[3];   // 0x18
-	UINT  movementState;    // 0x24
-	UINT  recordOffset;     // 0x28
-	UINT  input;            // 0x2C, an offset in the file of the old loader: it made it the address of the data at 0x34
-	UINT  path;             // 0x30
-};
-static_assert(sizeof(MissionPlayerRecordDisc) == 0x34, "MissionPlayerRecordDisc");
 
 // A death warp (0x30 bytes): the offset of its sections (count of 0x30-byte sections)
 struct DeathWarpDisc {

@@ -69,9 +69,9 @@ CTextRenderer::CTextRenderer(CActBase * lpParent, eACTID ActID, eACTFLAG ActFlag
 		const FontSheet * font = &g_fontSheets[sheet];
 		for (int page = 0; page < font->pages; page++) {
 			this->buffers[0][sheet].count[page] = 0;
-			this->buffers[0][sheet].texture[page] = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_MARKFONTORDEFAULT, font->firstFile + page, 0, 0));
+			this->buffers[0][sheet].texture[page] = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_MARKFONTORDEFAULT, font->firstFile + page, 0, 0));
 			this->buffers[1][sheet].count[page] = 0;
-			this->buffers[1][sheet].texture[page] = g_textureSlots.getTexIndex((UINT)FileGet(eFILETYPE_MARKFONTORDEFAULT, font->firstFile + page, 0, 0));
+			this->buffers[1][sheet].texture[page] = g_textureSlots.getTexIndex((UINT)(size_t)FileGet(eFILETYPE_MARKFONTORDEFAULT, font->firstFile + page, 0, 0));
 		}
 	}
 	this->queuedCount_MAYBE[0] = 0;

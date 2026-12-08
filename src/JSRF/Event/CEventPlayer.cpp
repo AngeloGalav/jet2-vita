@@ -315,7 +315,7 @@ void CEventPlayer::PatchActors() {
 	EventData * data = this->data;
 	for (UINT i = 0; i < data->hasResources; i++) {
 		if (data->updateFlags[i] == 1 && strstr(data->names[i], "gosousha_run.mdb") != NULL) {
-			data->parts[i]->object[0]->stage1Key = (DWORD)FileGet(eFILETYPE_STAGEOBJ, 0, 0, 4);
+			data->parts[i]->object[0]->stage1Key = (DWORD)(size_t)FileGet(eFILETYPE_STAGEOBJ, 0, 0, 4);
 		}
 	}
 	for (UINT i = 0; i < data->hasResources; i++) {

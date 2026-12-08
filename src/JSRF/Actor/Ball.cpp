@@ -124,7 +124,7 @@ CBall::CBall(CActBase * lpParent, eACTID ActID, eACTFLAG ActFlag) :
 	this->sphereQuery.mask1 = 0x1000;
 	this->sphereQuery.mask2 = 1;
 	this->sphereQuery.resultCnt = 0;
-	g_ballRibbonParam.texKey = (UINT)FileGet(eFILETYPE_MISC, 0, 0, 2);
+	g_ballRibbonParam.texKey = (UINT)(size_t)FileGet(eFILETYPE_MISC, 0, 0, 2);
 	this->ribbonId = g_lpActMan->GetFreeActionID(eACTID_BALLRIBBON_MIN, eACTID_BALLRIBBON_MAX);
 	MakeRibbon(this, (eACTID)this->ribbonId, &g_ballRibbonParam);
 }

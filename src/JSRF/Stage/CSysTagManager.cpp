@@ -68,7 +68,7 @@ UINT CSysTagManager::registerTag_MAYBE(TagData * binData, UINT stageId, UINT tag
 	for (UINT i = 0; i < copy->marks.count; i++) {
 		((TagMarkSource *)copy->marks.offset.p)[i] = ((TagMarkSource *)binData->marks.offset.p)[i];
 	}
-	BYTE * cursor = (BYTE *)(copy->marks.count * sizeof(TagMarkSource) + (UINT)copy->marks.offset.p);
+	BYTE * cursor = (BYTE *)copy->marks.offset.p + copy->marks.count * sizeof(TagMarkSource);
 	if (binData->pointsAndNormal.p != NULL) {
 		copy->pointsAndNormal.p = cursor;
 		memcpy(cursor, binData->pointsAndNormal.p, sizeof(TagPointBlock));
@@ -443,13 +443,13 @@ Tag::Tag(CActBase * lpParent, eACTID ActID, eFLAGLIST Flags, UINT mssnID, UINT s
 		case 1:
 		case 2:
 		case 3:
-			this->texture.key = (UINT)FileGet(eFILETYPE_MISC, 0, 0, 0x101);
+			this->texture.key = (UINT)(size_t)FileGet(eFILETYPE_MISC, 0, 0, 0x101);
 			break;
 		case 4:
-			this->texture.key = (UINT)FileGet(eFILETYPE_MISC, 0, 0, 0x100);
+			this->texture.key = (UINT)(size_t)FileGet(eFILETYPE_MISC, 0, 0, 0x100);
 			break;
 		case 5:
-			this->texture.key = (UINT)FileGet(eFILETYPE_MISC, 0, 0, 1);
+			this->texture.key = (UINT)(size_t)FileGet(eFILETYPE_MISC, 0, 0, 1);
 			break;
 		}		if (this->mssnDatData2 != NULL) {
 			this->mssnDatData2->texture = &this->texture;
@@ -890,6 +890,7 @@ void setFieldForAllTagsInList(eACTID TagListActID, UINT Value) {
 // Address: 0x0003EE20
 // Status: matching
 // Relocates the offsets of a tag record in the mission file to pointers.
+#if defined(_WIN32) && !defined(_WIN64)   // the old relocation: the 64-bit build builds the tag records
 void RelocateTagRecord(TagData * record) {
 	OffPtr * slots[4] = { &record->marks.offset, &record->pointsAndNormal, &record->secondVolume, &record->matrix };
 	for (int i = 0; i < 4; i++) {
@@ -898,6 +899,7 @@ void RelocateTagRecord(TagData * record) {
 		}
 	}
 }
+#endif
 
 // Address: 0x000404C0
 // Status: matching

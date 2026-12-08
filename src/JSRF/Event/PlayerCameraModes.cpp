@@ -253,9 +253,9 @@ void PlayerCamera::DrawListDefault(unsigned phase) {
 				g_alphaBlendEnabled = 0;
 				g_pMGameGLInterface->setAlphaBlendEnabled(0);
 			}
-			if (g_texIndexPerStage[0] != g_textureSlots.getTexIndex((UINT)this->miscFile)) {
-				g_texIndexPerStage[0] = g_textureSlots.getTexIndex((UINT)this->miscFile);
-				g_pMGameGLInterface->setTextureByIndex(0, g_textureSlots.getTexIndex((UINT)this->miscFile));
+			if (g_texIndexPerStage[0] != g_textureSlots.getTexIndex((UINT)(size_t)this->miscFile)) {
+				g_texIndexPerStage[0] = g_textureSlots.getTexIndex((UINT)(size_t)this->miscFile);
+				g_pMGameGLInterface->setTextureByIndex(0, g_textureSlots.getTexIndex((UINT)(size_t)this->miscFile));
 			}
 			if (g_texIndexPerStage[1] != g_textureSlots.getTexIndex(this->boostTexture1)) {
 				g_texIndexPerStage[1] = g_textureSlots.getTexIndex(this->boostTexture1);
