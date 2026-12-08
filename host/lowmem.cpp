@@ -33,6 +33,20 @@ bool LetGo() {
 }
 
 extern "C" void HostHoldLow() {
+#ifdef JET_WIDE
+	{
+	// the wide build (build.py --wide): the whole address range below 4 GB is held, so that nothing the game is handed
+	// has an upper half of zero; a truncation to 32 bits is then a fault at once
+	MEMORY_BASIC_INFORMATION m;
+	for (char * p = (char *)0x10000; (unsigned long long)p < 0x100000000ull && VirtualQuery(p, &m, sizeof m); p = (char *)m.BaseAddress + m.RegionSize) {
+		if (m.State != MEM_FREE) continue;
+		char * from = (char *)(((unsigned long long)m.BaseAddress + 0xFFFF) & ~0xFFFFull);
+		char * to = (char *)(((unsigned long long)m.BaseAddress + m.RegionSize < 0x100000000ull ? (unsigned long long)m.BaseAddress + m.RegionSize : 0x100000000ull) & ~0xFFFFull);
+		if (from < to) VirtualAlloc(from, (SIZE_T)(to - from), MEM_RESERVE, PAGE_NOACCESS);
+	}
+	return;
+	}
+#endif
 #ifdef P32_BASED
 	return;   // the arena is the host's by its bounds: nothing else is placed there
 #endif
@@ -53,8 +67,38 @@ extern "C" void HostHoldLow() {
 extern "C" void HostHoldLow() {}
 #endif
 
+#ifdef JET_WIDE
+// The lowest address handed to the game (logged when it goes lower, by more than a megabyte)
+static volatile unsigned long long s_lowest = ~0ull;
+static void NoteLowest(void * p, SIZE_T bytes) {
+	unsigned long long a = (unsigned long long)p;
+	if (p && a + (1ull << 20) < s_lowest) {
+		s_lowest = a;
+		HostLog("wide: lowest address handed out 0x%llx (%llu bytes)", a, (unsigned long long)bytes);
+	}
+}
+#endif
+
 // VirtualAlloc, below 2 GB when Windows chooses the address.
 extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD protect) {
+#ifdef JET_WIDE
+	if (!address) {
+		MEM_ADDRESS_REQUIREMENTS where = {};
+		where.LowestStartingAddress = (void *)0x100000000ull;   // above 4 GB, in the window to 8 GB (host/xd3d.h's XAddr)
+		where.HighestEndingAddress = (void *)0x1FFFFFFFFull;
+		MEM_EXTENDED_PARAMETER parameter = {};
+		parameter.Type = MemExtendedParameterAddressRequirements;
+		parameter.Pointer = &where;
+		typedef void * (WINAPI * VirtualAlloc2Type)(HANDLE, void *, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER *, ULONG);
+		static VirtualAlloc2Type allocate = (VirtualAlloc2Type)GetProcAddress(GetModuleHandleA("kernelbase.dll"), "VirtualAlloc2");
+		void * got = allocate(GetCurrentProcess(), nullptr, bytes, type, protect, &parameter, 1);
+		NoteLowest(got, bytes);
+		return got;
+	}
+	void * got = VirtualAlloc(address, bytes, type, protect);
+	NoteLowest(got, bytes);
+	return got;
+#endif
 #ifdef _WIN64
 	if (!address) {
 		typedef void * (WINAPI * VirtualAlloc2Type)(HANDLE, void *, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER *, ULONG);

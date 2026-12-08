@@ -342,6 +342,10 @@ def xdk64_headers():
         texts[name], n = re.subn(old, new, texts[name], count=1)
         if not n:
             sys.exit(f'xdk64: {name} has no {old[:40]!r}')
+    if WIDE:   # (D3DAddr: x64/wide/ptr32.h)
+        texts['D3D8.h'], n = re.subn(r'    DWORD Data;             // Offset to the data held by this resource', '    D3DAddr Data;           // Offset to the data held by this resource', texts['D3D8.h'], count=1)
+        if not n:
+            sys.exit('xdk64: D3D8.h has no D3DResource::Data')
     XDK64.mkdir(parents=True, exist_ok=True)
     for name, text in texts.items():
         to = XDK64 / name
@@ -382,6 +386,10 @@ CLANG_CL = [f'/clang:{f}' for f in (
     '-fno-strict-aliasing', '-fwrapv', '-fno-delete-null-pointer-checks', '-fno-strict-return', '-ffp-contract=off',
     '-fno-vectorize', '-fno-slp-vectorize', '-Wno-c++11-narrowing', '-Wno-incompatible-pointer-types',
     '-Wno-implicit-function-declaration', '-Wno-int-conversion', '-w')]
+# --wide: no __ptr32 anywhere (x64/wide/ptr32.h); its objects, host and link outputs are in build/wide, apart from the normal build's
+WIDE = False
+OUT = BUILD
+EXE = 'jsrf.exe'
 JOBS = int(os.environ.get('JOBS', os.cpu_count()))   # compilers at a time
 # The other systems, each by the name clang knows it by. A build for one of them is made here, on Windows, by the
 # same clang: SYSROOTS has the system's headers and libraries (.local/sysroot-linux-x64 is a copy of Ubuntu's
@@ -439,15 +447,17 @@ def compile_game(env, clang=False, based=False, target=None):
     its static data rewritten between them (tools/p32ir.py). With based, the step between is tools/p32pass: the
     32-bit pointers are offsets from the host's bases in place of addresses. With target, the objects are another
     system's (SYSROOTS), and based."""
-    out = BUILD / (f'obj-{target}' if target else 'obj-based' if based else 'obj-clang' if clang else 'obj')
+    out = BUILD / ('wide/obj' if WIDE else f'obj-{target}' if target else 'obj-based' if based else 'obj-clang' if clang else 'obj')
     to = (lambda path: ['-o', str(path)]) if target else (lambda path: [f'/Fo{path}'])
     p32pass = build_p32pass(env) if based else None
-    out.mkdir(exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
     xdk64_headers()
     include = [p for p in env['INCLUDE'].split(';') if p and not re.search(r'[\\/](um|shared|winrt|cppwinrt)[\\/]?$', p)]
     # x64/include: the port's own headers for x64 (ptr32.h), searched first
-    cl_env = dict(env, INCLUDE=';'.join([str(X64_FUNCS / 'include')] + include + [str(XDK64)]), TMP=str(out), TEMP=str(out))
-    own_headers = b''.join(f.read_bytes() for f in sorted([*(X64_FUNCS / 'include').glob('*'), *(X64_FUNCS / 'posix').glob('*')]))
+    # (--wide: x64/wide/ptr32.h in place of x64/include's)
+    wide_dir = [str(X64_FUNCS / 'wide')] if WIDE else []
+    cl_env = dict(env, INCLUDE=';'.join(wide_dir + [str(X64_FUNCS / 'include')] + include + [str(XDK64)]), TMP=str(out), TEMP=str(out))
+    own_headers = b''.join(f.read_bytes() for f in sorted([*(X64_FUNCS / 'include').glob('*'), *(X64_FUNCS / 'posix').glob('*')])) + (b''.join(f.read_bytes() for f in sorted((X64_FUNCS / 'wide').glob('*'))) if WIDE else b'')
     CL = str(CLANG / 'clang-cl.exe') if clang else shutil.which('cl', path=next(v for k, v in env.items() if k.upper() == 'PATH'))
     COMPILER = json.loads((JET2 / 'config/project.json').read_text())['compiler']
     units = sorted(u for u in SHADOW.rglob('*') if u.suffix in ('.cpp', '.c')
@@ -816,7 +826,7 @@ def x64_aliases(missing):
     pairs = re.findall(r'^ALIAS\s*<([^>]+)>\s*=\s*<([^>]+)>', text, re.M)
     by_sig = {undecorate(m): m for m in missing}
     defined = {}
-    mapfile = BUILD / 'jsrf.map'
+    mapfile = OUT / 'jsrf.map'
     if mapfile.exists():
         for m in re.finditer(r'^\s*[0-9a-f]{4}:[0-9a-f]+\s+(\S+)', mapfile.read_text(errors='replace'), re.M):
             defined.setdefault(undecorate(m.group(1)), m.group(1))
@@ -839,9 +849,9 @@ def commons_obj(env):
     lines = ['/* CRI\'s commons (Jet2\'s CRI/data_00269A40.asm), at twice their x86 size for the pointers x64 widens */']
     for name, size in re.findall(r'^COMM\s+NEAR\s+_(\w+):BYTE:(\d+)', text, re.M):
         lines.append(f'__declspec(align(16)) char {name}[{int(size) * 2}];')
-    src = BUILD / 'commons.c'
+    src = OUT / 'commons.c'
     src.write_text('\n'.join(lines) + '\n')
-    obj = BUILD / 'commons.obj'
+    obj = OUT / 'commons.obj'
     r = run(env, ['cl', '/nologo', '/c', f'/Fo{obj}', str(src)])
     if r.returncode:
         sys.exit(r.stdout[-3000:])
@@ -858,7 +868,7 @@ def write_stubs(names):
             data.append((f's{i} ' if k == 0 else '    ') + 'db ' + ','.join(f'0{b:x}h' for b in raw[k:k + 16]))
         code += [f'public {n}', f'{n} proc', ' sub rsp, 40', f' lea rcx, s{i}', ' call HostStubCalled', ' add rsp, 40',
                  ' xor eax, eax', ' ret', f'{n} endp']
-    src = BUILD / 'autostubs.asm'
+    src = OUT / 'autostubs.asm'
     src.write_text('\n'.join(lines + ['.data'] + data + ['.code'] + code + ['end']) + '\n')
     return src
 
@@ -871,7 +881,16 @@ def main():
     parser.add_argument('--clang', action='store_true', help='compile the game with clang (.local/llvm) in place of MSVC')
     parser.add_argument('--based', action='store_true', help="with clang, the game's 32-bit pointers as offsets from the host's bases (tools/p32pass)")
     parser.add_argument('--target', choices=sorted(SYSROOTS), help='build for another system, with clang and the pointers as offsets')
+    parser.add_argument('--wide', action='store_true', help='64-bit Windows with no __ptr32 marking: native pointers everywhere, the game above 4 GB (jsrf_wide.exe, build/wide)')
     args = parser.parse_args()
+    if args.wide:
+        if args.clang or args.based or args.target:
+            sys.exit('--wide is its own build: with MSVC, without --clang, --based and --target')
+        global WIDE, OUT, EXE
+        global XDK64
+        WIDE, OUT, EXE, XDK64 = True, BUILD / 'wide', 'jsrf_wide.exe', BUILD / 'wide/xdk64'
+        args.no_x86 = True
+        OUT.mkdir(parents=True, exist_ok=True)
     args.based |= bool(args.target)
     args.clang |= args.based
     based = args.based
@@ -896,10 +915,10 @@ def main():
     headers = max((p.stat().st_mtime for p in HOST.glob('*.h')), default=0)
     host_includes = [f'/I{VULKAN_HEADERS}', f'/I{DXC / "inc"}', f'/I{DLSS / "include"}',
                      f'/DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"']
-    host_out = BUILD / ('host-based' if args.based else 'host-clang') if args.clang else BUILD
+    host_out = BUILD / ('host-based' if args.based else 'host-clang') if args.clang else OUT
     host_out.mkdir(exist_ok=True)
     p32pass = build_p32pass(env) if based else None
-    host_cl = [str(CLANG / 'clang-cl.exe'), '/Z7', '/clang:-ffp-contract=off', *(['/DP32_BASED'] if args.based else [])] if args.clang else ['cl', '/Zi', f'/Fd{BUILD / "host.pdb"}']
+    host_cl = [str(CLANG / 'clang-cl.exe'), '/Z7', '/clang:-ffp-contract=off', *(['/DP32_BASED'] if args.based else [])] if args.clang else ['cl', '/Zi', f'/Fd{OUT / "host.pdb"}', *(['/DJET_WIDE'] if WIDE else [])]
 
     def host_unit(src):
         obj = host_out / (src.stem + '.obj')
@@ -920,7 +939,7 @@ def main():
                 r = run(env, [*common, f'/Fo{obj}', str(src)])
             if r.returncode:
                 obj.unlink(missing_ok=True)
-                return src.name + ':\n' + (r.stdout + r.stderr)[-6000:]
+                return src.name + ':\n' + '\n'.join(l for l in (r.stdout + r.stderr).splitlines() if ' warning ' not in l)[-6000:]
         return obj
 
     with ThreadPoolExecutor(JOBS if args.clang else 1) as pool:   # MSVC's units share one host.pdb
@@ -931,8 +950,8 @@ def main():
         sys.exit(1)
     hosts += [str(r) for r in results]
     for src in sorted(HOST.glob('*.asm')):
-        obj = BUILD / (src.stem + '_asm.obj')
-        r = run(env, ['ml64', '/nologo', '/c', '/Cx', f'/Fo{obj}', str(src)], cwd=BUILD)
+        obj = OUT / (src.stem + '_asm.obj')
+        r = run(env, ['ml64', '/nologo', '/c', '/Cx', f'/Fo{obj}', str(src)], cwd=OUT)
         if r.returncode:
             sys.exit(r.stdout[-3000:])
         hosts.append(str(obj))
@@ -946,16 +965,16 @@ def main():
     # its log is jsrf.log and redirected output. d3d12.dll is loaded when the D3D12 renderer first calls it
     # (/delayload): a Windows without it (before 10, Wine with no vkd3d) still starts the game, on another renderer
     args = ['/nologo', '/machine:x64', '/subsystem:windows', '/entry:HostEntry' if based else '/entry:mainCRTStartup', '/incremental:no', '/force:multiple',
-            '/largeaddressaware', '/delayload:d3d12.dll', 'delayimp.lib', *(['/highentropyva', '/dynamicbase', '/base:0x140000000'] if based else ['/highentropyva:no', '/dynamicbase:no', '/base:0x400000']), '/debug', *[f'/nodefaultlib:{n}' for n in ('libc.lib', 'libcp.lib', 'xapilib.lib', 'xboxkrnl.lib',
+            '/largeaddressaware', '/delayload:d3d12.dll', 'delayimp.lib', *(['/highentropyva', '/dynamicbase', '/base:0x140000000'] if based or WIDE else ['/highentropyva:no', '/dynamicbase:no', '/base:0x400000']), '/debug', *[f'/nodefaultlib:{n}' for n in ('libc.lib', 'libcp.lib', 'xapilib.lib', 'xboxkrnl.lib',
             'd3d8.lib', 'd3dx8.lib', 'dsound.lib', 'xgraphics.lib', 'xbdm.lib', 'uuid.lib', 'oldnames.lib')], '/ignore:4006,4088,4075,4099,4217,4286', '/nxcompat:no',
-            f'/out:{PORT / "jsrf.exe"}', f'/pdb:{PORT / "jsrf.pdb"}', f'/map:{BUILD / "jsrf.map"}', *hosts, *objs, *libs]
+            f'/out:{PORT / EXE}', f'/pdb:{(PORT / EXE).with_suffix(".pdb")}', f'/map:{OUT / "jsrf.map"}', *hosts, *objs, *libs]
 
     def link(extra):
-        rsp = BUILD / 'link.rsp'
+        rsp = OUT / 'link.rsp'
         rsp.write_text('\n'.join(subprocess.list2cmdline([a]) for a in args + extra))
-        return run(env, ['link', '@' + str(rsp)], cwd=BUILD)
+        return run(env, ['link', '@' + str(rsp)], cwd=OUT)
 
-    stubs_obj = BUILD / 'autostubs.obj'
+    stubs_obj = OUT / 'autostubs.obj'
 
     def unresolved(r):
         missing = set()
@@ -976,16 +995,18 @@ def main():
         missing = unresolved(r)
     if missing:
         src = write_stubs(missing)
-        a = run(env, ['ml64', '/nologo', '/c', '/Cx', f'/Fo{stubs_obj}', str(src)], cwd=BUILD)
+        a = run(env, ['ml64', '/nologo', '/c', '/Cx', f'/Fo{stubs_obj}', str(src)], cwd=OUT)
         if a.returncode:
             sys.exit(a.stdout[-3000:])
         r = link([str(stubs_obj)])
-    (BUILD / 'link.log').write_text(r.stdout)
-    (BUILD / 'stubbed.txt').write_text('\n'.join(sorted(missing)))
+    (OUT / 'link.log').write_text(r.stdout)
+    (OUT / 'stubbed.txt').write_text('\n'.join(sorted(missing)))
     if r.returncode:
         print('\n'.join(r.stdout.splitlines()[-40:]))
         sys.exit(1)
     print(f'linked, {len(missing)} stubbed')
+    if WIDE:
+        return   # (no launcher, no x86 build: the normal build's)
     r = run(env, ['cl', '/nologo', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20', '/DUNICODE', f'/DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', f'/Fo{BUILD / "launcher.obj"}',
                   f'/Fe{PORT / "launcher.exe"}', str(PORT / 'launcher/launcher.cpp'), '/link', '/subsystem:windows',
                   '/manifest:embed', 'user32.lib', 'gdi32.lib', 'wininet.lib'])

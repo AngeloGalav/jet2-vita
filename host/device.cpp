@@ -101,6 +101,13 @@ extern "C" int HostPlayerState(float * f, int * i);   // x64/edits.py
 extern "C" unsigned HostStateHash(unsigned * parts);   // x64/edits.py
 extern "C" void * HostWatchAlloc(SIZE_T bytes);   // host/watch.cpp
 extern "C" bool HostWatchFree(void * base);
+#ifdef JET_WIDE
+// A handle the game keeps is 32 bits (the Xbox's DWORD): a host object's address as its low half, the upper half being the
+// window the wide build serves memory from (host/lowmem.cpp): a stand-in until the game's handles are wide
+static void * HandleToPointer(size_t handle) { return handle ? (void *)(0x100000000ull | (DWORD)handle) : nullptr; }
+#else
+static void * HandleToPointer(size_t handle) { return (void *)handle; }
+#endif
 void HostWatchFrame();
 
 // The memory of textures and buffers. Blocks of 8 KB and more are write-watched, page aligned (64 KB, Windows's
@@ -240,13 +247,13 @@ static Bound CurrentTargets() {
 	static Bound bound;
 	static struct { const XPixelContainer * colour, * depth; DWORD colourData, colourFormat, colourSize, depthData; unsigned epoch; } of;
 	const XPixelContainer * c = s_renderTarget, * d = s_depthStencil;
-	if (of.colour == c && of.depth == d && of.colourData == c->Data && of.colourFormat == c->Format && of.colourSize == c->Size &&
-	    of.depthData == (d ? d->Data : 0) && of.epoch == s_targetEpoch)
+	if (of.colour == c && of.depth == d && of.colourData == (DWORD)(size_t)c->Data && of.colourFormat == c->Format && of.colourSize == c->Size &&
+	    of.depthData == (d ? (DWORD)(size_t)d->Data : 0) && of.epoch == s_targetEpoch)
 		return bound;
 	bound = {};
 	bound.colour = ColourTarget(c);
 	if (d) bound.depth = DepthTarget(d, bound.colour->hostWidth, bound.colour->hostHeight, bound.colour->samples)->texture;
-	of = { c, d, c->Data, c->Format, c->Size, d ? d->Data : 0, s_targetEpoch };
+	of = { c, d, (DWORD)(size_t)c->Data, c->Format, c->Size, d ? (DWORD)(size_t)d->Data : 0u, s_targetEpoch };
 	return bound;
 }
 
@@ -1879,13 +1886,13 @@ HRESULT __stdcall D3DDevice_CreatePixelShader(const DWORD * definition, DWORD * 
 }
 
 void __stdcall D3DDevice_DeletePixelShader(DWORD handle) {
-	PixelShaderObject * shader = (PixelShaderObject *)handle;
+	PixelShaderObject * shader = (PixelShaderObject *)HandleToPointer(handle);
 	if (shader && s_pixelShader == shader->definition) s_pixelShader = nullptr;
 	delete shader;
 }
 
 void __stdcall D3DDevice_SetPixelShader(DWORD handle) {
-	PixelShaderObject * shader = (PixelShaderObject *)handle;
+	PixelShaderObject * shader = (PixelShaderObject *)HandleToPointer(handle);
 	s_pixelShader = shader ? shader->definition : nullptr;
 	if (shader) {
 		// the definition's leading words are the render states of the same order
@@ -2020,7 +2027,7 @@ static void LayoutFromFvf(DWORD fvf, VertexLayout & layout) {
 }
 
 static VertexShaderObject * CurrentProgramObject() {
-	return (s_vertexHandle & 1) ? (VertexShaderObject *)(s_vertexHandle - 1) : nullptr;
+	return (s_vertexHandle & 1) ? (VertexShaderObject *)HandleToPointer(s_vertexHandle - 1) : nullptr;
 }
 
 static const VertexLayout & CurrentLayout() {
@@ -2052,7 +2059,7 @@ HRESULT __stdcall D3DDevice_CreateVertexShader(const DWORD * declaration, const 
 }
 
 void __stdcall D3DDevice_DeleteVertexShader(DWORD handle) {
-	VertexShaderObject * shader = (VertexShaderObject *)(handle - 1);
+	VertexShaderObject * shader = (VertexShaderObject *)HandleToPointer(handle - 1);
 	if (s_vertexHandle == handle) s_vertexHandle = 2;
 	shader->~VertexShaderObject();
 	AlignedFree(shader);
@@ -2529,7 +2536,7 @@ static void DumpDraw(const VertexShaderObject * program, const uint32_t * fixed,
 	        program ? "prog" : "fixed", vs, ps, PlaceName(place), s_placeLow, s_placeHigh, s_placeTop, s_placeBottom, attributes, fixed[0], fixed[3], pixelKey[4] & 0xFF, pixelKey[5] & 0xFF, pixelKey[6] & 0xFF,
 	        pixelKey[7] & 0xFF, rs[RS_LIGHTING], rs[RS_AMBIENT], rs[RS_TEXTUREFACTOR]);
 	XTextureInfo target = XDecodeTexture(s_renderTarget);
-	out("  target %p %ux%u viewport %u %u %u %u z %g-%g", s_renderTarget ? s_renderTarget->Data : 0, target.width,
+	out("  target %p %ux%u viewport %u %u %u %u z %g-%g", s_renderTarget ? (void *)s_renderTarget->Data : nullptr, target.width,
 	        target.height, s_viewport.X, s_viewport.Y, s_viewport.Width, s_viewport.Height, s_viewport.MinZ, s_viewport.MaxZ);
 	{
 		// the state that decides how it lands: blending, the tests, the texture stages and what each samples, and the

@@ -7,7 +7,11 @@
 #else
 #define P32_SIZE unsigned __int64
 #endif
+#ifdef __clang__
 #define INLINE_EMITTED __attribute__((used)) inline
+#else
+#define INLINE_EMITTED inline
+#endif
 #ifdef __cplusplus
 #include <stddef.h>
 #include <type_traits>
@@ -41,6 +45,16 @@ template <class To> struct PPCAST {
 	To operator*(int * p) const = delete;
 };
 template <class T> constexpr const T & P64(const T & v) { return v; }
+/* The XDK's D3DResource::Data is 32 bits (the structure is shared with the host and the files' resource headers). The wide
+   build serves the game's memory from the window 4 GB to 8 GB (host/lowmem.cpp), so the field holds the low half of an
+   address and the upper half is the window's: a stand-in (build.py --wide patches D3D8.h to use it; host/xd3d.h's XAddr is its twin). */
+struct D3DAddr {
+	unsigned int v;
+	template <class T> D3DAddr & operator=(T * p) { v = (unsigned int)(size_t)p; return *this; }
+	template <class I, class = typename std::enable_if<std::is_integral<I>::value>::type> D3DAddr & operator=(I x) { v = (unsigned int)x; return *this; }
+	operator size_t() const { return v ? 0x100000000ull | v : 0; }
+	template <class T> operator T *() const { return (T *)(size_t)(size_t(*this)); }
+};
 #else
 #define PTR32(T) T *
 #endif
