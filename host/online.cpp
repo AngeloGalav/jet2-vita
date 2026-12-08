@@ -34,9 +34,13 @@
 #define JET2_VERSION "?"
 #endif
 
-// The world's server: its address, and the public half of its key
-#define MOTHER_SERVER "146.190.240.100"
-#define MOTHER_KEY "99edb1277cab5b1dd0d535f05c6bd8b162a6bce90c705f549701247fd3b59740"
+// The world's server: its address, and the public half of its key. They are not kept with the source: build.py takes
+// them from .local/online.txt (server= and serverkey= lines, as in jsrf.ini) and a build without that file has none,
+// so its Online shows only when jsrf.ini names a server.
+#ifndef MOTHER_SERVER
+#define MOTHER_SERVER ""
+#define MOTHER_KEY ""
+#endif
 
 using namespace wire;
 

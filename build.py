@@ -238,6 +238,16 @@ def x64_rewrite(rel, text, edits, fixes={}):
     return text
 
 
+def online_defines():
+    """The defines of the online world's server (host/online.cpp), from .local/online.txt's server= and serverkey=
+    lines; none without the file."""
+    path = PORT / '.local' / 'online.txt'
+    if not path.exists():
+        return []
+    lines = dict(l.strip().split('=', 1) for l in path.read_text().splitlines() if '=' in l)
+    return [f'/DMOTHER_SERVER="{lines.get("server", "")}"', f'/DMOTHER_KEY="{lines.get("serverkey", "")}"']
+
+
 def sync_shadow():
     """build/src: Jet2's src with src/ over it. Returns the overlaid paths, relative."""
     if not (JET2 / 'src').is_dir():
@@ -493,7 +503,7 @@ def main():
     hosts = []
     headers = max([p.stat().st_mtime for p in HOST.glob('*.h')] + [(PORT / 'VERSION').stat().st_mtime])   # (the version is compiled in)
     host_includes = [f'/I{VULKAN_HEADERS}', f'/I{DXC / "inc"}', f'/I{DLSS / "include"}',
-                     f'/DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"']
+                     f'/DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *online_defines()]
     for src in sorted(HOST.glob('*.cpp')):
         obj = BUILD / (src.stem + '.obj')
         if not obj.exists() or obj.stat().st_mtime < max(src.stat().st_mtime, headers):
