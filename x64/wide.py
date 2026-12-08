@@ -3,6 +3,10 @@
 x64/ptr32_fixes.py). A file of src/ is changed there. tools/widecheck.py counts what is left."""
 
 WIDE = {
+    # closing the gap in an array of pointers moved four bytes per slot
+    'JSRF/Sound/TrtSoundXbox.cpp': [
+        ('(this->wavInfoArrCount - i) * 4 - 4);', '(this->wavInfoArrCount - i - 1) * sizeof(*slot));'),
+    ],
     # SetModelColour walked the Progress meshes through a ModelNode laid over them (a hard-coded 4-byte layout)
     'JSRF/Player/PlayerHelpers.hpp': [
         ('struct ModelMaterial {\n\tBYTE pad_0x00[0x10];\n\tint  texture; // 0x10\n\tBYTE pad_0x14[0x20 - 0x14];\n};\n', 'typedef ProgressMeshPart ModelMaterial;\n'),
@@ -323,6 +327,20 @@ WIDE = {
         ('BYTE                pad_0x14[4];', 'UINT textureCount;'),
     ],
     'JSRF/Event/EventPlayerTypes.hpp': [
+        ('BYTE     pad_0x24[0x34 - 0x24];', 'UINT    spanCnt_; void * spanIds_; void * spanStart_; void * spanEnd_;'),
+        ('BYTE     pad_0x50[0x54 - 0x50];', 'void *  animationUnused_;'),
+        ('BYTE     pad_0x5C[0x60 - 0x5C];', 'void *  sceneIds_;'),
+        ('DWORD     unused_0x14;', 'void *    unused_0x14;'),
+        ('DWORD    unused_0x118;', 'void *   unused_0x118;'),
+        ('BYTE    pad_0x20[0x24 - 0x20];', 'UINT    pathCnt_;'),
+        ('BYTE    pad_0x3C[0x44 - 0x3C];', 'UINT    idCnt_; void * ids_;'),
+        ('BYTE    pad_0x48[0x60 - 0x48];', 'UINT    extraResourceCnt_; void * names_; void * fetched_; void * unusedA_; void * unusedB_; void * headers_;'),
+        ('BYTE    pad_0x84[0x88 - 0x84];', 'void *  kindUnusedA_;'),
+        ('BYTE    pad_0x90[0x94 - 0x90];', 'void *  kindUnusedB_;'),
+        ('BYTE    pad_0xA4[0xBC - 0xA4];', 'UINT    clothCnt_; void * clothModels_; void * clothGrids_; UINT lookModelCnts_[3];'),
+        ('BYTE    pad_0xC8[0xD0 - 0xC8];', 'UINT    sceneAnimCnt_; void * sceneAnimNames_;'),
+        ('BYTE    pad_0xD4[0xE8 - 0xD4];', 'UINT    textureCnt_; void * textures_; DWORD unused_0xDC_; void * modelData_; void * binData_;'),
+        ('BYTE    pad_0x1A8[4];', 'UINT    effectFileCnt_;'),
         ('BYTE  pad_0x04[0x18 - 0x04];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
         ('struct EventEffectFile {\n\tint file;\n\tint unused_0x04;\n',
          'struct EventEffectFile {\n\tvoid * file;          // the head of an EventEffectList\n\tvoid * unused_0x04;   // its tail\n'),
@@ -2329,6 +2347,7 @@ WIDE = {
     'JSRF/Sound/SoundBankPlay.cpp': [
         ('descs[0].headFormat_MAYBE = (DWORD)&g_pcmStereo22050_16;', 'descs[0].headFormat_MAYBE = (void *)&g_pcmStereo22050_16;'),
         ('desc->soundFormat_MAYBE = (DWORD)wav->formats[j];', 'desc->soundFormat_MAYBE = wav->formats[j];'),
+        ('} list = { 0xC, total + 1, descs };', '} list = { sizeof(list), total + 1, descs };'),
     ],
     'MUSASHI/RiffReader.cpp': [
         ('OpenStream(DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, IFileStream * * out, DWORD f);', 'OpenStream(DWORD a, const char * b, const char * c, DWORD d, DWORD e, IFileStream * * out, DWORD f);'),
@@ -2363,6 +2382,7 @@ WIDE = {
         ('DWORD soundFormat_MAYBE;', 'void * soundFormat_MAYBE;'),
     ],
     'MUSASHI/CSoundBuffer.hpp': [
+        ('\t\t};\n\t};\n\tBYTE           pad_0x20[0xF4];', '\t\t};\n\t\tchar           name_0x10[0x104];   // the name of the creation record, which the record shares\n\t};'),
         ('DWORD          bufferOrFlags_MAYBE;', 'void *         bufferOrFlags_MAYBE;'),
         ('DWORD          source;          // 0x010', 'void *         source;          // 0x010'),
         ('DWORD          sourceStart_MAYBE;', 'void *         sourceStart_MAYBE;'),
@@ -2501,6 +2521,7 @@ WIDE = {
         ('FindDevice((void *)g->key, g->kindAndIndex,', 'FindDevice((size_t)g->key, g->kindAndIndex,'),
     ],
     'MUSASHI/SoundSystemFactory.hpp': [
+        ('DWORD bufferFlags;         // 0x0C', 'union { DWORD bufferFlags; void * bufferSlot_; };   // 0x0C, the word of SoundDesc::bufferOrFlags_MAYBE'),
         ('MakeCopy(DWORD a) = 0;', 'MakeCopy(IUnknown * * a) = 0;'),
         ('MakeCopy(SoundObject * item, DWORD out);', 'MakeCopy(SoundObject * item, IUnknown * * out);'),
         ('CreateSoundSystem(DWORD window, IUnknown', 'CreateSoundSystem(HWND window, IUnknown'),
@@ -2519,8 +2540,11 @@ WIDE = {
         ('MakeCopy(DWORD a) { return E_NOTIMPL; }', 'MakeCopy(IUnknown * * a) { return E_NOTIMPL; }'),
     ],
     'MUSASHI/SoundManager.cpp': [
+        ('HRESULT __stdcall CSoundManager::CreateSound(SoundCreationEntry * desc) {', '// the record the manager builds is the object'+chr(39)+'s description, whatever the size of a pointer\ntemplate<int A, int B> struct Probe { static_assert(A == B, "probe"); }; Probe<sizeof(SoundCreationRecord), sizeof(SoundDesc)> probe1; Probe<offsetof(SoundCreationRecord, name2), offsetof(SoundDesc, secondName_MAYBE)> probe2; Probe<offsetof(SoundCreationRecord, streamFormat_MAYBE), offsetof(SoundDesc, format)> probe3; static_assert(sizeof(SoundCreationRecord) == sizeof(SoundDesc), "SoundCreationRecord is not SoundDesc");\nstatic_assert(offsetof(SoundCreationRecord, name2) == offsetof(SoundDesc, secondName_MAYBE), "SoundCreationRecord::name2");\nstatic_assert(offsetof(SoundCreationRecord, streamFormat_MAYBE) == offsetof(SoundDesc, format), "SoundCreationRecord::streamFormat");\nstatic_assert(offsetof(SoundCreationRecord, loopStart_MAYBE) == offsetof(SoundDesc, mediaCount), "SoundCreationRecord::loopStart");\nHRESULT __stdcall CSoundManager::CreateSound(SoundCreationEntry * desc) {'),
         ('CSoundManager::MakeCopy(SoundObject * item, DWORD out) {', 'CSoundManager::MakeCopy(SoundObject * item, IUnknown * * out) {'),
         ('record.valueOrSize_MAYBE = desc->dataSize_MAYBE;', 'record.valueOrSize_MAYBE = (void *)(size_t)desc->dataSize_MAYBE;'),
+        ('desc->size == 0x38 &&', 'desc->size == sizeof(SoundCreationEntry) &&'),
+        ('setup->size != 0xC)', 'setup->size != sizeof(SoundSetup))'),
     ],
     'MUSASHI/CSoundSystem.cpp': [
         ('CreateSoundSystem(DWORD window, IUnknown', 'CreateSoundSystem(HWND window, IUnknown'),
@@ -2691,6 +2715,8 @@ WIDE = {
     ],
     # the trap and the filter are function pointers with their objects (the callbacks are called with the object first)
     'CRI/adx_sjd.c': [
+        ('n = ADXPD_GetNumBlk(sjd->adxb);', 'n = sjd->adxb->smplblk;   // the accessor ADXPD_GetNumBlk is folded with the decoder'+chr(39)+'s own in the original, both read +0x10'),
+        ('return ADXPD_GetNumBlk(sjd->adxb);', 'return sjd->adxb->smplblk;   // folded with ADXPD_GetNumBlk in the original: both read +0x10'),
         ('typedef struct {\n	Sint8 used;\n	Sint8 stat;\n	Sint8 maxNch;',
          'typedef void (*ADXSJD_TRAPFUNC)(void *obj);\ntypedef void (*ADXSJD_FLTFUNC)(void *obj, Sint32 ch, Sint8 *data, Sint32 len);\n\ntypedef struct {\n	Sint8 used;\n	Sint8 stat;\n	Sint8 maxNch;'),
         ('	// Layout: stand-in (the trap and filter callbacks are kept as Sint32 words and cast to function types at each call)\n	Sint32 trapFunc;\n	Sint32 trapObj;\n	Sint32 fltFunc_MAYBE[2];',
