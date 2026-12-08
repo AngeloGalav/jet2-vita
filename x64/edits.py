@@ -269,7 +269,16 @@ EDITS = {
          'void * __ptr32 sjuni_class_MAYBE[16] = {\n	P32V 0x4b52414d, P32V 0x63736c3a, P32V 0x6a626f5f, 0, 0, 0, 0, P32V SJUNI_Destroy,\n'
          '	P32V SJUNI_GetUuid, P32V SJUNI_Reset, P32V SJUNI_GetChunk, P32V SJUNI_UngetChunk, P32V SJUNI_PutChunk, P32V SJUNI_GetNumData, P32V SJUNI_IsGetChunk, P32V SJUNI_EntryErrFunc\n'),
     ],
+    # Bank 57 is the port's own (Yoyo's second voice bank, g_PlayerSoundFileMap above): the table of the banks' records
+    # has 57 entries, and its 58th was whatever the compiler put behind it, g_highBankRecords with MSVC and something
+    # else with clang. Bank 57 has the records the banks above 100 have, by name.
+    'JSRF/Sound/SoundBankPlay.cpp': [
+        ('		if ((g_bankRecordTables[id][index].flags & 0x10000) == 0) {',
+         '		if (((id < 57 ? g_bankRecordTables[id] : g_highBankRecords)[index].flags & 0x10000) == 0) {'),
+    ],
     'JSRF/Sound/TrtSoundXbox.cpp': [
+        ('		this->entries = g_bankRecordTables[id];',
+         '		this->entries = id < 57 ? g_bankRecordTables[id] : g_highBankRecords;'),
         ('\twsprintf(g_soundEffectFilepathBuf, "%s%s", g_soundEffectDir, g_pczSoundEffectFilenames[language][id]);',
          '\twsprintf(g_soundEffectFilepathBuf, "%s%s", g_soundEffectDir, id == 57 ? "pv_yoyob.dat" : g_pczSoundEffectFilenames[language][id]);'),
     ],
