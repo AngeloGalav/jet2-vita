@@ -35,8 +35,8 @@
 #endif
 
 // The world's server: its address, and the public half of its key
-#define MOTHER_SERVER ""
-#define MOTHER_KEY ""
+#define MOTHER_SERVER "146.190.240.100"
+#define MOTHER_KEY "99edb1277cab5b1dd0d535f05c6bd8b162a6bce90c705f549701247fd3b59740"
 
 using namespace wire;
 

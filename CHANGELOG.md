@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.7.0 (2026-12-08)
+
+- **Online is one world on a dedicated server:** nobody hosts and there are no lobby codes. Choose **Online** on the title screen, type a name the first time, pick a character, and you are in with everyone else. Up to 64 players.
+- **You begin where the players are:** the stage with the most players in it, or the Garage when nobody is on. You see the players of the stage you are in.
+- **Players are solid:** you bump into each other, a boost knocks a player down, and a boost locks on to players, as in the game's versus mode. Nobody loses health.
+- **Graffiti lasts:** what you spray is shown to everyone as the graffiti you chose, your own drawings included, and the server keeps it after you leave until someone sprays over it.
+- **It reconnects by itself:** if the connection drops you keep skating and are put back when it returns.
+- **Two copies on one PC:** the game ignores the controller while its window is not in front.
+- **Gone:** Host, Join, lobby codes and the list of public games.
+- **Update to play online:** older versions cannot connect. The launcher offers the update when you start it.
+
 ## v0.6.3 (2026-12-07)
 
 - **Online is one shared world:** no more New Game or Load Game. **Host**, **Start**, and everyone plays in the same finished-story game with every stage and all 24 characters open. Your own saves are not used or touched.

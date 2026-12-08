@@ -15,7 +15,7 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 ## Features
 
 - **480 Hz.** Game logic at 480 ticks a second. No interpolation, no frame generation.
-- **Online multiplayer.** 8 players, free roam, text chat.
+- **Online.** One shared Tokyo-to on a dedicated server: 64 players, free roam, lasting graffiti, text chat.
 - **The Xbox sound chip, emulated.** The game's own DSP effects program runs on a DSP56300 interpreter.
 - **HDR**
 - **DLAA** (DLSS 4), 8x MSAA, 200% supersampling
@@ -35,8 +35,8 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 
 ## Multiplayer
 
-**Host:** **Online** on the title screen, **Host**, **Start**. Send your three-word lobby code. Everyone plays in one shared world with every stage and character open.
+**Online** on the title screen. Type a name the first time, pick a character, and you are in: one world for everyone, up to 64 players, every stage and character open. You begin where the most players are.
 
-**Join:** **Online**, **Join**, type the code.
+Graffiti you spray stays yours on the server after you leave, until someone sprays over it.
 
 **Chat:** **T**.

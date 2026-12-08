@@ -491,7 +491,7 @@ def main():
         print(f'{len(overlaid)} files of src/')
     objs = compile_game(env)
     hosts = []
-    headers = max((p.stat().st_mtime for p in HOST.glob('*.h')), default=0)
+    headers = max([p.stat().st_mtime for p in HOST.glob('*.h')] + [(PORT / 'VERSION').stat().st_mtime])   # (the version is compiled in)
     host_includes = [f'/I{VULKAN_HEADERS}', f'/I{DXC / "inc"}', f'/I{DLSS / "include"}',
                      f'/DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"']
     for src in sorted(HOST.glob('*.cpp')):
