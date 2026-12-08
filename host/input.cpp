@@ -429,6 +429,24 @@ static void PadPlay(XPad & pad) {
 	pad = entries[at].pad;
 }
 
+// Next song: N on the keyboard or the first pad's right stick click (whatever the controls also give that button). A
+// press counts once, and the stream manager takes it at its next update (HostMusicSkip,
+// src/JSRF/Sound/CTrtADXStreamManagerXbox.cpp). Not while a line of chat is typed.
+static bool s_musicSkip;
+static void MusicSkipInput(const pads::State & p) {
+	static bool held;
+	bool front = GetForegroundWindow() == g_window && !HostNetTyping();
+	bool down = front && ((p.connected && (p.buttons & 1 << pads::R3)) || Key('N'));
+	if (down && !held) s_musicSkip = true;
+	held = down;
+}
+
+extern "C" int HostMusicSkip(void) {
+	bool skip = s_musicSkip;
+	s_musicSkip = false;
+	return skip;
+}
+
 // The pad of a port as this machine has it: its pad, with the settings' buttons, and on the first the keyboard and a
 // test's presses
 static XPad LocalPad(DWORD port) {
@@ -471,6 +489,7 @@ static XPad LocalPad(DWORD port) {
 			s_keysLast = false;
 	}
 	if (port == 0 && !InputReplaying()) {
+		MusicSkipInput(p);
 		Keyboard(pad);
 		Mouse(pad);
 		Scripted(pad);

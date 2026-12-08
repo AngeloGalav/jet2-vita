@@ -976,9 +976,10 @@ int HostNetTyping(void) { return s_typingOpen || s_entryOpen; }
 int HostNetChatLine(int line, char * text, int size, float * alpha) {
 	if (line == 0) {
 		if (!s_typingOpen) return 0;
-		snprintf(text, size, "Say: %s%s", s_typing.c_str(), fmod(Now(), 1.0) < 0.5 ? "_" : "");
+		// the cursor is always in the text, so the line wraps the same with it shown or not: 2 says it is not shown
+		snprintf(text, size, "Say: %s_", s_typing.c_str());
 		*alpha = 1.0f;
-		return 1;
+		return fmod(Now(), 1.0) < 0.5 ? 1 : 2;
 	}
 	if (line > (int)s_chat.size()) return 0;
 	const ChatLine & c = s_chat[s_chat.size() - line];

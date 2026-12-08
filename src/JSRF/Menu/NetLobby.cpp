@@ -39,11 +39,12 @@ BOOL NetLobbyOpen() { return s_open; }
 BOOL NetLobbyWaiting() { return FALSE; }
 
 // The save data of the online game, the same for every player: the story over (chapter 9, where every stage is
-// open), every character to play as, and everything the story does once done: the characters' challenges met
-// (globals 10 to 17), the first visits made (1, 21 to 28), the tutorials open and taken (specials 384 to 396 and 416
-// to 428), the stages on the map and what a stage says once (450 to 479, 499 to 502), every scene seen. The numbers
-// are the flags the missions of Media\Mission write. The tapes, challenges, souls and graffiti are as a new game's;
-// the graffiti is then the one every player of the game sprays (Graffiti/NetGraffiti.cpp).
+// open), every character to play as, every graffiti to choose from (each soul found), and everything the story does
+// once done: the characters' challenges met (globals 10 to 17), the first visits made (1, 21 to 28), the tutorials
+// open and taken (specials 384 to 396 and 416 to 428), the stages on the map and what a stage says once (450 to 479,
+// 499 to 502), every scene seen. The numbers are the flags the missions of Media\Mission write. The tapes, the
+// challenges and the stages' tags are as a new game's; the tags are then the ones every player of the game sprays
+// (Graffiti/NetGraffiti.cpp).
 void NetGraffitiReset();
 void HostNetWorld(void) {
 	static const short global[][2] = { { 1, 1 }, { 10, 17 }, { 21, 28 } };
@@ -57,6 +58,11 @@ void HostNetWorld(void) {
 	for (int r = 0; r < 4; r++)
 		for (int f = special[r][0]; f <= special[r][1]; f++) g_SaveData.WriteStateFlagUnpacked(eFLAGLIST_SPECIAL, f, 1);
 	for (int e = 0; e < 16; e++) g_SaveData.m_SaveData.m_dwEventsSeen[e] = 0xFFFFFFFF;
+	// every graffiti to choose from in the garage: each is had by its soul, which is then not in its stage to find
+	for (DWORD soul = 0; soul < 0x100; soul++) {
+		g_SaveData.SetSoulSpawned(soul);
+		g_SaveData.SetSoulCollected(soul);
+	}
 }
 
 // The title's entry to begin now (0, New Game: host/start.cpp makes it the online game), or -1: once connected

@@ -38,7 +38,11 @@ static const std::wstring & DataFolder() {
 // for the window's icon, of default.xbe (host/window.cpp)
 std::wstring HostDataFolder() { return DataFolder(); }
 
+std::wstring HostCustomMusicFile(int n);   // host/music.cpp
+
 static std::wstring Translate(const char * name) {
+	// port: a custom song, D:\$custom\N.adx, is the cache file of song N (host/music.cpp)
+	if (!_strnicmp(name, "D:\\$custom\\", 11)) return HostCustomMusicFile(atoi(name + 11));
 	if (name[0] && name[1] == ':') {
 		char drive = (char)toupper(name[0]);
 		std::wstring base;

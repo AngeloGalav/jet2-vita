@@ -22,8 +22,6 @@
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "shell32.lib")
-#pragma comment(lib, "urlmon.lib")
-#include <urlmon.h>
 #include <wininet.h>
 
 #include <gdiplus.h>
@@ -107,6 +105,7 @@ struct Options {
 	int msaa = 4, scale = 100, language = 1, mouseSens = 100;
 	bool vsync = false, hdr = false;
 	bool hrtf = false;        // 3D sounds through the Xbox's HRTF filters (host/sound.cpp): off, on in Classic
+	int customMusic = 1;      // the songs in custom/music (host/music.cpp): 0 off, 1 mixed with the game's, 2 only them; off in Classic
 	int missionChapter = -1, missionNumber = 0;   // start: the mission chosen from the list of them all (start = STARTS)
 	std::string pad, keys;    // the Controls window's (host/input.cpp), empty the usual ones
 	std::vector<std::string> others;   // the lines of jsrf.ini the launcher does not set (freelook, ...), kept as they are
@@ -158,6 +157,7 @@ static Options Read() {
 		else if (!strcmp(line, "renderscale")) o.scale = value;
 		else if (!strcmp(line, "vsync")) o.vsync = value != 0;
 		else if (!strcmp(line, "hrtf")) o.hrtf = value != 0;
+		else if (!strcmp(line, "custommusic")) o.customMusic = value < 0 ? 0 : value > 2 ? 2 : value;
 		else if (!strcmp(line, "hdr")) o.hdr = value != 0;
 		else if (!strcmp(line, "language")) o.language = value;
 		else if (!strcmp(line, "mission")) sscanf(equals + 1, "%d,%d", &o.missionChapter, &o.missionNumber);
@@ -194,9 +194,9 @@ static bool Write(const Options & o) {
 	if (!file) return false;
 	fprintf(file, "width=%d\nheight=%d\nfullscreen=%d\nlogic=%d\nfarplane=%d\nobjectdistance=%d\nvisibilitylist=%d\nstart=%d\n"
 	              "character=%d\nfreelook=%d\nnofog=%d\nanisotropy=%d\nclassic=%d\nrenderer=%s\ninputlog=%d\n"
-	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\nmouselook=%d\nmousesens=%d\nhrtf=%d\n", o.width, o.height, o.fullscreen,
+	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\nmouselook=%d\nmousesens=%d\nhrtf=%d\ncustommusic=%d\n", o.width, o.height, o.fullscreen,
 	        o.logic, o.draw, o.objects, o.visibilityList, o.start, o.character, o.freeLook, o.noFog, o.anisotropy, o.authentic,
-	        o.renderer == 2 ? "vulkan" : o.renderer == 1 ? "d3d12" : "d3d11", o.inputLog, o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens, o.hrtf);
+	        o.renderer == 2 ? "vulkan" : o.renderer == 1 ? "d3d12" : "d3d11", o.inputLog, o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens, o.hrtf, o.customMusic);
 	if (o.missionChapter >= 0) fprintf(file, "mission=%d,%d\n", o.missionChapter, o.missionNumber);
 	if (!o.pad.empty()) fprintf(file, "pad=%s\n", o.pad.c_str());
 	if (!o.keys.empty()) fprintf(file, "keys=%s\n", o.keys.c_str());
@@ -539,6 +539,31 @@ static int RunAndWait(std::wstring command) {
 	return (int)code;
 }
 
+// url's body to path through WinINet, never from the cache. Not urlmon's URLDownloadToFile, the call antivirus models
+// take for a downloader trojan's (Windows Defender quarantined launcher.exe as Trojan:Win32/Bearfoos.A!ml with it)
+static bool Download(const wchar_t * url, const std::wstring & path) {
+	HINTERNET net = InternetOpenW(L"Jet2 launcher/" JET2_WVERSION, INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
+	if (!net) return false;
+	bool ok = false;
+	if (HINTERNET request = InternetOpenUrlW(net, url, L"Accept: */*\r\n", (DWORD)-1,
+	                                         INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_SECURE, 0)) {
+		DWORD status = 0, size = sizeof status;
+		if (HttpQueryInfoW(request, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status, &size, nullptr) && status == 200)
+			if (FILE * f = _wfopen(path.c_str(), L"wb")) {
+				char buffer[65536];
+				DWORD n = 0;
+				ok = true;
+				while ((ok = InternetReadFile(request, buffer, sizeof buffer, &n) != FALSE) && n)
+					if (fwrite(buffer, 1, n, f) != n) { ok = false; break; }
+				fclose(f);
+				if (!ok) DeleteFileW(path.c_str());
+			}
+		InternetCloseHandle(request);
+	}
+	InternetCloseHandle(net);
+	return ok;
+}
+
 // true when an update was installed and the new launcher started (this one should exit)
 static bool Update() {
 	std::wstring self = s_folder + L"launcher.exe";
@@ -548,9 +573,7 @@ static bool Update() {
 	wchar_t temp[MAX_PATH];
 	GetTempPathW(MAX_PATH, temp);
 	std::wstring json = std::wstring(temp) + L"jet2_latest.json", zip = std::wstring(temp) + L"jet2_update.zip";
-	DeleteUrlCacheEntryW(L"https://api.github.com/repos/2Jet2Set/Jet2/releases/latest");
-	if (URLDownloadToFileW(nullptr, L"https://api.github.com/repos/2Jet2Set/Jet2/releases/latest", json.c_str(), 0, nullptr) != S_OK)
-		return false;
+	if (!Download(L"https://api.github.com/repos/2Jet2Set/Jet2/releases/latest", json)) return false;
 	std::string text;
 	if (FILE * f = _wfopen(json.c_str(), L"rb")) {
 		char buffer[4096];
@@ -580,7 +603,7 @@ static bool Update() {
 	                            WS_POPUP | WS_BORDER | WS_VISIBLE | SS_CENTER | SS_CENTERIMAGE, GetSystemMetrics(SM_CXSCREEN) / 2 - 160,
 	                            GetSystemMetrics(SM_CYSCREEN) / 2 - 30, 320, 60, nullptr, nullptr, nullptr, nullptr);
 	UpdateWindow(note);
-	bool ok = URLDownloadToFileW(nullptr, std::wstring(url.begin(), url.end()).c_str(), zip.c_str(), 0, nullptr) == S_OK;
+	bool ok = Download(std::wstring(url.begin(), url.end()).c_str(), zip);
 	if (ok) {
 		ok = MoveFileExW(self.c_str(), (self + L".old").c_str(), MOVEFILE_REPLACE_EXISTING);
 		if (ok && RunAndWait(L"tar.exe -xf \"" + zip + L"\" -C \"" + s_folder.substr(0, s_folder.size() - 1) + L"\"") != 0) {
@@ -628,7 +651,7 @@ static const float PLAY_GAP = 10, PLAY_H = 44;   // the Play bar under the box
 // What the window shows, each an index into its list (s_modes, s_logics, ...) or 0 and 1
 static struct Settings {
 	int classic, resolution, fullscreen, logic, vsync, hdr, msaa, scale, anisotropy, draw, objects, fog, renderer, visibility,
-	    inputLog, freeLook, mouseLook, mouseSens, start, character, language, hrtf;
+	    inputLog, freeLook, mouseLook, mouseSens, start, character, language, hrtf, customMusic;
 } s_set;
 static const int DLAA = (int)std::size(s_samples);   // the anti-aliasing list's last entry, after the MSAA ones
 
@@ -677,6 +700,7 @@ static std::wstring Number(const wchar_t * format, int a, int b = 0) {
 }
 static std::wstring ModeText(int i) { return i ? L"Classic" : L"Modern"; }
 static std::wstring OnOff(int i) { return i ? L"On" : L"Off"; }
+static std::wstring CustomMusicText(int i) { return i == 2 ? L"Only" : i == 1 ? L"Mixed" : L"Off"; }
 static std::wstring ResolutionText(int i) {
 	bool desktop = s_modes[i].first == GetSystemMetrics(SM_CXSCREEN) && s_modes[i].second == GetSystemMetrics(SM_CYSCREEN);
 	return Number(desktop ? L"%d x %d  (desktop)" : L"%d x %d", s_modes[i].first, s_modes[i].second);
@@ -713,6 +737,7 @@ static void BuildPages() {
 		{ L"Camera Mode", &s_set.mouseLook, 2, CameraModeText, 0, IT_LOOK },
 		{ L"Mouse Sensitivity", &s_set.mouseSens, SENS_MOST, MouseSensText, 99, IT_SENS },
 		{ L"HRTF", &s_set.hrtf, 2, OnOff, 1, 0, 12 },
+		{ L"Custom Music", &s_set.customMusic, 3, CustomMusicText, 0 },   // the songs in custom/music, beside the game
 		{ L"Input Logging", &s_set.inputLog, 2, OnOff, ANY },
 	};
 	s_pages[PAGE_GRAPHICS] = {
@@ -1383,6 +1408,7 @@ static void LoadSettings(const Options & o) {
 	for (int i = 0; i < (int)std::size(s_logics); i++) if (s_logics[i] == o.logic) s.logic = i;
 	s.vsync = o.vsync;
 	s.hrtf = o.hrtf;
+	s.customMusic = o.customMusic;
 	s.hdr = o.hdr;
 	for (int i = 0; i < (int)std::size(s_samples); i++) if (s_samples[i] <= o.msaa) s.msaa = i;
 	if (o.dlaa && o.renderer == 1) s.msaa = DLAA;
@@ -1446,6 +1472,7 @@ static bool Save(Options & o, int & start) {
 	o.scale = s_scales[s.scale];
 	o.vsync = s.vsync != 0;
 	o.hrtf = s.hrtf != 0;
+	o.customMusic = s.customMusic;
 	o.hdr = s.hdr != 0;
 	if (s.language >= 0 && s.language < (int)s_languagesHere.size()) o.language = s_languagesHere[s.language];
 	o.renderer = s.renderer;

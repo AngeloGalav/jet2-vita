@@ -486,8 +486,11 @@ def main():
     parser.add_argument('--xdk', help='the XDK 4361 installation, copied to .local/xdk the first time')
     parser.add_argument('--masm', help='ml.exe of MASM 6.15.8803, copied to .local/masm the first time')
     parser.add_argument('--no-x86', action='store_true', help='leave out jsrf_x86.exe, the build of the Classic mode')
+    parser.add_argument('--exe', help='link the game to this name in the repository root (jsrf_music.exe) and build nothing else: a test build beside a jsrf.exe that is running')
     args = parser.parse_args()
-    build_x86_too = not args.no_x86
+    global EXE
+    EXE = args.exe or 'jsrf.exe'
+    build_x86_too = not args.no_x86 and not args.exe
     if args.xdk:
         setup_xdk(args.xdk)
     if args.masm:
@@ -533,7 +536,7 @@ def main():
     args = ['/nologo', '/machine:x64', '/subsystem:windows', '/entry:mainCRTStartup', '/incremental:no', '/force:multiple',
             '/largeaddressaware', '/delayload:d3d12.dll', 'delayimp.lib', '/highentropyva:no', '/dynamicbase:no', '/base:0x400000', '/debug', *[f'/nodefaultlib:{n}' for n in ('libc.lib', 'libcp.lib', 'xapilib.lib', 'xboxkrnl.lib',
             'd3d8.lib', 'd3dx8.lib', 'dsound.lib', 'xgraphics.lib', 'xbdm.lib', 'uuid.lib', 'oldnames.lib')], '/ignore:4006,4088,4075,4099,4217,4286', '/nxcompat:no',
-            f'/out:{PORT / "jsrf.exe"}', f'/pdb:{PORT / "jsrf.pdb"}', f'/map:{BUILD / "jsrf.map"}', *hosts, *objs, *libs]
+            f'/out:{PORT / EXE}', f'/pdb:{PORT / Path(EXE).with_suffix(".pdb")}', f'/map:{BUILD / "jsrf.map"}', *hosts, *objs, *libs]
 
     def link(extra):
         rsp = BUILD / 'link.rsp'
@@ -571,8 +574,16 @@ def main():
         print('\n'.join(r.stdout.splitlines()[-40:]))
         sys.exit(1)
     print(f'linked, {len(missing)} stubbed')
-    r = run(env, ['cl', '/nologo', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20', '/DUNICODE', f'/DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', f'/Fo{BUILD / "launcher.obj"}',
-                  f'/Fe{PORT / "launcher.exe"}', str(PORT / 'launcher/launcher.cpp'), '/link', '/subsystem:windows',
+    if EXE != 'jsrf.exe':
+        return
+    version = (PORT / 'VERSION').read_text().strip()
+    numbers = (re.findall(r'\d+', version) + ['0', '0', '0'])[:3]
+    r = run(env, ['rc', '/nologo', *[f'/dV{i + 1}={n}' for i, n in enumerate(numbers)], f'/dVS="{version}"',
+                  f'/fo{BUILD / "launcher.res"}', str(PORT / 'launcher/launcher.rc')])
+    if r.returncode:
+        sys.exit(r.stdout[-3000:])
+    r = run(env, ['cl', '/nologo', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20', '/DUNICODE', f'/DJET2_VERSION="{version}"', f'/Fo{BUILD / "launcher.obj"}',
+                  f'/Fe{PORT / "launcher.exe"}', str(PORT / 'launcher/launcher.cpp'), str(BUILD / 'launcher.res'), '/link', '/subsystem:windows',
                   '/manifest:embed', 'user32.lib', 'gdi32.lib', 'wininet.lib'])
     if r.returncode:
         sys.exit(r.stdout[-3000:])

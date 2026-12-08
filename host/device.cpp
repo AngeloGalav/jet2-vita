@@ -2419,14 +2419,17 @@ static void out(const char * format, ...) {
 }
 
 // Fills in everything but the vertices. attributes: what the vertices supply; place: where widescreen puts the draw.
-// JSRF_DUMP=n: the state of every draw of that frame in the log, and each shader once as dumpNNN.hlsl. F12: the same in
+// JSRF_DUMP=n (or tSECONDS): the state of every draw of that frame in the log, and each shader once as dumpNNN.hlsl. F12: the same in
 // the report of the next frame (see ReportFrameEnd), without the shaders.
 extern "C" int HostCurrentDrawAction(void ** vtable);   // src/JSRF/Event/HostGlue.cpp
 
 // Whether this frame's draws are written down (JSRF_DUMP, F12): they are then drawn the long way, with their vertices
 // at hand.
 static bool Dumping() {
-	static long frame = [] { const char * v = getenv("JSRF_DUMP"); return v ? atol(v) : -1; }();
+	static long frame = [] { const char * v = getenv("JSRF_DUMP"); return v && *v != 't' ? atol(v) : -1; }();
+	// JSRF_DUMP=t47: the first frame begun 47 seconds after the game started
+	static double after = [] { const char * v = getenv("JSRF_DUMP"); return v && *v == 't' ? atof(v + 1) : -1.0; }();
+	if (after >= 0 && frame < 0 && Seconds() >= after) frame = (long)s_swapCount + 1;
 	return (long)s_swapCount == frame || (s_report && (long)s_swapCount == s_reportFrame);
 }
 

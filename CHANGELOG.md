@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.8.0 (2026-12-08)
+
+- **Custom music:** put your own songs (`.mp3`, `.flac`, `.wav`) in a `custom/music` folder beside the game and they play on the radio. They are also listed on the Garage's music page. **Custom Music** in Settings and the launcher is Off, Mixed (the default, your songs join the game's) or Only (your songs alone). The first start converts them, and they are kept in `custom/music/.cache`.
+- **Next song:** press **N** or click the right stick to skip to the next song on the radio.
+- **Every graffiti online:** in the online world every graffiti is yours to choose in the Garage.
+- **Longer chat:** a line of chat can be 160 characters.
+- **Fixed:** the line you are typing no longer jumps between one row and two as its cursor blinks.
+- **Fixed:** the graffiti menu's prompt sometimes showed an empty frame in place of the graffiti picked.
+- **Fixed:** Windows Defender could take the launcher for a trojan. The launcher now downloads updates another way and carries a version, as other programs do.
+
 ## v0.7.2 (2026-12-08)
 
 - **Chat wraps:** a long line of chat, and the line you are typing, wraps at its words instead of running across the screen.

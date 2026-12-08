@@ -11,6 +11,12 @@ The ADX stream manager: music, voice lines and effects on CRI ADX streams.
 #include "../Files/SaveData.hpp"
 
 extern "C" int HostFast(void);   // host/device.cpp: a test runs faster than the clock (JSRF_FAST)
+// port: the songs the player put in custom/music (host/music.cpp). The mode is 0 off, 1 mixed with the game's, 2 only
+// them; 0 too while no song is ready. Song n is the music number 0x100 + n.
+extern "C" int HostCustomMusicMode(void);
+extern "C" int HostCustomMusicCount(void);
+extern "C" int HostCustomMusicPath(int n, char * path, int size);
+extern "C" int HostMusicSkip(void);   // host/input.cpp: Next song was pressed since the last asking
 
 extern ePLAYERCHARID someCharIdArray[24];
 extern char ** charNames[5];
@@ -18,7 +24,7 @@ extern char ** charNames[5];
 // Shuffle bags keep the game's existing section and stage pools, but use each
 // song once before reshuffling.  The last bag is the combined gameplay pool.
 struct MusicShuffleBag {
-	int songs[40];
+	int songs[512];   // port: the game's songs and up to 400 of the custom music
 	int count;
 	int next;
 	int last;   // the song drawn last, not drawn first again after a reshuffle
@@ -30,6 +36,13 @@ static int s_shuffleRequest = -1;   // the setMusic number it was chosen for
 
 static MusicShuffleBag s_chapterShuffleBags[11];
 static MusicShuffleBag s_allMusicShuffleBag;
+// port: the bags of the custom music's draws, the same places as the game's
+static MusicShuffleBag s_customChapterBags[11];
+static MusicShuffleBag s_customAllBag;
+static MusicShuffleBag s_customGarageBag;
+static const int CUSTOM_SONG = 0x100;     // the music number of custom song 0
+static const int CUSTOM_LIMIT = 400;      // the most custom songs a bag holds
+static const int GARAGE_RADIO = 0x6F;     // the request for the garage's own music (setGarageMusic)
 
 static int MusicShuffleMode() {
 	return g_SaveData.GetMusicShuffle();
@@ -45,6 +58,11 @@ static float ShuffleRandom() {
 	state ^= state >> 7;
 	state ^= state << 17;
 	return (float)(state >> 40) / (float)(1ull << 24);   // 0 to just under 1
+}
+
+// port: whether a song that ends is followed by another: the music shuffle is on, or the custom music is
+static int Shuffling() {
+	return MusicShuffleMode() != 0 || HostCustomMusicMode() != 0;
 }
 
 static int DrawShuffledSong(MusicShuffleBag * bag, const int * songs, int count) {
@@ -68,6 +86,21 @@ static int DrawShuffledSong(MusicShuffleBag * bag, const int * songs, int count)
 	return bag->last;
 }
 
+// port: a draw with the custom music: from the songs the game would draw from and the custom songs (mixed), or the
+// custom songs alone (only)
+static int PickCustomSong(MusicShuffleBag * bag, const int * songs, int count) {
+	int all[512], n = 0;
+	int mode = HostCustomMusicMode();
+	if (mode != 2) {   // mixed, or off since the draw was asked for (the setting changed, the songs went): the game's
+		for (int i = 0; i < count && n < 100; i++) all[n++] = songs[i];
+	}
+	int custom = mode != 0 ? HostCustomMusicCount() : 0;
+	if (custom > CUSTOM_LIMIT) custom = CUSTOM_LIMIT;
+	for (int i = 0; i < custom; i++) all[n++] = CUSTOM_SONG + i;
+	if (n == 0) return count > 0 ? songs[0] : 0x1E;
+	return DrawShuffledSong(bag, all, n);
+}
+
 static int PickRandomPoolSong(int pool) {
 	const RandomSongs * choice = &g_randomSongChoices[pool];
 	return DrawShuffledSong(&s_chapterShuffleBags[pool], choice->songs, choice->count);
@@ -79,7 +112,16 @@ static int PickStagePoolSong(int stage) {
 	return DrawShuffledSong(&s_chapterShuffleBags[3 + stage], songs, songs[0] == songs[1] ? 1 : 2);
 }
 
+static const int * AllMusicSongs(int * counted);
+
 static int PickAllMusicSong() {
+	int count;
+	const int * songs = AllMusicSongs(&count);
+	return DrawShuffledSong(&s_allMusicShuffleBag, songs, count);
+}
+
+// the songs of the pools and the stages, each once
+static const int * AllMusicSongs(int * counted) {
 	static int songs[40];
 	static int count;
 	if (count == 0) {
@@ -100,7 +142,8 @@ static int PickAllMusicSong() {
 			}
 		}
 	}
-	return DrawShuffledSong(&s_allMusicShuffleBag, songs, count);
+	*counted = count;
+	return songs;
 }
 
 // Address: 0x00115FC0
@@ -172,7 +215,7 @@ void CTrtADXStreamManagerXbox::UpdateSongFlag(int number) {
 	CTrtADXStreamManagerXbox * mgr = (CTrtADXStreamManagerXbox *)g_lpActMan->GetAction(eACTID_ADXSTREAMMANAGER);
 	if (mgr != NULL) {
 		int song = mgr->currentSongId;
-		if (song != -1 && song != 0 && song != 0x14 && song != 0x15 && (song < 0x1E || song >= 0x3C)
+		if (song != -1 && song != 0 && song != 0x14 && song != 0x15 && (song < 0x1E || (song >= 0x3C && song < CUSTOM_SONG))
 			&& number >= 0x1E && number < 0x3C) {
 			mgr->altSongFlag_MAYBE ^= 1;
 		}
@@ -619,10 +662,21 @@ void CTrtADXStreamManagerXbox::Play(AdxType type, int id) {
 	switch (type) {
 	case 0:
 	case ADXTYPE_MUSIC:
+		if (id >= CUSTOM_SONG) {
+			// port: a custom song: its path is the host's, one buffer for each stream, as it plays once when shuffled
+			static char customPaths[2][40];
+			char * path = customPaths[type & 1];
+			if (HostCustomMusicPath(id - CUSTOM_SONG, path, sizeof customPaths[0])) {
+				ADXT_SetLpFlg(this->handles[type], id == s_shuffleSong && Shuffling() ? 0 : 1);
+				ADXT_Stop(this->handles[type]);
+				ADXT_StartFname(this->handles[type], path);
+			}
+			break;
+		}
 		index = this->getAdxIndex(type, id);
 		if (index >= 0) {
 			// port: a song shuffle chose plays once, then UpdateStreamStates starts the next
-			ADXT_SetLpFlg(this->handles[type], id == s_shuffleSong && MusicShuffleMode() != 0 ? 0 : 1);
+			ADXT_SetLpFlg(this->handles[type], id == s_shuffleSong && Shuffling() ? 0 : 1);
 			ADXT_Stop(this->handles[type]);
 			ADXT_StartFname(this->handles[type], musicMapping[index].path);
 		}
@@ -694,9 +748,12 @@ void CTrtADXStreamManagerXbox::UpdateStreamStates() {
 		}
 	}
 	Sint32 stat = ADXT_GetStat(this->handles[this->musicAdxType]);
+	// port: Next song (N, the right stick's click: HostMusicSkip, host/input.cpp) ends a shuffled song now, as if it had
+	// played out; a song that is not a shuffle's draw (the title's, one picked in the garage) plays on
+	int skip = HostMusicSkip();
 	// port: the end of a shuffled song (it does not loop) starts the next one chosen for the same request
-	if (stat == 5 && this->otherMusicStarting == 0 && this->currentSongId >= 0 && this->currentSongId == s_shuffleSong &&
-	    MusicShuffleMode() != 0 && s_shuffleRequest >= 0) {
+	if ((stat == 5 || skip) && this->otherMusicStarting == 0 && this->currentSongId >= 0 && this->currentSongId == s_shuffleSong &&
+	    Shuffling() && s_shuffleRequest >= 0) {
 		this->musicState = 0;
 		this->currentSongId = -1;
 		this->sameSongAllowed_MAYBE = 1;
@@ -823,23 +880,44 @@ void setMusic(int id, UINT mode) {
 			StartJingle(id, mode);
 			return;
 		}
-		if (id < 100) {
+		if (id < 100 || id >= CUSTOM_SONG) {
 			mgr->sameSongAllowed_MAYBE = 0;
 		}
 		if (mgr->sameSongAllowed_MAYBE == 0 && id == mgr->currentSongId) {
 			return;
 		}
 		// port: in shuffle, the same request again while its song plays (after a respawn, a menu) keeps the song
-		if (MusicShuffleMode() != 0 && mgr->sameSongAllowed_MAYBE == 0 && id == s_shuffleRequest &&
+		if (Shuffling() && mgr->sameSongAllowed_MAYBE == 0 && id == s_shuffleRequest &&
 		    mgr->currentSongId >= 0 && mgr->currentSongId == s_shuffleSong) {
 			return;
 		}
 		mgr->UpdateSongFlag(id);
 		int song = id;
 		BOOL shuffled = FALSE;
-		if (id >= 100) {
+		int custom = id >= CUSTOM_SONG ? 0 : HostCustomMusicMode();   // port: 0 for a song the garage picked, as a stage's or a pool's draw uses the setting
+		if (id >= CUSTOM_SONG) {
+			// port: a custom song picked in the garage plays as a picked song does, looping
+		} else if (id == GARAGE_RADIO) {
+			// port: the garage's own music, with the custom music on: the game's radio songs 0x1E to 0x3B and the custom ones
+			int radio[30];
+			for (int i = 0; i < 30; i++) radio[i] = 0x1E + i;
+			song = PickCustomSong(&s_customGarageBag, radio, 30);
+			shuffled = TRUE;
+		} else if (id >= 100) {
 			int stage = id - 100;
-			if (MusicShuffleMode() == 2) {
+			if (custom != 0 && stage >= 0 && stage < 8) {
+				// port: the custom music is on: a draw of what the shuffle mode would, and the custom songs
+				if (MusicShuffleMode() == 2) {
+					int count;
+					const int * songs = AllMusicSongs(&count);
+					song = PickCustomSong(&s_customAllBag, songs, count);
+				} else {
+					int songs[2] = { g_stageSongs[stage].normal, g_stageSongs[stage].alternative };
+					if (songs[1] < 0) songs[1] = songs[0];
+					song = PickCustomSong(&s_customChapterBags[3 + stage], songs, songs[0] == songs[1] ? 1 : 2);
+				}
+				shuffled = TRUE;
+			} else if (MusicShuffleMode() == 2) {
 				song = PickAllMusicSong();
 				shuffled = TRUE;
 			} else if (MusicShuffleMode() == 1 && stage >= 0 && stage < 8) {
@@ -860,7 +938,16 @@ void setMusic(int id, UINT mode) {
 			mgr->sameSongAllowed_MAYBE = 0;
 		} else if (id >= 0x50) {
 			int choice = id - 0x50;
-			if (MusicShuffleMode() == 2) {
+			if (custom != 0 && choice >= 0 && choice < 3) {
+				if (MusicShuffleMode() == 2) {
+					int count;
+					const int * songs = AllMusicSongs(&count);
+					song = PickCustomSong(&s_customAllBag, songs, count);
+				} else {
+					song = PickCustomSong(&s_customChapterBags[choice], g_randomSongChoices[choice].songs, (int)g_randomSongChoices[choice].count);
+				}
+				shuffled = TRUE;
+			} else if (MusicShuffleMode() == 2) {
 				song = PickAllMusicSong();
 				shuffled = TRUE;
 			} else if (MusicShuffleMode() == 1 && choice >= 0 && choice < 3) {
@@ -891,6 +978,22 @@ void setMusic(int id, UINT mode) {
 		mgr->SetWaitPlayStart((AdxType)mgr->musicAdxType, TRUE);
 		mgr->Play((AdxType)mgr->musicAdxType, song);
 	}
+}
+
+// port: the garage's own music, the song saved as the garage's (the one picked on its music page, 0x1E until one is):
+// with the custom music off, as the game does; a custom song picked is played as picked; else, with it mixed in, the
+// default song 0x1E is the radio (a draw of the game's songs and the custom ones), and with only it a game song is
+// too. A game song picked, with the custom music mixed in, plays as picked.
+void setGarageMusic(int id) {
+	int mode = HostCustomMusicMode();
+	char path[40];
+	if (id >= CUSTOM_SONG && (mode == 0 || !HostCustomMusicPath(id - CUSTOM_SONG, path, sizeof path))) {
+		id = 0x1E;   // the song is not there (any more): the default
+		if (mode != 0) id = GARAGE_RADIO;
+	} else if (mode != 0 && id < CUSTOM_SONG && (mode == 2 || id == 0x1E)) {
+		id = GARAGE_RADIO;
+	}
+	setMusic(id, 0);
 }
 
 // Address: 0x00116F50

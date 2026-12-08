@@ -80,7 +80,7 @@ extern "C" int HostNetChatLine(int line, char * text, int size, float * alpha);
 extern "C" int HostNetCode(char * text, int size);
 static const float NET_CHAT_WIDTH = 250.0f;   // of the 640 the picture is wide
 static void NetChatText() {
-	char text[128];
+	char text[256];
 	float alpha, y = 404.0f;
 	// the world's name and how many are in it, on the pause screen. In the middle of the picture at any shape (drawn
 	// before the chat's side is forced: the chat keeps to the window's left edge)
@@ -93,17 +93,18 @@ static void NetChatText() {
 	}
 	HostForceHudSide(-1);
 	for (int line = 0; line < 8 && y > 200.0f; line++) {
-		if (!HostNetChatLine(line, text, sizeof text, &alpha)) {
+		int got = HostNetChatLine(line, text, sizeof text, &alpha);
+		if (!got) {
 			if (line == 0) continue;
 			break;
 		}
 		DWORD colour = ((DWORD)(alpha * 255.0f) << 24) | (line == 0 ? 0xFFA000 : 0xFFFFFF);
 		// a long line is wrapped at its spaces to the chat's width (a word wider than that is cut): its rows are
 		// found from the top, and drawn from the last up, as the lines are
-		char rows[6][128];
+		char rows[8][256];
 		int count = 0;
 		char * rest = text;
-		while (*rest != 0 && count < 6) {
+		while (*rest != 0 && count < 8) {
 			int length = (int)strlen(rest), fit = length;
 			char held = 0;
 			for (;;) {
@@ -121,6 +122,12 @@ static void NetChatText() {
 			count++;
 			rest += fit;
 			while (*rest == ' ') rest++;
+		}
+		// the typed line's cursor, its last character, is wrapped with the line whether it is shown or not (2: not
+		// shown), so the rows do not change as it blinks
+		if (got == 2 && count > 0) {
+			size_t last = strlen(rows[count - 1]);
+			if (last > 0) rows[count - 1][last - 1] = 0;
 		}
 		for (int row = count - 1; row >= 0; row--) {
 			drawText(24.0f, y, 1.1f, colour, 0.5f, 0.5f, rows[row]);

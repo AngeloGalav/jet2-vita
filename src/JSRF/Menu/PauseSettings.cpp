@@ -26,15 +26,15 @@ extern "C" unsigned long HostFrameNumber(void);   // host/device.cpp
 // The settings by number: vibration, music volume, effect volume, music shuffle, resolution, fullscreen, then the
 // launcher's graphics settings (GRAPHICS on, host/window.cpp's numbers after it): update rate, draw distance, object
 // draw distance, visibility list, fog, anisotropic filtering, anti-aliasing, render scale, vsync, HDR and how bright its
-// white is, freelook, the camera mode, the mouse's sensitivity and the sound's HRTF. They are shown in
-// s_order: the original's three, the music shuffle and the HRTF, the camera's three, then the display and graphics ones (the
+// white is, freelook, the camera mode, the mouse's sensitivity, the sound's HRTF and the custom music. They are shown in
+// s_order: the original's three, the music shuffle, the HRTF and the custom music, the camera's three, then the display and graphics ones (the
 // rows from SEE_THROUGH on show the game behind them; those from DISPLAY on are the third group, the launcher's Display
 // page in its order, and from QUALITY on the fourth, the page's second half).
-static const int ITEMS = 21, GRAPHICS = 6, SEE_THROUGH = 5, DISPLAY = 8, QUALITY = 15, HDR_WHITE = GRAPHICS + 10, MOUSE_SENS = GRAPHICS + 13;
-static const int s_order[ITEMS] = { 0, 1, 2, 3, 20, 17, 18, 19, 5, 4, 13, 6, 14, 15, HDR_WHITE, 12, 11, 7, 8, 9, 10 };
+static const int ITEMS = 22, GRAPHICS = 6, SEE_THROUGH = 6, DISPLAY = 9, QUALITY = 16, HDR_WHITE = GRAPHICS + 10, MOUSE_SENS = GRAPHICS + 13;
+static const int s_order[ITEMS] = { 0, 1, 2, 3, 20, 21, 17, 18, 19, 5, 4, 13, 6, 14, 15, HDR_WHITE, 12, 11, 7, 8, 9, 10 };
 static const char * s_graphicsNames[ITEMS - GRAPHICS] = {
 	"Update Rate", "Draw Distance", "Object Draw Distance", "Draw Whole Stage", "Fog", "Anisotropic Filtering",
-	"Anti-aliasing", "Render Scale", "VSync", "HDR", "HDR Brightness", "Freelook", "Camera Mode", "Mouse Sensitivity", "HRTF"
+	"Anti-aliasing", "Render Scale", "VSync", "HDR", "HDR Brightness", "Freelook", "Camera Mode", "Mouse Sensitivity", "HRTF", "Custom Music"
 };
 static BOOL s_open;
 static int s_selected;   // a row of s_order
@@ -214,7 +214,7 @@ void PauseSettingsOverlay() {
 	Text(90.0f, 60.0f, 0xFFFFFFFF, 0.9f, "Settings");
 	for (int row = 0; row < ITEMS; row++) {
 		int i = s_order[row];
-		float y = 90.0f + row * 16.0f + (row >= SEE_THROUGH ? 8.0f : 0.0f) + (row >= DISPLAY ? 8.0f : 0.0f) + (row >= QUALITY ? 8.0f : 0.0f);
+		float y = 90.0f + row * 15.5f + (row >= SEE_THROUGH ? 8.0f : 0.0f) + (row >= DISPLAY ? 8.0f : 0.0f) + (row >= QUALITY ? 8.0f : 0.0f);
 		DWORD colour = row == s_selected ? 0xFFFFA000 : 0xFFFFFFFF;
 		if (i >= GRAPHICS && HostGraphicsLocked(i - GRAPHICS)) colour = (colour & 0x00FFFFFF) | 0x60000000;
 		const char * name = i < GRAPHICS ? g_optionsPageNames[g_Language.Get()][i] : s_graphicsNames[i - GRAPHICS];

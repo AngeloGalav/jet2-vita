@@ -155,6 +155,7 @@ static void ReadOptions() {
 		else if (!strcmp(line, "renderscale")) g_options.renderScale = value;
 		else if (!strcmp(line, "vsync")) g_options.vsync = value != 0;
 		else if (!strcmp(line, "hrtf")) g_options.hrtf = value != 0;
+		else if (!strcmp(line, "custommusic")) g_options.customMusic = std::clamp(value, 0, 2);
 		else if (!strcmp(line, "language")) g_options.language = value;
 		else if (!strcmp(line, "nofog")) g_options.noFog = value != 0;
 		else if (!strcmp(line, "anisotropy")) g_options.anisotropy = value;
@@ -214,12 +215,22 @@ static void ReadOptions() {
 		g_options.vsync = false;
 		g_options.hdr = false;
 		g_options.hrtf = true;
+		g_options.customMusic = 0;
 		g_options.language = -1;
 	}
 #ifndef _WIN64
 	// Classic mode remains on D3D11, so it does not depend on the 64-bit Vulkan compiler runtime.
 	g_options.vulkan = g_options.d3d12 = false;
 #endif
+	// custom music: its songs are looked for from the start, so they are ready for the first radio song (host/music.cpp)
+	void HostCustomMusicStart();
+	if (g_options.customMusic && !g_options.authentic) HostCustomMusicStart();
+}
+
+// The custom music setting (host/music.cpp): 0 off, 1 mixed, 2 only; always off in Classic
+extern "C" int HostCustomMusicSetting(void) {
+	ReadOptions();
+	return g_options.authentic ? 0 : g_options.customMusic;
 }
 
 // The object draw distance, for the game's culling: the factor its distances are multiplied by, the units over the
@@ -413,7 +424,7 @@ static void SetIniValue(const char * key, int value) {
 // with the list off), 4 fog, 5 anisotropic filtering, 6 anti-aliasing,
 // 7 render scale, 8 vsync, 9 HDR, 10 HDR's white; and the Game page's camera: 11 freelook (the right stick's and the
 // mouse's), 12 the camera mode (what the mouse turns: Free the camera alone, Locked the skater with it), 13 the
-// mouse's sensitivity; and 14 the sound's HRTF (host/sound.cpp). Each takes effect at once and is written to jsrf.ini. Classic fixes them all.
+// mouse's sensitivity; 14 the sound's HRTF (host/sound.cpp); and 15 the custom music (Off, Mixed, Only: host/music.cpp). Each takes effect at once and is written to jsrf.ini. Classic fixes them all.
 static const int s_anisotropies[] = { 1, 2, 4, 8, 16 };
 static const int s_samples[] = { 1, 2, 4, 8 };
 static const int s_scales[] = { 50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400 };
@@ -517,6 +528,10 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		g_options.hrtf = !g_options.hrtf;
 		SetIniValue("hrtf", g_options.hrtf);
 		break;
+	case 15:
+		g_options.customMusic = (g_options.customMusic + direction + 3) % 3;
+		SetIniValue("custommusic", g_options.customMusic);
+		break;
 	}
 }
 
@@ -552,6 +567,7 @@ extern "C" void HostGraphicsText(int item, char * text, int size) {
 	case 12: snprintf(text, size, g_options.mouseLook == 2 ? "Locked" : g_options.mouseLook == 1 ? "Free" : "Off"); break;
 	case 13: snprintf(text, size, "%d%%", g_options.mouseSens); break;
 	case 14: snprintf(text, size, g_options.hrtf ? "On" : "Off"); break;
+	case 15: snprintf(text, size, g_options.customMusic == 2 ? "Only" : g_options.customMusic == 1 ? "Mixed" : "Off"); break;
 	default: text[0] = 0;
 	}
 }
