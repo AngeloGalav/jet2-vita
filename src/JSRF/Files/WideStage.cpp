@@ -5,8 +5,8 @@
 #include "../Stage/CSysColiManager.hpp"
 #include "../Stage/CSysTagManager.hpp"
 
-static bool Fits(UINT off, unsigned long long bytes, UINT size) {
-	return off <= size && bytes <= (unsigned long long)(size - off);
+static bool Fits(UINT off, UINT64 bytes, UINT size) {
+	return off <= size && bytes <= (UINT64)(size - off);
 }
 
 static int IndexOf(const UINT * table, UINT count, UINT off) {
@@ -57,11 +57,11 @@ CollisionTreeNode * LoadCollisionTree(void * block, UINT size) {
 		s->vertexCnt = 0;
 		s->triangles = NULL;
 		s->triangleCnt = 0;
-		if (d->vertices != 0 && Fits(d->vertices, (unsigned long long)d->vertexCnt * sizeof(D3DVECTOR), size)) {
+		if (d->vertices != 0 && Fits(d->vertices, (UINT64)d->vertexCnt * sizeof(D3DVECTOR), size)) {
 			s->vertices = (D3DVECTOR *)(base + d->vertices);
 			s->vertexCnt = d->vertexCnt;
 		}
-		if (d->triangles != 0 && Fits(d->triangles, (unsigned long long)d->triangleCnt * sizeof(ObjectModelTriangle), size)) {
+		if (d->triangles != 0 && Fits(d->triangles, (UINT64)d->triangleCnt * sizeof(ObjectModelTriangle), size)) {
 			s->triangles = (ObjectModelTriangle *)(base + d->triangles);
 			s->triangleCnt = d->triangleCnt;
 		}
@@ -103,7 +103,7 @@ TagData * LoadTagRecord(void * block, UINT size) {
 	t->position.z = d->position[2];
 	t->type = (eTAGTYPE)d->type;
 	t->idInMssnDat = d->idInMssnDat;
-	if (d->marks != 0 && Fits(d->marks, (unsigned long long)d->markCount * sizeof(TagMarkSource), size)) {
+	if (d->marks != 0 && Fits(d->marks, (UINT64)d->markCount * sizeof(TagMarkSource), size)) {
 		t->marks.offset.p = base + d->marks;
 		t->marks.count = d->markCount;
 	}
@@ -118,7 +118,7 @@ ObjectGrindPathFile * LoadGrindPathRecord(void * block, UINT size) {
 	r->nodes = NULL;
 	r->nodeCnt = 0;
 	r->flags = d->flags;
-	if (d->nodes != 0 && Fits(d->nodes, (unsigned long long)d->nodeCnt * sizeof(GrindPathNode), size)) {
+	if (d->nodes != 0 && Fits(d->nodes, (UINT64)d->nodeCnt * sizeof(GrindPathNode), size)) {
 		r->nodes = (GrindPathNode *)(base + d->nodes);
 		r->nodeCnt = d->nodeCnt;
 	}
