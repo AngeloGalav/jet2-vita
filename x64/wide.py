@@ -1682,6 +1682,7 @@ WIDE = {
     'JSRF/Player/CPlayer.cpp': [
         ('		DWORD value = g_lpActMan->GetGlobal((eGLOBAL)g);',
          '		DWORD value = g_lpActMan->GetGlobalPointer((eGLOBAL)g) ? 1 : g_lpActMan->GetGlobal((eGLOBAL)g);'),
+    ],
     # CRI, the audio streaming library: pointers kept in integers, declared as pointers (tools/widecheck.py CRI/)
     'CRI/adx_baif.c': [
         ('data = (Uint8 *)ofst + (Uint32)p;', 'data = p + ofst;'),
