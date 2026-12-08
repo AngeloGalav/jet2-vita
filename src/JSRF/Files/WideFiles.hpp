@@ -231,4 +231,181 @@ private:
 };
 // ---- END model files ------------------------------------------------------------------------
 
+// ---- BEGIN stage file (StageBin.cpp; WideFiles.cpp StageBuilt) ------------------------------------
+// StgNN_.bin. A header of offsets from the start of the file, then three sections it names:
+//   collisions (offsets from the section's start), rails (from the rails' start; shared records),
+//   visuals (from the visuals' start). Offsets are 32-bit, the file's; the game's records are made from them.
+struct StageHeaderDisc {
+	UINT collisions;          // 0x00, offset of the collisions
+	UINT unused04;            // 0x04
+	UINT rails;               // 0x08, offset of the rails
+	UINT railOffsetLimit;     // 0x0C, an offset below this in a rail record is one not yet relocated
+	UINT visuals;             // 0x10, offset of the visuals
+	UINT unused14;            // 0x14
+	UINT modelCount;          // 0x18
+	UINT groupModelSets[33];  // 0x1C
+};
+static_assert(sizeof(StageHeaderDisc) == 0xA0, "StageHeaderDisc");
+static_assert(offsetof(StageHeaderDisc, rails) == 0x08, "StageHeaderDisc rails");
+static_assert(offsetof(StageHeaderDisc, railOffsetLimit) == 0x0C, "StageHeaderDisc railOffsetLimit");
+static_assert(offsetof(StageHeaderDisc, visuals) == 0x10, "StageHeaderDisc visuals");
+static_assert(offsetof(StageHeaderDisc, modelCount) == 0x18, "StageHeaderDisc modelCount");
+static_assert(offsetof(StageHeaderDisc, groupModelSets) == 0x1C, "StageHeaderDisc groupModelSets");
+
+// Collisions: the game's Collisions (a header of 0x20 bytes), then count sets (CollisionModelGroup),
+// each of groupCount models (CollisionModel). All offsets from the start of the collisions section.
+// A model's vertices (3 floats each, vertexCount of them) and triangles (CollisionTriangleDisc,
+// triangleCount of them) are plain numbers; a zero offset is no array. Sets may share an array only
+// when it is empty (groupCount 0).
+struct CollisionsDisc {
+	UINT sets;       // 0x00, offset of the sets, 0: none
+	UINT count;      // 0x04, number of sets
+	UINT pad08[6];   // 0x08, not read by the game
+};
+static_assert(sizeof(CollisionsDisc) == 0x20, "CollisionsDisc");
+static_assert(offsetof(CollisionsDisc, count) == 0x04, "CollisionsDisc count");
+struct CollisionModelGroupDisc {
+	float bounds[6];   // 0x00, min xyz, max xyz
+	UINT  models;      // 0x18, offset of groupCount CollisionModelDisc, 0: none
+	UINT  modelCount;  // 0x1C
+};
+static_assert(sizeof(CollisionModelGroupDisc) == 0x20, "CollisionModelGroupDisc");
+static_assert(offsetof(CollisionModelGroupDisc, models) == 0x18, "CollisionModelGroupDisc models");
+struct CollisionModelDisc {
+	float bounds[6];      // 0x00
+	float transform[16];  // 0x18
+	UINT  vertices;       // 0x58, offset of vertexCount vertices of 12 bytes, 0: none
+	UINT  vertexCount;    // 0x5C
+	UINT  triangles;      // 0x60, offset of triangleCount triangles of 8 bytes, 0: none
+	UINT  triangleCount;  // 0x64
+	UINT  unused68;       // 0x68
+	UINT  unused6C;       // 0x6C
+};
+static_assert(sizeof(CollisionModelDisc) == 0x70, "CollisionModelDisc");
+static_assert(offsetof(CollisionModelDisc, transform) == 0x18, "CollisionModelDisc transform");
+static_assert(offsetof(CollisionModelDisc, vertices) == 0x58, "CollisionModelDisc vertices");
+static_assert(offsetof(CollisionModelDisc, triangles) == 0x60, "CollisionModelDisc triangles");
+struct CollisionTriangleDisc {
+	UINT vertexIndices;  // 0x00, three 10-bit indices
+	UINT flags;          // 0x04
+};
+static_assert(sizeof(CollisionTriangleDisc) == 8, "CollisionTriangleDisc");
+
+// Rails: a word, the offset of 0x400 lists (the 32x32 cells of the 128-unit grid), each the offset of an
+// array of count offsets of grind paths. Offsets from the start of the rails section. A path (0x24
+// bytes) is shared by every list whose cell it crosses; its nodes (0x18 bytes, nodeCount of them) are
+// plain numbers. The lists of cells with no path point at one shared empty array (count 0).
+struct RailsDisc {
+	UINT lists;  // 0x00, offset of 0x400 RailListDisc
+};
+static_assert(sizeof(RailsDisc) == 4, "RailsDisc");
+struct RailListDisc {
+	UINT items;  // 0x00, offset of count offsets of GrindPathDisc, 0: none
+	UINT count;  // 0x04
+};
+static_assert(sizeof(RailListDisc) == 8, "RailListDisc");
+struct GrindPathDisc {
+	UINT  nodes;      // 0x00, offset of nodeCount GrindPathNodeDisc
+	UINT  nodeCount;  // 0x04
+	UINT  flags;      // 0x08, bit 0: a point rail, bit 1: a wall
+	float bounds[6];  // 0x0C
+};
+static_assert(sizeof(GrindPathDisc) == 0x24, "GrindPathDisc");
+static_assert(offsetof(GrindPathDisc, flags) == 0x08, "GrindPathDisc flags");
+static_assert(offsetof(GrindPathDisc, bounds) == 0x0C, "GrindPathDisc bounds");
+struct GrindPathNodeDisc {
+	float pos[3];     // 0x00
+	float normal[3];  // 0x0C
+};
+static_assert(sizeof(GrindPathNodeDisc) == 0x18, "GrindPathNodeDisc");
+
+// Visuals: the offset of count object groups and of count regions, and the count; offsets from the start of
+// the visuals section. A group is the offset of its objects (0x50 bytes each, plain numbers: the game
+// reads and never writes them) and their count. A region (0x154 bytes) has six offsets of arrays of
+// plain numbers, each with a count (the first of subs, visible, directionZones, colourZones,
+// colourZones2, lightZones are not guarded: an array of count 0 may have any offset).
+struct VisualsDisc {
+	UINT groups;   // 0x00
+	UINT regions;  // 0x04
+	UINT count;    // 0x08
+};
+static_assert(sizeof(VisualsDisc) == 0x0C, "VisualsDisc");
+struct ObjectGroupDisc {
+	UINT objects;  // 0x00, offset of count StageObjectDisc
+	UINT count;    // 0x04
+};
+static_assert(sizeof(ObjectGroupDisc) == 8, "ObjectGroupDisc");
+struct StageObjectDisc {
+	float matrix[16];       // 0x00
+	int   model;            // 0x40
+	int   type;             // 0x44
+	UINT  unused48;         // 0x48
+	float modelValue;       // 0x4C
+};
+static_assert(sizeof(StageObjectDisc) == 0x50, "StageObjectDisc");
+struct StageVisualDisc {
+	float bounds[36];            // 0x00, 12 vectors
+	UINT  subs;                  // 0x90, offset of subCount sub-regions of 0x90 bytes (12 vectors)
+	UINT  subCount;              // 0x94
+	UINT  visible;               // 0x98, offset of visibleCount region numbers
+	UINT  visibleCount;          // 0x9C
+	float direction[3];          // 0xA0
+	UINT  colour;                // 0xAC
+	UINT  specular1;             // 0xB0
+	UINT  colour2;               // 0xB4
+	UINT  specular2;             // 0xB8
+	float direction2[3];         // 0xBC
+	UINT  lightColour;           // 0xC8
+	UINT  ambient;               // 0xCC
+	float value;                 // 0xD0
+	UINT  fogEnable;             // 0xD4
+	UINT  fog[3];                // 0xD8
+	float fogDensity;            // 0xE4
+	UINT  key100Index;           // 0xE8
+	UINT  key101Index;           // 0xEC
+	UINT  directionZones;        // 0xF0, offset of directionZoneCount zones of 0x30 bytes
+	UINT  directionZoneCount;    // 0xF4
+	UINT  colourZones;           // 0xF8, offset of colourZoneCount zones of 0x40 bytes
+	UINT  colourZoneCount;       // 0xFC
+	UINT  colourZones2;          // 0x100, offset of colourZoneCount2 zones of 0x40 bytes
+	UINT  colourZoneCount2;      // 0x104
+	UINT  lightZones;            // 0x108, offset of lightZoneCount zones of 0x80 bytes
+	UINT  lightZoneCount;        // 0x10C
+	UINT  missionValue;          // 0x110
+	BYTE  pad114[0x40];          // 0x114
+};
+static_assert(sizeof(StageVisualDisc) == 0x154, "StageVisualDisc");
+static_assert(offsetof(StageVisualDisc, subs) == 0x90, "StageVisualDisc subs");
+static_assert(offsetof(StageVisualDisc, visible) == 0x98, "StageVisualDisc visible");
+static_assert(offsetof(StageVisualDisc, direction) == 0xA0, "StageVisualDisc direction");
+static_assert(offsetof(StageVisualDisc, colour) == 0xAC, "StageVisualDisc colour");
+static_assert(offsetof(StageVisualDisc, direction2) == 0xBC, "StageVisualDisc direction2");
+static_assert(offsetof(StageVisualDisc, value) == 0xD0, "StageVisualDisc value");
+static_assert(offsetof(StageVisualDisc, fog) == 0xD8, "StageVisualDisc fog");
+static_assert(offsetof(StageVisualDisc, key100Index) == 0xE8, "StageVisualDisc key100Index");
+static_assert(offsetof(StageVisualDisc, directionZones) == 0xF0, "StageVisualDisc directionZones");
+static_assert(offsetof(StageVisualDisc, colourZones) == 0xF8, "StageVisualDisc colourZones");
+static_assert(offsetof(StageVisualDisc, colourZones2) == 0x100, "StageVisualDisc colourZones2");
+static_assert(offsetof(StageVisualDisc, lightZones) == 0x108, "StageVisualDisc lightZones");
+static_assert(offsetof(StageVisualDisc, missionValue) == 0x110, "StageVisualDisc missionValue");
+static_assert(offsetof(StageVisualDisc, pad114) == 0x114, "StageVisualDisc pad114");
+
+// The game's records of the stage file (a Collisions, the GrindPathGroup of every cell with the
+// GrindPath records they point to, a StageVisuals with its groups and regions), made from the
+// file's without changing it. The plain-number arrays (vertices, triangles, nodes, objects, sub-regions,
+// visible lists, zones) are the file's own, in the block that stays loaded for as long as this object
+// lives. A shared path is built once.
+struct StageBuilt {
+	struct Collisions *     collisions;
+	struct GrindPathGroup * railLists;   // the cells; the address of this member is what the grind path list's header is
+	struct StageVisuals *   visuals;
+	StageBuilt(const void * file);
+	~StageBuilt();
+private:
+	BYTE * blocks[3];
+	StageBuilt(const StageBuilt &);
+	StageBuilt & operator=(const StageBuilt &);
+};
+// ---- END stage file -------------------------------------------------------------------------
+
 #endif

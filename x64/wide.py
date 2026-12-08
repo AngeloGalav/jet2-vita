@@ -1848,6 +1848,62 @@ WIDE = {
          '\t\t\tif (node->textures != NULL) {'),
         ('RelocateEntries(data);\n\t\t\t\t\tthis->textureAnims[i][k] = (short *)data;',
          'this->textureAnims[i][k] = (short *)WideLoadMotion((const MotionDisc *)data);'),
+        (
+         '\tthis->collisions = (StageCollisions *)((BYTE *)stgBinBuf + this->fileBuf->collisions);\n'
+         '\tif (this->collisions->sets.o != 0) {\n'
+         '\t\tthis->collisions->sets.o += (UINT)this->collisions;\n'
+         '\t\tfor (i = 0; i < this->collisions->count; i++) {\n'
+         '\t\t\tUINT groups = ((CollisionSet *)this->collisions->sets.p)[i].groups.o;\n'
+         '\t\t\tif (groups != 0) {\n'
+         '\t\t\t\t((CollisionSet *)this->collisions->sets.p)[i].groups.p = (BYTE *)this->collisions + groups;\n'
+         '\t\t\t\tfor (UINT j = 0; j < ((CollisionSet *)this->collisions->sets.p)[i].groupCount; j++) {\n'
+         '\t\t\t\t\tUINT offset = ((CollisionGroup *)((CollisionSet *)this->collisions->sets.p)[i].groups.p)[j].vertices.o;\n'
+         '\t\t\t\t\tif (offset != 0) {\n'
+         '\t\t\t\t\t\tCollisionGroup * groupList = (CollisionGroup *)((CollisionSet *)this->collisions->sets.p)[i].groups.p;\n'
+         '\t\t\t\t\t\tgroupList[j].vertices.p = (BYTE *)this->collisions + offset;\n'
+         '\t\t\t\t\t}\n'
+         '\t\t\t\t\toffset = ((CollisionGroup *)((CollisionSet *)this->collisions->sets.p)[i].groups.p)[j].edges.o;\n'
+         '\t\t\t\t\tif (offset != 0) {\n'
+         '\t\t\t\t\t\t((CollisionGroup *)((CollisionSet *)this->collisions->sets.p)[i].groups.p)[j].edges.p = (BYTE *)this->collisions + offset;\n'
+         '\t\t\t\t\t}\n'
+         '\t\t\t\t}\n'
+         '\t\t\t}\n'
+         '\t\t}\n'
+         '\t}\n'
+         '\tthis->fileRails = (StageRails *)((BYTE *)stgBinBuf + this->fileBuf->rails);\n'
+         '\tthis->fileRails->lists.o += (UINT)this->fileRails;\n'
+         '\tfor (i = 0; i < 0x400; i++) {\n'
+         '\t\tUINT offset = ((RailList *)this->fileRails->lists.p)[i].items.o;\n'
+         '\t\tif (offset != 0) {\n'
+         '\t\t\t((RailList *)this->fileRails->lists.p)[i].items.p = (BYTE *)this->fileRails + offset;\n'
+         '\t\t\tOffPtr * items = (OffPtr *)((RailList *)this->fileRails->lists.p)[i].items.p;\n'
+         '\t\t\tfor (UINT j = 0; j < ((RailList *)this->fileRails->lists.p)[i].count; j++) {\n'
+         '\t\t\t\titems[j].o += (UINT)this->fileRails;\n'
+         '\t\t\t\tOffPtr * item = (OffPtr *)items[j].p;\n'
+         '\t\t\t\tif (item->o < this->fileBuf->railOffsetLimit) {\n'
+         '\t\t\t\t\tRELOCATE(item, this->fileRails);\n'
+         '\t\t\t\t}\n'
+         '\t\t\t}\n'
+         '\t\t}\n'
+         '\t}\n'
+         '\tthis->fileVisuals = (StageVisuals *)((BYTE *)stgBinBuf + this->fileBuf->visuals);\n'
+         '\tthis->fileVisuals->groups.o += (UINT)this->fileVisuals;\n'
+         '\tthis->fileVisuals->regions.o += (UINT)this->fileVisuals;\n'
+         '\tfor (i = 0; i < this->fileVisuals->count; i++) {\n'
+         '\t\t((StageObjectGroup *)this->fileVisuals->groups.p)[i].objects.o += (UINT)this->fileVisuals;\n'
+         '\t\tREGIONS(this->fileVisuals)[i].subs.o += (UINT)this->fileVisuals;\n'
+         '\t\tREGIONS(this->fileVisuals)[i].visible.o += (UINT)this->fileVisuals;\n'
+         '\t\tREGIONS(this->fileVisuals)[i].directionZones.o += (UINT)this->fileVisuals;\n'
+         '\t\tREGIONS(this->fileVisuals)[i].colourZones.o += (UINT)this->fileVisuals;\n'
+         '\t\tREGIONS(this->fileVisuals)[i].colourZones2.o += (UINT)this->fileVisuals;\n'
+         '\t\tREGIONS(this->fileVisuals)[i].lightZones.o += (UINT)this->fileVisuals;\n'
+         '\t}\n',
+         '\tthis->built = new StageBuilt(stgBinBuf);\n'
+         '\tthis->collisions = this->built->collisions;\n'
+         '\tthis->fileRails = &this->built->railLists;\n'
+         '\tthis->fileVisuals = this->built->visuals;\n'),
+        ('\tif (this->modelSets != NULL) {\n\t\toperator delete(this->modelSets);\n\t}\n}\n',
+         '\tif (this->modelSets != NULL) {\n\t\toperator delete(this->modelSets);\n\t}\n\tdelete this->built;\n}\n'),
     ],
     # the file formats read through their Disc layouts (JSRF/Files/WideFiles.hpp)
     'JSRF/Core/CTextureSlots.cpp': [
@@ -1883,6 +1939,55 @@ WIDE = {
          '#include "../Files/WideFiles.hpp"   // ModelNodes: the nodes of a model file as the game\'s own records\n'),
         ('void __stdcall RelocateEntries(void * file);',
          'void __stdcall RelocateEntries(void * file);\n#include "../Files/WideFiles.hpp"'),
+        ('// Collision data (StageBin::collisions)\n'
+         'struct CollisionGroup {\n'
+         '\tBYTE   pad_0x00[0x58];\n'
+         '\tOffPtr vertices; // 0x58\n'
+         '\tDWORD  unused_0x5C;\n'
+         '\tOffPtr edges;    // 0x60\n'
+         '\tBYTE   pad_0x64[0x0C];\n'
+         '};\n'
+         'struct CollisionSet {\n'
+         '\tBYTE   pad_0x00[0x18];\n'
+         '\tOffPtr groups;     // 0x18, CollisionGroup[]\n'
+         '\tUINT   groupCount; // 0x1C\n'
+         '};\n'
+         'struct StageCollisions {\n'
+         '\tOffPtr sets;  // CollisionSet[]\n'
+         '\tUINT   count;\n'
+         '};\n'
+         '\n'
+         '// Rails (StageBin::fileRails): 0x400 lists of offsets to items\n'
+         'struct RailList {\n'
+         '\tOffPtr items; // OffPtr[]\n'
+         '\tUINT   count;\n'
+         '};\n'
+         'struct StageRails {\n'
+         '\tOffPtr lists; // RailList[0x400]\n'
+         '};\n',
+         '// The stage file is read through its own layout (WideFiles.hpp) and StageBuilt makes the game\'s records of it:\n'
+         '// the collisions are a Collisions and the rails the GrindPathGroup of every cell (CSysColiManager.hpp), the visuals\n'
+         '// the structures below. A pointer to an array of plain numbers of the file is a StagePointer.\n'
+         'struct Collisions;\n'
+         'struct GrindPathGroup;\n'
+         'struct StagePointer {\n'
+         '\tvoid * p;\n'
+         '};\n'),
+        ('\tOffPtr objects; // StageObject[]\n', '\tStagePointer objects; // StageObject[]\n'),
+        ('\tOffPtr    subs;           // 0x90, 0x90 bytes each\n', '\tStagePointer subs;        // 0x90, 0x90 bytes each\n'),
+        ('\tOffPtr    visible;        // 0x98, UINT[]: regions visible from here\n', '\tStagePointer visible;     // 0x98, UINT[]: regions visible from here\n'),
+        ('\tOffPtr    directionZones; // 0xF0, DirectionZone[]\n', '\tStagePointer directionZones; // 0xF0, DirectionZone[]\n'),
+        ('\tOffPtr    colourZones;    // 0xF8, ColourZone[]\n', '\tStagePointer colourZones; // 0xF8, ColourZone[]\n'),
+        ('\tOffPtr    colourZones2;   // 0x100, ColourZone[]\n', '\tStagePointer colourZones2; // 0x100, ColourZone[]\n'),
+        ('\tOffPtr    lightZones;     // 0x108, LightZone[]\n', '\tStagePointer lightZones;  // 0x108, LightZone[]\n'),
+        ('\tOffPtr groups;  // StageObjectGroup[count]\n\tOffPtr regions; // StageVisual[count]\n',
+         '\tStagePointer groups;  // StageObjectGroup[count]\n\tStagePointer regions; // StageVisual[count]\n'),
+        ('\tStageCollisions * collisions;   // 0x08\n', '\tCollisions *      collisions;   // 0x08, StageBuilt::collisions\n'),
+        ('\tStageRails *      fileRails;    // 0x0C\n', '\tGrindPathGroup * * fileRails;   // 0x0C, the address of StageBuilt::railLists\n'),
+        ('\tStageBinFile *    fileBuf;           // 0xC48\n',
+         '\tStageBinFile *    fileBuf;           // 0xC48\n\tstruct StageBuilt * built;           // the records made of the file\'s (WideFiles.hpp)\n'),
+        ('\tStageCollisions * GetCollisions() { return this->collisions; }', '\tCollisions * GetCollisions() { return this->collisions; }'),
+        ('\tStageRails * GetRails() { return this->fileRails; }', '\tGrindPathGroup * __ptr32 * GetRails() { return this->fileRails; }'),
     ],
     'JSRF/Effect/EffectModels.cpp': [
         ('#include "EffectView.hpp"\n', '#include "EffectView.hpp"\n#include "../Files/WideFiles.hpp"   // EFFECT_FILE_STRIDE, EFFECT_FILE_DATA\n'),
