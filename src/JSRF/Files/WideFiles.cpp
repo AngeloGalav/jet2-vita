@@ -53,6 +53,7 @@ void WideOwn(const void * inFile, void * built) {
 	if (built == NULL) {
 		return;
 	}
+	void * old = NULL;   // the list that was outgrown: freed with the lock released (a free is a call of WideBlockFreed, which takes it)
 	WideLock();
 	if (s_count == s_capacity) {
 		UINT capacity = s_capacity ? s_capacity * 2 : 1024;
@@ -60,7 +61,7 @@ void WideOwn(const void * inFile, void * built) {
 		if (s_count != 0) {
 			memcpy(list, s_built, s_count * sizeof(WideBuilt));
 		}
-		operator delete(s_built);
+		old = s_built;
 		s_built = list;
 		s_capacity = capacity;
 	}
@@ -71,6 +72,7 @@ void WideOwn(const void * inFile, void * built) {
 	s_count++;
 	WideBounds();
 	WideUnlock();
+	operator delete(old);
 }
 
 void WideBlockFreed(void * block, size_t size) {
