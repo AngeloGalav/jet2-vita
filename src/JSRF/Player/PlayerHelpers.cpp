@@ -2990,7 +2990,7 @@ CPlayerHolder::CPlayerHolder(UINT charId, D3DVECTOR * position, int * angles, in
 			&& g_lpActMan->GetGlobal((eGLOBAL)(i + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER)) == 0) {
 			this->stateID = (eACTID)(i + eACTID_SOMEPLAYERSTATE_MIN);
 			g_lpActMan->SetGlobal((eGLOBAL)(i + eGLOBAL_CHARID_ALSO_MAYBE), charId);
-			g_lpActMan->SetGlobal((eGLOBAL)(i + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), (DWORD)this->record);
+			g_lpActMan->SetGlobalPointer((eGLOBAL)(i + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), this->record);
 			g_lpActMan->SetGlobal((eGLOBAL)(i + eGLOBAL_CONTROLLER_BASE), (DWORD)-1);
 			g_lpActMan->SetGlobal((eGLOBAL)(i + eGLOBAL_ENDPOS), 0);
 			g_lpActMan->SetGlobal((eGLOBAL)(i + 0xCD), 1);

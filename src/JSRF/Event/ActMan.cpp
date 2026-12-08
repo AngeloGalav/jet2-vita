@@ -178,6 +178,7 @@ CActMan::CActMan(unsigned * instance, unsigned window) {
 	this->m_bNoUncoveredPauseNextFrame = 0;
 	for (int i = 0; i < ACTID_CNT; i++) m_lpActTbl[i] = NULL; // clear acts
 	for (int i = 0; i < GLOBAL_CNT; i++) m_Globals[i] = 0; // clear globals
+	for (int i = 0; i < GLOBAL_CNT; i++) m_GlobalPointers[i] = NULL;
 	this->m_bLogosStarted = 0;
 	this->m_bFatal = 0;
 	this->m_bDrawProfilingInfo = 0;
@@ -611,12 +612,23 @@ void CActMan::SetDrawMode(eDRAWMODE Mode) {
 // Status: matching
 void CActMan::SetGlobal(eGLOBAL Index, DWORD dwVal) {
 	this->m_Globals[Index] = dwVal;
+	if (dwVal == 0) this->m_GlobalPointers[Index] = NULL;   // a slot cleared the old way holds no pointer either
 }
 
 // Address: 0x000127E0
 // Status: matching
 DWORD CActMan::GetGlobal(eGLOBAL Index) {
 	return this->m_Globals[Index];
+}
+
+// A global that holds a pointer: kept whole beside the number (its low 32 bits, which a test for zero reads)
+void CActMan::SetGlobalPointer(eGLOBAL Index, void * p) {
+	this->m_GlobalPointers[Index] = p;
+	this->m_Globals[Index] = (DWORD)(size_t)p;
+}
+
+void * CActMan::GetGlobalPointer(eGLOBAL Index) {
+	return this->m_GlobalPointers[Index];
 }
 
 // Address: 0x000127F0

@@ -7,6 +7,7 @@ DemoInitializer with its camera child CDemoCamera. The next object is ActSequenc
 #include "../Event/CFadeManager.hpp"
 #include "../Stage/CStageRegions.hpp"
 #include "Files.hpp"
+#include "FileTypeReaders.hpp" // EndingEntry
 #include "../Core/KeyframeAnimation.hpp"
 #include "../Mission/CMission.hpp"
 #include "../Core/TickRate.hpp"
@@ -177,7 +178,7 @@ void DemoInitializer::Exec0Default() {
 	if (this->index < this->file->count) {
 		g_lpActMan->SetGlobal((eGLOBAL)1, 1);
 		for (i = 0; i < 4; i++) {
-			g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_SETBYMSSNMGR_BASE + i), this->file->entries[this->index].globals[i]);
+			g_lpActMan->SetGlobalPointer((eGLOBAL)(eGLOBAL_SETBYMSSNMGR_BASE + i), ((EndingEntry *)&this->file->entries[this->index])->players[i]);
 		}
 		this->timer = this->file->entries[this->index].frames;
 		if (this->first) {
