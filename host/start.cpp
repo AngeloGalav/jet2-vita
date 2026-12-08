@@ -23,7 +23,7 @@ extern "C" int * HostSequenceMethod(CActBase * sequence);   // CActSequence::m_N
 enum {
 	GLOBAL_CHAPTER = 2, GLOBAL_MISSION = 3, GLOBAL_MENUMISSION = 6, GLOBAL_CHARID_P1 = 13, GLOBAL_SPAWNPOS = 77, GLOBAL_TITLEMENUSELECTION = 460,
 	SEQUENCE_LOADLOGOS = 6, SEQUENCE_WAITLOGOS = 8, SEQUENCE_PREPARETITLE = 10, SEQUENCE_HANDLETITLEMENU = 14,
-	SEQUENCE_STORYMISSION = 28, TITLE_VSMENU = 2,
+	SEQUENCE_GARAGEMENU = 20, SEQUENCE_STORYMISSION = 28, TITLE_VSMENU = 2,
 };
 
 // A network session (host/net.cpp) is the versus mode and nothing else: the logos become the title's VS choice, and
@@ -79,6 +79,14 @@ void HostSkipToMission() {
 			s_startOnline = 0;
 		}
 	}
+	// JSRF_TEST_GRAFFITI (a test): the pause screen's Return to Title leaves for the graffiti menu instead, as the
+	// garage's menu does when Graffiti is chosen in it (CRoboyMenu's globals; CActSequence::LoadFullRoboyMenu)
+	static const char * graffiti = getenv("JSRF_TEST_GRAFFITI");
+	if (graffiti && g_lpActMan && g_lpActMan->GetGlobal((eGLOBAL)0x199) == SEQUENCE_PREPARETITLE) {
+		g_lpActMan->SetGlobal((eGLOBAL)0x199, 20);
+		g_lpActMan->SetGlobal((eGLOBAL)0x1A7, 1);
+		HostLog("test: leaving for the graffiti menu");
+	}
 	if (!value || step == 2 || !g_lpActMan) return;
 	CActBase * sequence = g_lpActMan->GetAction((eACTID)0);
 	if (!sequence) return;
@@ -127,6 +135,13 @@ void HostWhere(int * chapter, int * mission, int * character) {
 extern "C" int HostInStory(void) {
 	CActBase * sequence = g_lpActMan ? g_lpActMan->GetAction((eACTID)0) : nullptr;
 	return sequence && *HostSequenceMethod(sequence) >= SEQUENCE_STORYMISSION;   // (the title's steps are below it)
+}
+
+// Whether the game is at the title or on the way to it or from it: the steps below the garage's menus (character
+// select, the graffiti menu's way in), which a story's game goes to and comes back from
+extern "C" int HostAtTitle(void) {
+	CActBase * sequence = g_lpActMan ? g_lpActMan->GetAction((eACTID)0) : nullptr;
+	return !sequence || *HostSequenceMethod(sequence) < SEQUENCE_GARAGEMENU;
 }
 
 // The state of the game's flow input logging times presses from (host/inputlog.cpp): the main sequence's step, and

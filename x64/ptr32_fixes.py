@@ -28,6 +28,11 @@ FIXES = {
         ('\tthis->animations = (Motion **)file->animation;',
          '\tthis->animations = (Motion * __ptr32 *)file->animation;'),
     ],
+    'JSRF/Graffiti/GraffitiMenuPictures.cpp': [
+        # (FileManager::getMarkTex gives the address of its member, through FileGet's void *)
+        ('	DWORD ** file = (DWORD **)FileGet(eFILETYPE_MARKTEX, 0, 0, 0);',
+         '	DWORD * __ptr32 * file = (DWORD * __ptr32 *)FileGet(eFILETYPE_MARKTEX, 0, 0, 0);'),
+    ],
     'JSRF/Effect/CMotionTrail.cpp': [
         ('\tCMotionTrailStrip * * slot = this->strips;',
          '\tCMotionTrailStrip * __ptr32 * slot = this->strips;'),

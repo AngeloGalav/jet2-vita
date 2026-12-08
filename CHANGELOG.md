@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.7.1 (2026-12-08)
+
+- **Fixed:** the game crashed in the graffiti menu when it loaded a graffiti's picture, online or off.
+- **Fixed:** choosing Graffiti or another character in the Garage took you off the server. You now stay online through the Garage's menus.
+
 ## v0.7.0 (2026-12-08)
 
 - **Online is one world on a dedicated server:** nobody hosts and there are no lobby codes. Choose **Online** on the title screen, type a name the first time, pick a character, and you are in with everyone else. Up to 64 players.

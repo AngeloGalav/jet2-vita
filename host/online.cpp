@@ -46,6 +46,7 @@ using namespace wire;
 
 void HostSetIniText(const char * key, const char * value);   // host/window.cpp
 extern "C" int HostInStory(void);                            // host/start.cpp
+extern "C" int HostAtTitle(void);
 std::wstring HostDataFolder();                               // host/files.cpp
 
 namespace {
@@ -616,7 +617,11 @@ void Poll() {
 	static bool played;
 	if (!s_followed) played = false;
 	else if (HostInStory()) played = true;
-	else if (played) { Log("back at the title: leaving the server"); Leave(); return; }
+	else if (played && HostAtTitle()) {   // (not the garage's menus: the graffiti menu, another character)
+		Log("back at the title: leaving the server");
+		Leave();
+		return;
+	}
 	double now = Now();
 	if (s_state == CONNECTING && s_server.sin_port == 0) {
 		std::lock_guard<std::mutex> guard(s_lookupLock);
