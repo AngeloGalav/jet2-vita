@@ -39,6 +39,235 @@ WIDE = {
          'this->stageObjPending->bin6 = (void * __ptr32 *)operator new(section->count * sizeof(*this->stageObjPending->bin6));'),
         ('this->stageObjPending->models = (Progress * __ptr32 *)operator new(section->count << 2);',
          'this->stageObjPending->models = (Progress * __ptr32 *)operator new(section->count * sizeof(*this->stageObjPending->models));'),
+        ('\tcase 2:\n'
+         '\t\tif (this->CacheHeldFile()) {\n'
+         '\t\t\tRelocateSection((FileSection *)this->stageObjFileBuf);\n'
+         '\t\t\tthis->stageObjEntry = (FileSectionEntry *)((BYTE *)this->stageObjFileBuf + 0x10);\n'
+         '\t\t\tthis->stageObjState = 4;',
+         '\tcase 2:\n'
+          '\t\tif (this->CacheHeldFile()) {\n'
+          '\t\t\tthis->stageObjEntry = (FileSectionEntry *)((BYTE *)this->stageObjFileBuf + 0x10);\n'
+          '\t\t\tthis->stageObjState = 4;'),
+        ('\tcase 5:\n'
+         '\t\tthis->stageObjSection = (FileSection *)this->stageObjEntry->offset;\n'
+         '\t\tthis->stageObjEntry = (FileSectionEntry *)this->stageObjEntry->next;\n'
+         '\t\tRelocateSection(this->stageObjSection);\n'
+         '\t\tentry = &this->stageObjSection->first;',
+         '\tcase 5:\n'
+          '\t\tthis->stageObjSection = (FileSection *)SectionData((FileSection *)this->stageObjFileBuf, this->stageObjEntry);\n'
+          '\t\tthis->stageObjEntry = SectionNext((FileSection *)this->stageObjFileBuf, this->stageObjEntry);\n'
+          '\t\tentry = &this->stageObjSection->first;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\tthis->stageObjPending->bin1[i] = (void *)entry->offset;\n'
+         '\t\t\t\t} else {',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\tthis->stageObjPending->bin1[i] = (void *)SectionData(this->stageObjSection, entry);\n'
+          '\t\t\t\t} else {'),
+        ('\t\t\t\tthis->stageObjPending->bin1Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\tthis->stageObjPending->bin1Count++;\n'
+          '\t\t\t\tentry = SectionNext(this->stageObjSection, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 8:\n'
+         '\t\tthis->stageObjSection = (FileSection *)this->stageObjEntry->offset;\n'
+         '\t\tthis->stageObjEntry = (FileSectionEntry *)this->stageObjEntry->next;\n'
+         '\t\tRelocateSection(this->stageObjSection);\n'
+         '\t\tentry = &this->stageObjSection->first;',
+         '\tcase 8:\n'
+          '\t\tthis->stageObjSection = (FileSection *)SectionData((FileSection *)this->stageObjFileBuf, this->stageObjEntry);\n'
+          '\t\tthis->stageObjEntry = SectionNext((FileSection *)this->stageObjFileBuf, this->stageObjEntry);\n'
+          '\t\tentry = &this->stageObjSection->first;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\tthis->stageObjPending->bin2[i] = (void *)entry->offset;\n'
+         '\t\t\t\t\tRelocateEntries(this->stageObjPending->bin2[i]);',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\tthis->stageObjPending->bin2[i] = (void *)SectionData(this->stageObjSection, entry);\n'
+          '\t\t\t\t\tRelocateEntries(this->stageObjPending->bin2[i]);'),
+        ('\t\t\t\tthis->stageObjPending->bin2Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\tthis->stageObjPending->bin2Count++;\n'
+          '\t\t\t\tentry = SectionNext(this->stageObjSection, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 0xB:\n'
+         '\t\tthis->stageObjSection = (FileSection *)this->stageObjEntry->offset;\n'
+         '\t\tthis->stageObjEntry = (FileSectionEntry *)this->stageObjEntry->next;\n'
+         '\t\tRelocateSection(this->stageObjSection);\n'
+         '\t\tentry = &this->stageObjSection->first;',
+         '\tcase 0xB:\n'
+          '\t\tthis->stageObjSection = (FileSection *)SectionData((FileSection *)this->stageObjFileBuf, this->stageObjEntry);\n'
+          '\t\tthis->stageObjEntry = SectionNext((FileSection *)this->stageObjFileBuf, this->stageObjEntry);\n'
+          '\t\tentry = &this->stageObjSection->first;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\tthis->stageObjPending->bin3[i] = (void *)entry->offset;\n'
+         '\t\t\t\t\tg_collisionManager.RelocateTree((CollisionTreeNode *)this->stageObjPending->bin3[i], (int)this->stageObjPending->bin3[i]);',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\tthis->stageObjPending->bin3[i] = (void *)SectionData(this->stageObjSection, entry);\n'
+          '\t\t\t\t\tg_collisionManager.RelocateTree((CollisionTreeNode *)this->stageObjPending->bin3[i], (int)this->stageObjPending->bin3[i]);'),
+        ('\t\t\t\tthis->stageObjPending->bin3Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\tthis->stageObjPending->bin3Count++;\n'
+          '\t\t\t\tentry = SectionNext(this->stageObjSection, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 0xE:\n'
+         '\t\tthis->stageObjSection = (FileSection *)this->stageObjEntry->offset;\n'
+         '\t\tthis->stageObjEntry = (FileSectionEntry *)this->stageObjEntry->next;\n'
+         '\t\tRelocateSection(this->stageObjSection);\n'
+         '\t\tentry = &this->stageObjSection->first;',
+         '\tcase 0xE:\n'
+          '\t\tthis->stageObjSection = (FileSection *)SectionData((FileSection *)this->stageObjFileBuf, this->stageObjEntry);\n'
+          '\t\tthis->stageObjEntry = SectionNext((FileSection *)this->stageObjFileBuf, this->stageObjEntry);\n'
+          '\t\tentry = &this->stageObjSection->first;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\tthis->stageObjPending->bin4[i] = (void *)entry->offset;\n'
+         '\t\t\t\t} else {',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\tthis->stageObjPending->bin4[i] = (void *)SectionData(this->stageObjSection, entry);\n'
+          '\t\t\t\t} else {'),
+        ('\t\t\t\tthis->stageObjPending->bin4Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\tthis->stageObjPending->bin4Count++;\n'
+          '\t\t\t\tentry = SectionNext(this->stageObjSection, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 0x11:\n'
+         '\t\tthis->stageObjSection = (FileSection *)this->stageObjEntry->offset;\n'
+         '\t\tthis->stageObjEntry = (FileSectionEntry *)this->stageObjEntry->next;\n'
+         '\t\tRelocateSection(this->stageObjSection);\n'
+         '\t\tthis->stageObjCurrentSection = this->stageObjSection;',
+         '\tcase 0x11:\n'
+          '\t\tthis->stageObjSection = (FileSection *)SectionData((FileSection *)this->stageObjFileBuf, this->stageObjEntry);\n'
+          '\t\tthis->stageObjEntry = SectionNext((FileSection *)this->stageObjFileBuf, this->stageObjEntry);\n'
+          '\t\tthis->stageObjCurrentSection = this->stageObjSection;'),
+        ('\t\t\t\t\tcase 2:\n'
+         '\t\t\t\t\t\tif (i <= 4) g_collisionManager.AddIfNonZero((int *)entry->offset, entry->offset);\n'
+         '\t\t\t\t\t\tbreak;\n'
+         '\t\t\t\t\tcase 3:\n'
+         '\t\t\t\t\t\tif (i >= 7 && i <= 0x12) g_collisionManager.AddIfNonZero((int *)entry->offset, entry->offset);\n'
+         '\t\t\t\t\t}\n'
+         '\t\t\t\t\tthis->stageObjPending->bin5[i] = (void *)entry->offset;\n'
+         '\t\t\t\t} else {',
+         '\t\t\t\t\tcase 2:\n'
+          '\t\t\t\t\t\tif (i <= 4) g_collisionManager.AddIfNonZero((int *)SectionData(this->stageObjSection, entry), (int)(size_t)SectionData(this->stageObjSection, entry));\n'
+          '\t\t\t\t\t\tbreak;\n'
+          '\t\t\t\t\tcase 3:\n'
+          '\t\t\t\t\t\tif (i >= 7 && i <= 0x12) g_collisionManager.AddIfNonZero((int *)SectionData(this->stageObjSection, entry), (int)(size_t)SectionData(this->stageObjSection, entry));\n'
+          '\t\t\t\t\t}\n'
+          '\t\t\t\t\tthis->stageObjPending->bin5[i] = (void *)SectionData(this->stageObjSection, entry);\n'
+          '\t\t\t\t} else {'),
+        ('\t\t\t\tthis->stageObjPending->bin5Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\tthis->stageObjPending->bin5Count++;\n'
+          '\t\t\t\tentry = SectionNext(this->stageObjSection, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 0x14:\n'
+         '\t\tthis->stageObjSection = (FileSection *)this->stageObjEntry->offset;\n'
+         '\t\tthis->stageObjEntry = (FileSectionEntry *)this->stageObjEntry->next;\n'
+         '\t\tRelocateSection(this->stageObjSection);\n'
+         '\t\tentry = &this->stageObjSection->first;',
+         '\tcase 0x14:\n'
+          '\t\tthis->stageObjSection = (FileSection *)SectionData((FileSection *)this->stageObjFileBuf, this->stageObjEntry);\n'
+          '\t\tthis->stageObjEntry = SectionNext((FileSection *)this->stageObjFileBuf, this->stageObjEntry);\n'
+          '\t\tentry = &this->stageObjSection->first;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\tthis->stageObjPending->bin6[i] = (void *)entry->offset;\n'
+         '\t\t\t\t} else {',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\tthis->stageObjPending->bin6[i] = (void *)SectionData(this->stageObjSection, entry);\n'
+          '\t\t\t\t} else {'),
+        ('\t\t\t\tthis->stageObjPending->bin6Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\tthis->stageObjPending->bin6Count++;\n'
+          '\t\t\t\tentry = SectionNext(this->stageObjSection, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 0x17:\n'
+         '\t\tif (this->CacheHeldFile()) {\n'
+         '\t\t\tRelocateSection((FileSection *)this->stageObjFileBuf);\n'
+         '\t\t\tthis->stageObjEntry = (FileSectionEntry *)((BYTE *)this->stageObjFileBuf + 0x10);\n'
+         '\t\t\tthis->stageObjState = 0x19;',
+         '\tcase 0x17:\n'
+          '\t\tif (this->CacheHeldFile()) {\n'
+          '\t\t\tthis->stageObjEntry = (FileSectionEntry *)((BYTE *)this->stageObjFileBuf + 0x10);\n'
+          '\t\t\tthis->stageObjState = 0x19;'),
+        ('\tcase 0x1A:\n'
+         '\t\tthis->stageObjSection = (FileSection *)this->stageObjEntry->offset;\n'
+         '\t\tthis->stageObjEntry = (FileSectionEntry *)this->stageObjEntry->next;\n'
+         '\t\tRelocateSection(this->stageObjSection);\n'
+         '\t\tentry = &this->stageObjSection->first;',
+         '\tcase 0x1A:\n'
+          '\t\tthis->stageObjSection = (FileSection *)SectionData((FileSection *)this->stageObjFileBuf, this->stageObjEntry);\n'
+          '\t\tthis->stageObjEntry = SectionNext((FileSection *)this->stageObjFileBuf, this->stageObjEntry);\n'
+          '\t\tentry = &this->stageObjSection->first;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\tthis->stageObjPending->textures1[i] = g_textureSlots.ParseTexture((void *)entry->offset);\n'
+         '\t\t\t\t} else {',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\tthis->stageObjPending->textures1[i] = g_textureSlots.ParseTexture((void *)SectionData(this->stageObjSection, entry));\n'
+          '\t\t\t\t} else {'),
+        ('\t\t\t\tthis->stageObjPending->textures1Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\tthis->stageObjPending->textures1Count++;\n'
+          '\t\t\t\tentry = SectionNext(this->stageObjSection, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 0x1D:\n'
+         '\t\tthis->stageObjSection = (FileSection *)this->stageObjEntry->offset;\n'
+         '\t\tthis->stageObjEntry = (FileSectionEntry *)this->stageObjEntry->next;\n'
+         '\t\tRelocateSection(this->stageObjSection);\n'
+         '\t\tentry = &this->stageObjSection->first;',
+         '\tcase 0x1D:\n'
+          '\t\tthis->stageObjSection = (FileSection *)SectionData((FileSection *)this->stageObjFileBuf, this->stageObjEntry);\n'
+          '\t\tthis->stageObjEntry = SectionNext((FileSection *)this->stageObjFileBuf, this->stageObjEntry);\n'
+          '\t\tentry = &this->stageObjSection->first;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\tthis->stageObjPending->textures2[i] = g_textureSlots.ParseTexture((void *)entry->offset);\n'
+         '\t\t\t\t} else {',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\tthis->stageObjPending->textures2[i] = g_textureSlots.ParseTexture((void *)SectionData(this->stageObjSection, entry));\n'
+          '\t\t\t\t} else {'),
+        ('\t\t\t\tthis->stageObjPending->textures2Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\tthis->stageObjPending->textures2Count++;\n'
+          '\t\t\t\tentry = SectionNext(this->stageObjSection, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 0x20:\n'
+         '\t\tthis->stageObjSection = (FileSection *)this->stageObjEntry->offset;\n'
+         '\t\tthis->stageObjEntry = (FileSectionEntry *)this->stageObjEntry->next;\n'
+         '\t\tRelocateSection(this->stageObjSection);\n'
+         '\t\tsection = this->stageObjSection;',
+         '\tcase 0x20:\n'
+          '\t\tthis->stageObjSection = (FileSection *)SectionData((FileSection *)this->stageObjFileBuf, this->stageObjEntry);\n'
+          '\t\tthis->stageObjEntry = SectionNext((FileSection *)this->stageObjFileBuf, this->stageObjEntry);\n'
+          '\t\tsection = this->stageObjSection;'),
+        ('\t\t\tif (sized->size != 0) {\n'
+         '\t\t\t\ttotal += ((FileSection *)sized->offset)->count;\n'
+         '\t\t\t}\n'
+         '\t\t\tsized = (FileSectionEntry *)sized->next;\n'
+         '\t\t}',
+         '\t\t\tif (sized->size != 0) {\n'
+          '\t\t\t\ttotal += ((FileSection *)SectionData(this->stageObjSection, sized))->count;\n'
+          '\t\t\t}\n'
+          '\t\t\tsized = SectionNext(this->stageObjSection, sized);\n'
+          '\t\t}'),
+        ('\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\tvoid * nodes = (void *)(entry->offset + 0x10);\n'
+         '\t\t\t\tRelocateModels((void *)entry->offset, nodes);\n'
+         '\t\t\t\tthis->stageObjPending->models[i] = new Progress;',
+         '\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\tvoid * nodes = (void *)((BYTE *)SectionData(this->stageObjSection, entry) + 0x10);\n'
+          '\t\t\t\tRelocateModels((void *)SectionData(this->stageObjSection, entry), nodes);\n'
+          '\t\t\t\tthis->stageObjPending->models[i] = new Progress;'),
+        ('\t\t\tthis->stageObjPending->modelCount++;\n'
+         '\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t}',
+         '\t\t\tthis->stageObjPending->modelCount++;\n'
+          '\t\t\tentry = SectionNext(this->stageObjSection, entry);\n'
+          '\t\t}'),
     ],
     "JSRF/Files/CacheCarEndingFiles.cpp": [
         ('reader.cur->bin1 = (void * __ptr32 *)operator new(section->count * 4);',
@@ -59,6 +288,259 @@ WIDE = {
          'reader.cur->models1 = (Progress * __ptr32 *)operator new(section->count * sizeof(*reader.cur->models1));'),
         ('reader.cur->models2 = (Progress * __ptr32 *)operator new(section->count * 4);',
          'reader.cur->models2 = (Progress * __ptr32 *)operator new(section->count * sizeof(*reader.cur->models2));'),
+        ('\tbinHeld:\n'
+         '\t\tif (this->CacheHeldFile()) {\n'
+         '\t\t\tRelocateSection((FileSection *)reader.file);\n'
+         '\t\t\treader.entry = &((FileSection *)reader.file)->first;\n'
+         '\t\t\treader.state = 4;',
+         '\tbinHeld:\n'
+          '\t\tif (this->CacheHeldFile()) {\n'
+          '\t\t\treader.entry = &((FileSection *)reader.file)->first;\n'
+          '\t\t\treader.state = 4;'),
+        ('\tcase 5:\n'
+         '\t\treader.section = (FileSection *)reader.entry->offset;\n'
+         '\t\treader.entry = (FileSectionEntry *)reader.entry->next;\n'
+         '\t\tRelocateSection(reader.section);\n'
+         '\t\tentry = &reader.section->first;',
+         '\tcase 5:\n'
+          '\t\treader.section = (FileSection *)SectionData((FileSection *)reader.file, reader.entry);\n'
+          '\t\treader.entry = SectionNext((FileSection *)reader.file, reader.entry);\n'
+          '\t\tentry = &reader.section->first;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\treader.cur->bin1[i] = (void *)entry->offset;\n'
+         '\t\t\t\t} else {',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\treader.cur->bin1[i] = (void *)SectionData(reader.section, entry);\n'
+          '\t\t\t\t} else {'),
+        ('\t\t\t\treader.cur->bin1Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\treader.cur->bin1Count++;\n'
+          '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 8:\n'
+         '\t\treader.section = (FileSection *)reader.entry->offset;\n'
+         '\t\treader.entry = (FileSectionEntry *)reader.entry->next;\n'
+         '\t\tRelocateSection(reader.section);\n'
+         '\t\tentry = &reader.section->first;',
+         '\tcase 8:\n'
+          '\t\treader.section = (FileSection *)SectionData((FileSection *)reader.file, reader.entry);\n'
+          '\t\treader.entry = SectionNext((FileSection *)reader.file, reader.entry);\n'
+          '\t\tentry = &reader.section->first;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\treader.cur->bin2[i] = (void *)entry->offset;\n'
+         '\t\t\t\t} else {',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\treader.cur->bin2[i] = (void *)SectionData(reader.section, entry);\n'
+          '\t\t\t\t} else {'),
+        ('\t\t\t\treader.cur->bin2Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\treader.cur->bin2Count++;\n'
+          '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 0xB:\n'
+         '\t\treader.section = (FileSection *)reader.entry->offset;\n'
+         '\t\treader.entry = (FileSectionEntry *)reader.entry->next;\n'
+         '\t\tRelocateSection(reader.section);\n'
+         '\t\tentry = &reader.section->first;',
+         '\tcase 0xB:\n'
+          '\t\treader.section = (FileSection *)SectionData((FileSection *)reader.file, reader.entry);\n'
+          '\t\treader.entry = SectionNext((FileSection *)reader.file, reader.entry);\n'
+          '\t\tentry = &reader.section->first;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\treader.cur->bin3[i] = (void *)entry->offset;\n'
+         '\t\t\t\t} else {',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\treader.cur->bin3[i] = (void *)SectionData(reader.section, entry);\n'
+          '\t\t\t\t} else {'),
+        ('\t\t\t\treader.cur->bin3Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\treader.cur->bin3Count++;\n'
+          '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 0x11:\n'
+         '\t\treader.section = (FileSection *)reader.entry->offset;\n'
+         '\t\treader.entry = (FileSectionEntry *)reader.entry->next;\n'
+         '\t\tRelocateSection(reader.section);\n'
+         '\t\tsection = reader.section;',
+         '\tcase 0x11:\n'
+          '\t\treader.section = (FileSection *)SectionData((FileSection *)reader.file, reader.entry);\n'
+          '\t\treader.entry = SectionNext((FileSection *)reader.file, reader.entry);\n'
+          '\t\tsection = reader.section;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\treader.cur->colliders[i] = (CollisionTreeNode *)entry->offset;\n'
+         '\t\t\t\t\tg_collisionManager.RelocateTree(reader.cur->colliders[i], (int)reader.cur->colliders[i]);',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\treader.cur->colliders[i] = (CollisionTreeNode *)SectionData(reader.section, entry);\n'
+          '\t\t\t\t\tg_collisionManager.RelocateTree(reader.cur->colliders[i], (int)reader.cur->colliders[i]);'),
+        ('\t\t\t\treader.cur->colliderCount++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\treader.cur->colliderCount++;\n'
+          '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 0x14:\n'
+         '\t\treader.section = (FileSection *)reader.entry->offset;\n'
+         '\t\treader.entry = (FileSectionEntry *)reader.entry->next;\n'
+         '\t\tRelocateSection(reader.section);\n'
+         '\t\tentry = &reader.section->first;',
+         '\tcase 0x14:\n'
+          '\t\treader.section = (FileSection *)SectionData((FileSection *)reader.file, reader.entry);\n'
+          '\t\treader.entry = SectionNext((FileSection *)reader.file, reader.entry);\n'
+          '\t\tentry = &reader.section->first;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\treader.cur->tags[i] = (TagData *)entry->offset;\n'
+         '\t\t\t\t\tRelocateTagRecord(reader.cur->tags[i]);',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\treader.cur->tags[i] = (TagData *)SectionData(reader.section, entry);\n'
+          '\t\t\t\t\tRelocateTagRecord(reader.cur->tags[i]);'),
+        ('\t\t\t\treader.cur->tagCount++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\treader.cur->tagCount++;\n'
+          '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 0x17:\n'
+         '\t\treader.section = (FileSection *)reader.entry->offset;\n'
+         '\t\treader.entry = (FileSectionEntry *)reader.entry->next;\n'
+         '\t\tRelocateSection(reader.section);\n'
+         '\t\tentry = &reader.section->first;',
+         '\tcase 0x17:\n'
+          '\t\treader.section = (FileSection *)SectionData((FileSection *)reader.file, reader.entry);\n'
+          '\t\treader.entry = SectionNext((FileSection *)reader.file, reader.entry);\n'
+          '\t\tentry = &reader.section->first;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\treader.cur->bin7[i] = (void *)entry->offset;\n'
+         '\t\t\t\t} else {',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\treader.cur->bin7[i] = (void *)SectionData(reader.section, entry);\n'
+          '\t\t\t\t} else {'),
+        ('\t\t\t\treader.cur->bin7Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\treader.cur->bin7Count++;\n'
+          '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 0x1A:\n'
+         '\t\treader.section = (FileSection *)reader.entry->offset;\n'
+         '\t\treader.entry = (FileSectionEntry *)reader.entry->next;\n'
+         '\t\tRelocateSection(reader.section);\n'
+         '\t\tentry = &reader.section->first;',
+         '\tcase 0x1A:\n'
+          '\t\treader.section = (FileSection *)SectionData((FileSection *)reader.file, reader.entry);\n'
+          '\t\treader.entry = SectionNext((FileSection *)reader.file, reader.entry);\n'
+          '\t\tentry = &reader.section->first;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\treader.cur->bin8[i] = (void *)entry->offset;\n'
+         '\t\t\t\t} else {',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\treader.cur->bin8[i] = (void *)SectionData(reader.section, entry);\n'
+          '\t\t\t\t} else {'),
+        ('\t\t\t\treader.cur->bin8Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\treader.cur->bin8Count++;\n'
+          '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tdatHeld:\n'
+         '\t\tif (this->CacheHeldFile()) {\n'
+         '\t\t\tRelocateSection((FileSection *)reader.file);\n'
+         '\t\t\treader.entry = &((FileSection *)reader.file)->first;\n'
+         '\t\t\treader.state = 0x1F;',
+         '\tdatHeld:\n'
+          '\t\tif (this->CacheHeldFile()) {\n'
+          '\t\t\treader.entry = &((FileSection *)reader.file)->first;\n'
+          '\t\t\treader.state = 0x1F;'),
+        ('\tcase 0x20:\n'
+         '\t\treader.section = (FileSection *)reader.entry->offset;\n'
+         '\t\treader.entry = (FileSectionEntry *)reader.entry->next;\n'
+         '\t\tRelocateSection(reader.section);\n'
+         '\t\tsection = reader.section;',
+         '\tcase 0x20:\n'
+          '\t\treader.section = (FileSection *)SectionData((FileSection *)reader.file, reader.entry);\n'
+          '\t\treader.entry = SectionNext((FileSection *)reader.file, reader.entry);\n'
+          '\t\tsection = reader.section;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\treader.cur->textures1[i] = g_textureSlots.ParseTexture((void *)entry->offset);\n'
+         '\t\t\t\t} else {',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\treader.cur->textures1[i] = g_textureSlots.ParseTexture((void *)SectionData(reader.section, entry));\n'
+          '\t\t\t\t} else {'),
+        ('\t\t\t\treader.cur->textures1Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\treader.cur->textures1Count++;\n'
+          '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 0x23:\n'
+         '\t\treader.section = (FileSection *)reader.entry->offset;\n'
+         '\t\treader.entry = (FileSectionEntry *)reader.entry->next;\n'
+         '\t\tRelocateSection(reader.section);\n'
+         '\t\tsection = reader.section;',
+         '\tcase 0x23:\n'
+          '\t\treader.section = (FileSection *)SectionData((FileSection *)reader.file, reader.entry);\n'
+          '\t\treader.entry = SectionNext((FileSection *)reader.file, reader.entry);\n'
+          '\t\tsection = reader.section;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\treader.cur->textures2[i] = g_textureSlots.ParseTexture((void *)entry->offset);\n'
+         '\t\t\t\t} else {',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\treader.cur->textures2[i] = g_textureSlots.ParseTexture((void *)SectionData(reader.section, entry));\n'
+          '\t\t\t\t} else {'),
+        ('\t\t\t\treader.cur->textures2Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\treader.cur->textures2Count++;\n'
+          '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 0x26:\n'
+         '\t\treader.section = (FileSection *)reader.entry->offset;\n'
+         '\t\treader.entry = (FileSectionEntry *)reader.entry->next;\n'
+         '\t\tRelocateSection(reader.section);\n'
+         '\t\tsection = reader.section;',
+         '\tcase 0x26:\n'
+          '\t\treader.section = (FileSection *)SectionData((FileSection *)reader.file, reader.entry);\n'
+          '\t\treader.entry = SectionNext((FileSection *)reader.file, reader.entry);\n'
+          '\t\tsection = reader.section;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\tdata = (BYTE *)entry->offset + 0x10;\n'
+         '\t\t\t\t\tRelocateModels((void *)entry->offset, data);\n'
+         '\t\t\t\t\treader.cur->models1[i] = new Progress;',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\tdata = (BYTE *)SectionData(reader.section, entry) + 0x10;\n'
+          '\t\t\t\t\tRelocateModels((void *)SectionData(reader.section, entry), data);\n'
+          '\t\t\t\t\treader.cur->models1[i] = new Progress;'),
+        ('\t\t\t\treader.cur->models1Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\treader.cur->models1Count++;\n'
+          '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 0x29:\n'
+         '\t\treader.section = (FileSection *)reader.entry->offset;\n'
+         '\t\treader.entry = (FileSectionEntry *)reader.entry->next;\n'
+         '\t\tRelocateSection(reader.section);\n'
+         '\t\tsection = reader.section;',
+         '\tcase 0x29:\n'
+          '\t\treader.section = (FileSection *)SectionData((FileSection *)reader.file, reader.entry);\n'
+          '\t\treader.entry = SectionNext((FileSection *)reader.file, reader.entry);\n'
+          '\t\tsection = reader.section;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\tdata = (BYTE *)entry->offset + 0x10;\n'
+         '\t\t\t\t\tRelocateModels((void *)entry->offset, data);\n'
+         '\t\t\t\t\treader.cur->models2[i] = new Progress;',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\tdata = (BYTE *)SectionData(reader.section, entry) + 0x10;\n'
+          '\t\t\t\t\tRelocateModels((void *)SectionData(reader.section, entry), data);\n'
+          '\t\t\t\t\treader.cur->models2[i] = new Progress;'),
+        ('\t\t\t\treader.cur->models2Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\treader.cur->models2Count++;\n'
+          '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
+          '\t\t\t\ti++;'),
     ],
     "JSRF/Files/FontGarageFiles.cpp": [
         ('reader.cur->modelData = (void * __ptr32 *)operator new(section->count * 4);',
@@ -69,6 +551,165 @@ WIDE = {
          'reader.cur->extras_MAYBE = (void * __ptr32 *)operator new(section->count * sizeof(*reader.cur->extras_MAYBE));'),
         ('reader.cur->models = (Progress * __ptr32 *)operator new(section->count * 4);',
          'reader.cur->models = (Progress * __ptr32 *)operator new(section->count * sizeof(*reader.cur->models));'),
+        ('\t\tif (this->CacheHeldFile()) {\n'
+         '\t\t\tRelocateSection((FileSection *)this->fonts.file);\n'
+         '\t\t\tFileSectionEntry * entry = &((FileSection *)this->fonts.file)->first;\n'
+         '\t\t\tDWORD * out = this->fonts.textures;\n'
+         '\t\t\tfor (int n = 6; n != 0; n--) {\n'
+         '\t\t\t\t*out = g_textureSlots.ParseTexture((void *)entry->offset);\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\tout++;',
+         '\t\tif (this->CacheHeldFile()) {\n'
+          '\t\t\tFileSectionEntry * entry = &((FileSection *)this->fonts.file)->first;\n'
+          '\t\t\tDWORD * out = this->fonts.textures;\n'
+          '\t\t\tfor (int n = 6; n != 0; n--) {\n'
+          '\t\t\t\t*out = g_textureSlots.ParseTexture((void *)SectionData((FileSection *)this->fonts.file, entry));\n'
+          '\t\t\t\tentry = SectionNext((FileSection *)this->fonts.file, entry);\n'
+          '\t\t\t\tout++;'),
+        ('\tcase 2:\n'
+         '\t\tif (this->CacheHeldFile()) {\n'
+         '\t\t\tRelocateSection((FileSection *)reader.file);\n'
+         '\t\t\treader.entry = &((FileSection *)reader.file)->first;\n'
+         '\t\t\treader.state = 4;',
+         '\tcase 2:\n'
+          '\t\tif (this->CacheHeldFile()) {\n'
+          '\t\t\treader.entry = &((FileSection *)reader.file)->first;\n'
+          '\t\t\treader.state = 4;'),
+        ('\tcase 5:\n'
+         '\t\treader.section = (FileSection *)reader.entry->offset;\n'
+         '\t\treader.entry = (FileSectionEntry *)reader.entry->next;\n'
+         '\t\tRelocateSection(reader.section);\n'
+         '\t\tentry = &reader.section->first;',
+         '\tcase 5:\n'
+          '\t\treader.section = (FileSection *)SectionData((FileSection *)reader.file, reader.entry);\n'
+          '\t\treader.entry = SectionNext((FileSection *)reader.file, reader.entry);\n'
+          '\t\tentry = &reader.section->first;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\treader.cur->modelData[i] = (void *)entry->offset;\n'
+         '\t\t\t\t} else {',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\treader.cur->modelData[i] = (void *)SectionData(reader.section, entry);\n'
+          '\t\t\t\t} else {'),
+        ('\t\t\t\treader.cur->modelDataCount++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\treader.cur->modelDataCount++;\n'
+          '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 8:\n'
+         '\t\treader.section = (FileSection *)reader.entry->offset;\n'
+         '\t\treader.entry = (FileSectionEntry *)reader.entry->next;\n'
+         '\t\tRelocateSection(reader.section);\n'
+         '\t\tentry = &reader.section->first;',
+         '\tcase 8:\n'
+          '\t\treader.section = (FileSection *)SectionData((FileSection *)reader.file, reader.entry);\n'
+          '\t\treader.entry = SectionNext((FileSection *)reader.file, reader.entry);\n'
+          '\t\tentry = &reader.section->first;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\treader.cur->animations[i] = (void *)entry->offset;\n'
+         '\t\t\t\t\tRelocateEntries(reader.cur->animations[i]);',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\treader.cur->animations[i] = (void *)SectionData(reader.section, entry);\n'
+          '\t\t\t\t\tRelocateEntries(reader.cur->animations[i]);'),
+        ('\t\t\t\treader.cur->animationCount++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\treader.cur->animationCount++;\n'
+          '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 11:\n'
+         '\t\treader.section = (FileSection *)reader.entry->offset;\n'
+         '\t\treader.entry = (FileSectionEntry *)reader.entry->next;\n'
+         '\t\tRelocateSection(reader.section);\n'
+         '\t\tentry = &reader.section->first;',
+         '\tcase 11:\n'
+          '\t\treader.section = (FileSection *)SectionData((FileSection *)reader.file, reader.entry);\n'
+          '\t\treader.entry = SectionNext((FileSection *)reader.file, reader.entry);\n'
+          '\t\tentry = &reader.section->first;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\treader.cur->extras_MAYBE[i] = (void *)entry->offset;\n'
+         '\t\t\t\t} else {',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\treader.cur->extras_MAYBE[i] = (void *)SectionData(reader.section, entry);\n'
+          '\t\t\t\t} else {'),
+        ('\t\t\t\treader.cur->extraCount_MAYBE++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\treader.cur->extraCount_MAYBE++;\n'
+          '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 0xE:\n'
+         '\t\tif (this->CacheHeldFile()) {\n'
+         '\t\t\tRelocateSection((FileSection *)reader.file);\n'
+         '\t\t\treader.entry = &((FileSection *)reader.file)->first;\n'
+         '\t\t\treader.state = 0x10;',
+         '\tcase 0xE:\n'
+          '\t\tif (this->CacheHeldFile()) {\n'
+          '\t\t\treader.entry = &((FileSection *)reader.file)->first;\n'
+          '\t\t\treader.state = 0x10;'),
+        ('\tcase 17:\n'
+         '\t\treader.section = (FileSection *)reader.entry->offset;\n'
+         '\t\treader.entry = (FileSectionEntry *)reader.entry->next;\n'
+         '\t\tRelocateSection(reader.section);\n'
+         '\t\tentry = &reader.section->first;',
+         '\tcase 17:\n'
+          '\t\treader.section = (FileSection *)SectionData((FileSection *)reader.file, reader.entry);\n'
+          '\t\treader.entry = SectionNext((FileSection *)reader.file, reader.entry);\n'
+          '\t\tentry = &reader.section->first;'),
+        ('\t\t\tdo {\n'
+         '\t\t\t\treader.cur->textures1[i] = g_textureSlots.ParseTexture((void *)entry->offset);\n'
+         '\t\t\t\treader.cur->textures1Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\tdo {\n'
+          '\t\t\t\treader.cur->textures1[i] = g_textureSlots.ParseTexture((void *)SectionData(reader.section, entry));\n'
+          '\t\t\t\treader.cur->textures1Count++;\n'
+          '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 20:\n'
+         '\t\treader.section = (FileSection *)reader.entry->offset;\n'
+         '\t\treader.entry = (FileSectionEntry *)reader.entry->next;\n'
+         '\t\tRelocateSection(reader.section);\n'
+         '\t\tsection = reader.section;',
+         '\tcase 20:\n'
+          '\t\treader.section = (FileSection *)SectionData((FileSection *)reader.file, reader.entry);\n'
+          '\t\treader.entry = SectionNext((FileSection *)reader.file, reader.entry);\n'
+          '\t\tsection = reader.section;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\treader.cur->textures2[i] = g_textureSlots.ParseTexture((void *)entry->offset);\n'
+         '\t\t\t\t} else {',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\treader.cur->textures2[i] = g_textureSlots.ParseTexture((void *)SectionData(reader.section, entry));\n'
+          '\t\t\t\t} else {'),
+        ('\t\t\t\treader.cur->textures2Count++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\treader.cur->textures2Count++;\n'
+          '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
+          '\t\t\t\ti++;'),
+        ('\tcase 0x17:\n'
+         '\t\treader.section = (FileSection *)reader.entry->offset;\n'
+         '\t\treader.entry = (FileSectionEntry *)reader.entry->next;\n'
+         '\t\tRelocateSection(reader.section);\n'
+         '\t\tsection = reader.section;',
+         '\tcase 0x17:\n'
+          '\t\treader.section = (FileSection *)SectionData((FileSection *)reader.file, reader.entry);\n'
+          '\t\treader.entry = SectionNext((FileSection *)reader.file, reader.entry);\n'
+          '\t\tsection = reader.section;'),
+        ('\t\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\t\tdata = (BYTE *)entry->offset + 0x10;\n'
+         '\t\t\t\t\tRelocateModels((void *)entry->offset, data);\n'
+         '\t\t\t\t\treader.cur->models[i] = new Progress;',
+         '\t\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\t\tdata = (BYTE *)SectionData(reader.section, entry) + 0x10;\n'
+          '\t\t\t\t\tRelocateModels((void *)SectionData(reader.section, entry), data);\n'
+          '\t\t\t\t\treader.cur->models[i] = new Progress;'),
+        ('\t\t\t\treader.cur->modelCount++;\n'
+         '\t\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t\t\ti++;',
+         '\t\t\t\treader.cur->modelCount++;\n'
+          '\t\t\t\tentry = SectionNext(reader.section, entry);\n'
+          '\t\t\t\ti++;'),
     ],
     "JSRF/Files/IconAndSprNormLoaders.cpp": [
         ('this->sprNormPending->data = (void * __ptr32 *)operator new(section->count << 2);',
@@ -77,6 +718,454 @@ WIDE = {
          'this->sprNormPending->sprites = (void * __ptr32 *)operator new(section->count * sizeof(*this->sprNormPending->sprites));'),
         ('this->sprNormPending->models = (Progress * __ptr32 *)operator new(section->count << 2);',
          'this->sprNormPending->models = (Progress * __ptr32 *)operator new(section->count * sizeof(*this->sprNormPending->models));'),
+        ('BOOL FileManager::readCharIcon() {\n'
+         '\tchar path[256];\n'
+         '\tFileSection * section;\n'
+         '\tFileSectionEntry * entry;\n'
+         '\tswitch (this->iconReadState) {\n'
+         '\tcase 0:\n'
+         '\t\tthis->iconReadState = 1;\n'
+         '\tcase 1:\n'
+         '\t\tentry = this->iconNextSection;\n'
+         '\t\tthis->iconSection = (FileSection *)entry->offset;\n'
+         '\t\tthis->iconNextSection = (FileSectionEntry *)entry->next;\n'
+         '\t\tRelocateSection(this->iconSection);\n'
+         '\t\tsection = this->iconSection;\n'
+         '\t\tentry = &section->first;\n'
+         '\t\tthis->iconReadState = 2;\n'
+         '\tcase 2:\n'
+         '\t\tfor (UINT j = 0; j < 2; j++) {\n'
+         '\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\tthis->pendingIcon->textureKeys[j] = g_textureSlots.ParseTexture((void *)entry->offset);\n'
+         '\t\t\t} else {\n'
+         '\t\t\t\tthis->pendingIcon->textureKeys[j] = 0;\n'
+         '\t\t\t}\n'
+         '\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t}\n'
+         '\t\tthis->iconReadState = 3;\n'
+         '\t\tbreak;\n'
+         '\tcase 3:\n'
+         '\t\tthis->iconReadState = 4;\n'
+         '\tcase 4:\n'
+         '\t\tentry = this->iconNextSection;\n'
+         '\t\tthis->iconSection = (FileSection *)entry->offset;\n'
+         '\t\tthis->iconNextSection = (FileSectionEntry *)entry->next;\n'
+         '\t\tRelocateSection(this->iconSection);\n'
+         '\t\tsection = this->iconSection;\n'
+         '\t\tentry = &section->first;\n'
+         '\t\tthis->iconReadState = 5;\n'
+         '\tcase 5:\n'
+         '\t\tfor (UINT j = 0; j < 3; j++) {\n'
+         '\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\tthis->pendingIcon->data[j] = operator new(entry->size * 4);\n'
+         '\t\t\t\tmemcpy(this->pendingIcon->data[j], (void *)entry->offset, entry->size);\n'
+         '\t\t\t} else {\n'
+         '\t\t\t\tthis->pendingIcon->data[j] = NULL;\n'
+         '\t\t\t}\n'
+         '\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t}\n'
+         '\t\tthis->iconReadState = 6;\n'
+         '\t\tbreak;\n'
+         '\tcase 6:\n'
+         '\t\tthis->iconReadState = 7;\n'
+         '\tcase 7:\n'
+         '\t\tentry = this->iconNextSection;\n'
+         '\t\tthis->iconSection = (FileSection *)entry->offset;\n'
+         '\t\tthis->iconNextSection = (FileSectionEntry *)entry->next;\n'
+         '\t\tRelocateSection(this->iconSection);\n'
+         '\t\tsection = this->iconSection;\n'
+         '\t\tentry = &section->first;\n'
+         '\t\tthis->iconReadState = 8;\n'
+         '\tcase 8:\n'
+         '\t\tfor (UINT j = 0; j < 3; j++) {\n'
+         '\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\tvoid * node = (void *)(entry->offset + 0x10);\n'
+         '\t\t\t\tRelocateModels((void *)entry->offset, node);\n'
+         '\t\t\t\tthis->pendingIcon->models[j] = new Progress;\n'
+         '\t\t\t\tthis->pendingIcon->models[j]->Create(g_pMGameGLInterface, g_drawFactory, (ProgressNode *)node);\n'
+         '\t\t\t\tthis->pendingIcon->models[j]->partTextures = (UINT *)this->pendingIcon->data[j];\n'
+         '\t\t\t\tthis->pendingIcon->models[j]->flags &= ~1;\n'
+         '\t\t\t} else {\n'
+         '\t\t\t\tthis->pendingIcon->models[j] = NULL;\n'
+         '\t\t\t}\n'
+         '\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t}\n'
+         '\t\tthis->iconReadState = 9;\n'
+         '\t\tbreak;\n'
+         '\tcase 9:\n'
+         '\t\tthis->pendingIcon->ptrToNextOfPrev = this->ptrToNextOfLastIcon;\n'
+         '\t\t*this->ptrToNextOfLastIcon = this->pendingIcon;\n'
+         '\t\tthis->ptrToNextOfLastIcon = &this->pendingIcon->next;\n'
+         '\t\tthis->pendingIcon = NULL;\n'
+         '\t\tVirtualFree(this->iconFileBuf, 0, MEM_RELEASE);',
+         'BOOL FileManager::readCharIcon() {\n'
+          '\tchar path[256];\n'
+          '\tFileSection * section;\n'
+          '\tFileSectionEntry * entry;\n'
+          '\tswitch (this->iconReadState) {\n'
+          '\tcase 0:\n'
+          '\t\tthis->iconReadState = 1;\n'
+          '\tcase 1:\n'
+          '\t\tentry = this->iconNextSection;\n'
+          '\t\tthis->iconSection = (FileSection *)SectionData((FileSection *)this->iconFileBuf, entry);\n'
+          '\t\tthis->iconNextSection = SectionNext((FileSection *)this->iconFileBuf, entry);\n'
+          '\t\tsection = this->iconSection;\n'
+          '\t\tentry = &section->first;\n'
+          '\t\tthis->iconReadState = 2;\n'
+          '\tcase 2:\n'
+          '\t\tfor (UINT j = 0; j < 2; j++) {\n'
+          '\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\tthis->pendingIcon->textureKeys[j] = g_textureSlots.ParseTexture((void *)SectionData(this->iconSection, entry));\n'
+          '\t\t\t} else {\n'
+          '\t\t\t\tthis->pendingIcon->textureKeys[j] = 0;\n'
+          '\t\t\t}\n'
+          '\t\t\tentry = SectionNext(this->iconSection, entry);\n'
+          '\t\t}\n'
+          '\t\tthis->iconReadState = 3;\n'
+          '\t\tbreak;\n'
+          '\tcase 3:\n'
+          '\t\tthis->iconReadState = 4;\n'
+          '\tcase 4:\n'
+          '\t\tentry = this->iconNextSection;\n'
+          '\t\tthis->iconSection = (FileSection *)SectionData((FileSection *)this->iconFileBuf, entry);\n'
+          '\t\tthis->iconNextSection = SectionNext((FileSection *)this->iconFileBuf, entry);\n'
+          '\t\tsection = this->iconSection;\n'
+          '\t\tentry = &section->first;\n'
+          '\t\tthis->iconReadState = 5;\n'
+          '\tcase 5:\n'
+          '\t\tfor (UINT j = 0; j < 3; j++) {\n'
+          '\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\tthis->pendingIcon->data[j] = operator new(entry->size * 4);\n'
+          '\t\t\t\tmemcpy(this->pendingIcon->data[j], (void *)SectionData(this->iconSection, entry), entry->size);\n'
+          '\t\t\t} else {\n'
+          '\t\t\t\tthis->pendingIcon->data[j] = NULL;\n'
+          '\t\t\t}\n'
+          '\t\t\tentry = SectionNext(this->iconSection, entry);\n'
+          '\t\t}\n'
+          '\t\tthis->iconReadState = 6;\n'
+          '\t\tbreak;\n'
+          '\tcase 6:\n'
+          '\t\tthis->iconReadState = 7;\n'
+          '\tcase 7:\n'
+          '\t\tentry = this->iconNextSection;\n'
+          '\t\tthis->iconSection = (FileSection *)SectionData((FileSection *)this->iconFileBuf, entry);\n'
+          '\t\tthis->iconNextSection = SectionNext((FileSection *)this->iconFileBuf, entry);\n'
+          '\t\tsection = this->iconSection;\n'
+          '\t\tentry = &section->first;\n'
+          '\t\tthis->iconReadState = 8;\n'
+          '\tcase 8:\n'
+          '\t\tfor (UINT j = 0; j < 3; j++) {\n'
+          '\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\tvoid * node = (void *)((BYTE *)SectionData(this->iconSection, entry) + 0x10);\n'
+          '\t\t\t\tRelocateModels((void *)SectionData(this->iconSection, entry), node);\n'
+          '\t\t\t\tthis->pendingIcon->models[j] = new Progress;\n'
+          '\t\t\t\tthis->pendingIcon->models[j]->Create(g_pMGameGLInterface, g_drawFactory, (ProgressNode *)node);\n'
+          '\t\t\t\tthis->pendingIcon->models[j]->partTextures = (UINT *)this->pendingIcon->data[j];\n'
+          '\t\t\t\tthis->pendingIcon->models[j]->flags &= ~1;\n'
+          '\t\t\t} else {\n'
+          '\t\t\t\tthis->pendingIcon->models[j] = NULL;\n'
+          '\t\t\t}\n'
+          '\t\t\tentry = SectionNext(this->iconSection, entry);\n'
+          '\t\t}\n'
+          '\t\tthis->iconReadState = 9;\n'
+          '\t\tbreak;\n'
+          '\tcase 9:\n'
+          '\t\tthis->pendingIcon->ptrToNextOfPrev = this->ptrToNextOfLastIcon;\n'
+          '\t\t*this->ptrToNextOfLastIcon = this->pendingIcon;\n'
+          '\t\tthis->ptrToNextOfLastIcon = &this->pendingIcon->next;\n'
+          '\t\tthis->pendingIcon = NULL;\n'
+          '\t\tVirtualFree(this->iconFileBuf, 0, MEM_RELEASE);'),
+        ('\tcase 0xB:\n'
+         '\t\tif (this->CacheHeldFile()) {\n'
+         '\t\t\tRelocateSection((FileSection *)this->iconFileBuf);\n'
+         '\t\t\tthis->iconNextSection = &((FileSection *)this->iconFileBuf)->first;\n'
+         '\t\t\tthis->iconReadState = 0;',
+         '\tcase 0xB:\n'
+          '\t\tif (this->CacheHeldFile()) {\n'
+          '\t\t\tthis->iconNextSection = &((FileSection *)this->iconFileBuf)->first;\n'
+          '\t\t\tthis->iconReadState = 0;'),
+        ('BOOL FileManager::readCurrentCharIcon_MAYBE() {\n'
+         '\tchar path[256];\n'
+         '\tFileSection * section;\n'
+         '\tFileSectionEntry * entry;\n'
+         '\tswitch (this->iconReadState) {\n'
+         '\tcase 0:\n'
+         '\t\tthis->iconReadState = 1;\n'
+         '\tcase 1:\n'
+         '\t\tentry = this->iconNextSection;\n'
+         '\t\tthis->iconSection = (FileSection *)entry->offset;\n'
+         '\t\tthis->iconNextSection = (FileSectionEntry *)entry->next;\n'
+         '\t\tRelocateSection(this->iconSection);\n'
+         '\t\tsection = this->iconSection;\n'
+         '\t\tentry = &section->first;\n'
+         '\t\tthis->iconReadState = 2;\n'
+         '\tcase 2:\n'
+         '\t\tfor (UINT j = 0; j < 2; j++) {\n'
+         '\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\tthis->pendingIcon->textureKeys[j] = g_textureSlots.ParseTexture((void *)entry->offset);\n'
+         '\t\t\t} else {\n'
+         '\t\t\t\tthis->pendingIcon->textureKeys[j] = 0;\n'
+         '\t\t\t}\n'
+         '\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t}\n'
+         '\t\tthis->iconReadState = 3;\n'
+         '\t\tbreak;\n'
+         '\tcase 3:\n'
+         '\t\tthis->iconReadState = 4;\n'
+         '\tcase 4:\n'
+         '\t\tentry = this->iconNextSection;\n'
+         '\t\tthis->iconSection = (FileSection *)entry->offset;\n'
+         '\t\tthis->iconNextSection = (FileSectionEntry *)entry->next;\n'
+         '\t\tRelocateSection(this->iconSection);\n'
+         '\t\tsection = this->iconSection;\n'
+         '\t\tentry = &section->first;\n'
+         '\t\tthis->iconReadState = 5;\n'
+         '\tcase 5:\n'
+         '\t\tfor (UINT j = 0; j < 3; j++) {\n'
+         '\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\tthis->pendingIcon->data[j] = operator new(entry->size * 4);\n'
+         '\t\t\t\tmemcpy(this->pendingIcon->data[j], (void *)entry->offset, entry->size);\n'
+         '\t\t\t} else {\n'
+         '\t\t\t\tthis->pendingIcon->data[j] = NULL;\n'
+         '\t\t\t}\n'
+         '\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t}\n'
+         '\t\tthis->iconReadState = 6;\n'
+         '\t\tbreak;\n'
+         '\tcase 6:\n'
+         '\t\tthis->iconReadState = 7;\n'
+         '\tcase 7:\n'
+         '\t\tentry = this->iconNextSection;\n'
+         '\t\tthis->iconSection = (FileSection *)entry->offset;\n'
+         '\t\tthis->iconNextSection = (FileSectionEntry *)entry->next;\n'
+         '\t\tRelocateSection(this->iconSection);\n'
+         '\t\tsection = this->iconSection;\n'
+         '\t\tentry = &section->first;\n'
+         '\t\tthis->iconReadState = 8;\n'
+         '\tcase 8:\n'
+         '\t\tfor (UINT j = 0; j < 3; j++) {\n'
+         '\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\tvoid * node = (void *)(entry->offset + 0x10);\n'
+         '\t\t\t\tRelocateModels((void *)entry->offset, node);\n'
+         '\t\t\t\tthis->pendingIcon->models[j] = new Progress;\n'
+         '\t\t\t\tthis->pendingIcon->models[j]->Create(g_pMGameGLInterface, g_drawFactory, (ProgressNode *)node);\n'
+         '\t\t\t\tthis->pendingIcon->models[j]->partTextures = (UINT *)this->pendingIcon->data[j];\n'
+         '\t\t\t\tthis->pendingIcon->models[j]->flags &= ~1;\n'
+         '\t\t\t} else {\n'
+         '\t\t\t\tthis->pendingIcon->models[j] = NULL;\n'
+         '\t\t\t}\n'
+         '\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t}\n'
+         '\t\tthis->iconReadState = 9;\n'
+         '\t\tbreak;\n'
+         '\tcase 9:\n'
+         '\t\tthis->pendingIcon->ptrToNextOfPrev = this->ptrToNextOfLastIcon;\n'
+         '\t\t*this->ptrToNextOfLastIcon = this->pendingIcon;\n'
+         '\t\tthis->ptrToNextOfLastIcon = &this->pendingIcon->next;\n'
+         '\t\tthis->pendingIcon = NULL;\n'
+         '\t\tVirtualFree(this->iconFileBuf, 0, MEM_RELEASE);',
+         'BOOL FileManager::readCurrentCharIcon_MAYBE() {\n'
+          '\tchar path[256];\n'
+          '\tFileSection * section;\n'
+          '\tFileSectionEntry * entry;\n'
+          '\tswitch (this->iconReadState) {\n'
+          '\tcase 0:\n'
+          '\t\tthis->iconReadState = 1;\n'
+          '\tcase 1:\n'
+          '\t\tentry = this->iconNextSection;\n'
+          '\t\tthis->iconSection = (FileSection *)SectionData((FileSection *)this->iconFileBuf, entry);\n'
+          '\t\tthis->iconNextSection = SectionNext((FileSection *)this->iconFileBuf, entry);\n'
+          '\t\tsection = this->iconSection;\n'
+          '\t\tentry = &section->first;\n'
+          '\t\tthis->iconReadState = 2;\n'
+          '\tcase 2:\n'
+          '\t\tfor (UINT j = 0; j < 2; j++) {\n'
+          '\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\tthis->pendingIcon->textureKeys[j] = g_textureSlots.ParseTexture((void *)SectionData(this->iconSection, entry));\n'
+          '\t\t\t} else {\n'
+          '\t\t\t\tthis->pendingIcon->textureKeys[j] = 0;\n'
+          '\t\t\t}\n'
+          '\t\t\tentry = SectionNext(this->iconSection, entry);\n'
+          '\t\t}\n'
+          '\t\tthis->iconReadState = 3;\n'
+          '\t\tbreak;\n'
+          '\tcase 3:\n'
+          '\t\tthis->iconReadState = 4;\n'
+          '\tcase 4:\n'
+          '\t\tentry = this->iconNextSection;\n'
+          '\t\tthis->iconSection = (FileSection *)SectionData((FileSection *)this->iconFileBuf, entry);\n'
+          '\t\tthis->iconNextSection = SectionNext((FileSection *)this->iconFileBuf, entry);\n'
+          '\t\tsection = this->iconSection;\n'
+          '\t\tentry = &section->first;\n'
+          '\t\tthis->iconReadState = 5;\n'
+          '\tcase 5:\n'
+          '\t\tfor (UINT j = 0; j < 3; j++) {\n'
+          '\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\tthis->pendingIcon->data[j] = operator new(entry->size * 4);\n'
+          '\t\t\t\tmemcpy(this->pendingIcon->data[j], (void *)SectionData(this->iconSection, entry), entry->size);\n'
+          '\t\t\t} else {\n'
+          '\t\t\t\tthis->pendingIcon->data[j] = NULL;\n'
+          '\t\t\t}\n'
+          '\t\t\tentry = SectionNext(this->iconSection, entry);\n'
+          '\t\t}\n'
+          '\t\tthis->iconReadState = 6;\n'
+          '\t\tbreak;\n'
+          '\tcase 6:\n'
+          '\t\tthis->iconReadState = 7;\n'
+          '\tcase 7:\n'
+          '\t\tentry = this->iconNextSection;\n'
+          '\t\tthis->iconSection = (FileSection *)SectionData((FileSection *)this->iconFileBuf, entry);\n'
+          '\t\tthis->iconNextSection = SectionNext((FileSection *)this->iconFileBuf, entry);\n'
+          '\t\tsection = this->iconSection;\n'
+          '\t\tentry = &section->first;\n'
+          '\t\tthis->iconReadState = 8;\n'
+          '\tcase 8:\n'
+          '\t\tfor (UINT j = 0; j < 3; j++) {\n'
+          '\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\tvoid * node = (void *)((BYTE *)SectionData(this->iconSection, entry) + 0x10);\n'
+          '\t\t\t\tRelocateModels((void *)SectionData(this->iconSection, entry), node);\n'
+          '\t\t\t\tthis->pendingIcon->models[j] = new Progress;\n'
+          '\t\t\t\tthis->pendingIcon->models[j]->Create(g_pMGameGLInterface, g_drawFactory, (ProgressNode *)node);\n'
+          '\t\t\t\tthis->pendingIcon->models[j]->partTextures = (UINT *)this->pendingIcon->data[j];\n'
+          '\t\t\t\tthis->pendingIcon->models[j]->flags &= ~1;\n'
+          '\t\t\t} else {\n'
+          '\t\t\t\tthis->pendingIcon->models[j] = NULL;\n'
+          '\t\t\t}\n'
+          '\t\t\tentry = SectionNext(this->iconSection, entry);\n'
+          '\t\t}\n'
+          '\t\tthis->iconReadState = 9;\n'
+          '\t\tbreak;\n'
+          '\tcase 9:\n'
+          '\t\tthis->pendingIcon->ptrToNextOfPrev = this->ptrToNextOfLastIcon;\n'
+          '\t\t*this->ptrToNextOfLastIcon = this->pendingIcon;\n'
+          '\t\tthis->ptrToNextOfLastIcon = &this->pendingIcon->next;\n'
+          '\t\tthis->pendingIcon = NULL;\n'
+          '\t\tVirtualFree(this->iconFileBuf, 0, MEM_RELEASE);'),
+        ('\tcase 0xC:\n'
+         '\t\tif (this->CacheHeldFile()) {\n'
+         '\t\t\tRelocateSection((FileSection *)this->iconFileBuf);\n'
+         '\t\t\tthis->iconNextSection = &((FileSection *)this->iconFileBuf)->first;\n'
+         '\t\t\tthis->iconReadState = 0;',
+         '\tcase 0xC:\n'
+          '\t\tif (this->CacheHeldFile()) {\n'
+          '\t\t\tthis->iconNextSection = &((FileSection *)this->iconFileBuf)->first;\n'
+          '\t\t\tthis->iconReadState = 0;'),
+        ('\tcase 2:\n'
+         '\t\tif (this->CacheHeldFile()) {\n'
+         '\t\t\tRelocateSection((FileSection *)this->sprNormFileBuf);\n'
+         '\t\t\tthis->sprNormNextSection = &((FileSection *)this->sprNormFileBuf)->first;\n'
+         '\t\t\tthis->sprNormReadState = 4;',
+         '\tcase 2:\n'
+          '\t\tif (this->CacheHeldFile()) {\n'
+          '\t\t\tthis->sprNormNextSection = &((FileSection *)this->sprNormFileBuf)->first;\n'
+          '\t\t\tthis->sprNormReadState = 4;'),
+        ('\tcase 5:\n'
+         '\t\tthis->sprNormSection = (FileSection *)this->sprNormNextSection->offset;\n'
+         '\t\tthis->sprNormNextSection = (FileSectionEntry *)this->sprNormNextSection->next;\n'
+         '\t\tRelocateSection(this->sprNormSection);\n'
+         '\t\tentry = &this->sprNormSection->first;',
+         '\tcase 5:\n'
+          '\t\tthis->sprNormSection = (FileSection *)SectionData((FileSection *)this->sprNormFileBuf, this->sprNormNextSection);\n'
+          '\t\tthis->sprNormNextSection = SectionNext((FileSection *)this->sprNormFileBuf, this->sprNormNextSection);\n'
+          '\t\tentry = &this->sprNormSection->first;'),
+        ('\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\tthis->sprNormPending->data[j] = (void *)entry->offset;\n'
+         '\t\t\t} else {',
+         '\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\tthis->sprNormPending->data[j] = (void *)SectionData(this->sprNormSection, entry);\n'
+          '\t\t\t} else {'),
+        ('\t\t\tthis->sprNormPending->dataCount++;\n'
+         '\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t}',
+         '\t\t\tthis->sprNormPending->dataCount++;\n'
+          '\t\t\tentry = SectionNext(this->sprNormSection, entry);\n'
+          '\t\t}'),
+        ('\tcase 8:\n'
+         '\t\tthis->sprNormSection = (FileSection *)this->sprNormNextSection->offset;\n'
+         '\t\tthis->sprNormNextSection = (FileSectionEntry *)this->sprNormNextSection->next;\n'
+         '\t\tRelocateSection(this->sprNormSection);\n'
+         '\t\tentry = &this->sprNormSection->first;',
+         '\tcase 8:\n'
+          '\t\tthis->sprNormSection = (FileSection *)SectionData((FileSection *)this->sprNormFileBuf, this->sprNormNextSection);\n'
+          '\t\tthis->sprNormNextSection = SectionNext((FileSection *)this->sprNormFileBuf, this->sprNormNextSection);\n'
+          '\t\tentry = &this->sprNormSection->first;'),
+        ('\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\tthis->sprNormPending->sprites[j] = (void *)entry->offset;\n'
+         '\t\t\t\tRelocateEntries(this->sprNormPending->sprites[j]);',
+         '\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\tthis->sprNormPending->sprites[j] = (void *)SectionData(this->sprNormSection, entry);\n'
+          '\t\t\t\tRelocateEntries(this->sprNormPending->sprites[j]);'),
+        ('\t\t\tthis->sprNormPending->spriteCount++;\n'
+         '\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t}',
+         '\t\t\tthis->sprNormPending->spriteCount++;\n'
+          '\t\t\tentry = SectionNext(this->sprNormSection, entry);\n'
+          '\t\t}'),
+        ('\tcase 0xB:\n'
+         '\t\tif (this->CacheHeldFile()) {\n'
+         '\t\t\tRelocateSection((FileSection *)this->sprNormFileBuf);\n'
+         '\t\t\tthis->sprNormNextSection = &((FileSection *)this->sprNormFileBuf)->first;\n'
+         '\t\t\tthis->sprNormReadState = 0xD;',
+         '\tcase 0xB:\n'
+          '\t\tif (this->CacheHeldFile()) {\n'
+          '\t\t\tthis->sprNormNextSection = &((FileSection *)this->sprNormFileBuf)->first;\n'
+          '\t\t\tthis->sprNormReadState = 0xD;'),
+        ('\tcase 0xE:\n'
+         '\t\tthis->sprNormSection = (FileSection *)this->sprNormNextSection->offset;\n'
+         '\t\tthis->sprNormNextSection = (FileSectionEntry *)this->sprNormNextSection->next;\n'
+         '\t\tRelocateSection(this->sprNormSection);\n'
+         '\t\tentry = &this->sprNormSection->first;',
+         '\tcase 0xE:\n'
+          '\t\tthis->sprNormSection = (FileSection *)SectionData((FileSection *)this->sprNormFileBuf, this->sprNormNextSection);\n'
+          '\t\tthis->sprNormNextSection = SectionNext((FileSection *)this->sprNormFileBuf, this->sprNormNextSection);\n'
+          '\t\tentry = &this->sprNormSection->first;'),
+        ('\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\tthis->sprNormPending->textures[j] = g_textureSlots.ParseTexture((void *)entry->offset);\n'
+         '\t\t\t}\n'
+         '\t\t\tthis->sprNormPending->textureCount++;\n'
+         '\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t}',
+         '\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\tthis->sprNormPending->textures[j] = g_textureSlots.ParseTexture((void *)SectionData(this->sprNormSection, entry));\n'
+          '\t\t\t}\n'
+          '\t\t\tthis->sprNormPending->textureCount++;\n'
+          '\t\t\tentry = SectionNext(this->sprNormSection, entry);\n'
+          '\t\t}'),
+        ('\tcase 0x11:\n'
+         '\t\tthis->sprNormSection = (FileSection *)this->sprNormNextSection->offset;\n'
+         '\t\tthis->sprNormNextSection = (FileSectionEntry *)this->sprNormNextSection->next;\n'
+         '\t\tRelocateSection(this->sprNormSection);\n'
+         '\t\tsection = this->sprNormSection;',
+         '\tcase 0x11:\n'
+          '\t\tthis->sprNormSection = (FileSection *)SectionData((FileSection *)this->sprNormFileBuf, this->sprNormNextSection);\n'
+          '\t\tthis->sprNormNextSection = SectionNext((FileSection *)this->sprNormFileBuf, this->sprNormNextSection);\n'
+          '\t\tsection = this->sprNormSection;'),
+        ('\t\t\tif (sized->size != 0) {\n'
+         '\t\t\t\tFileSection * model = (FileSection *)sized->offset;\n'
+         '\t\t\t\ttotal += model->count;\n'
+         '\t\t\t}\n'
+         '\t\t\tsized = (FileSectionEntry *)sized->next;\n'
+         '\t\t}',
+         '\t\t\tif (sized->size != 0) {\n'
+          '\t\t\t\tFileSection * model = (FileSection *)SectionData(this->sprNormSection, sized);\n'
+          '\t\t\t\ttotal += model->count;\n'
+          '\t\t\t}\n'
+          '\t\t\tsized = SectionNext(this->sprNormSection, sized);\n'
+          '\t\t}'),
+        ('\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\tvoid * nodes = (void *)(entry->offset + 0x10);\n'
+         '\t\t\t\tRelocateModels((void *)entry->offset, nodes);\n'
+         '\t\t\t\tthis->sprNormPending->models[i] = new Progress;',
+         '\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\tvoid * nodes = (void *)((BYTE *)SectionData(this->sprNormSection, entry) + 0x10);\n'
+          '\t\t\t\tRelocateModels((void *)SectionData(this->sprNormSection, entry), nodes);\n'
+          '\t\t\t\tthis->sprNormPending->models[i] = new Progress;'),
+        ('\t\t\tthis->sprNormPending->modelCount++;\n'
+         '\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t}',
+         '\t\t\tthis->sprNormPending->modelCount++;\n'
+          '\t\t\tentry = SectionNext(this->sprNormSection, entry);\n'
+          '\t\t}'),
     ],
     "JSRF/Files/MapStageLoaders.cpp": [
         ('this->mapPending->data = (void * __ptr32 *)operator new(section->count * 4);',
@@ -87,6 +1176,131 @@ WIDE = {
          'this->mapPending->binTable = (void * __ptr32 *)operator new(section->count * sizeof(*this->mapPending->binTable));'),
         ('this->mapPending->models = (Progress * __ptr32 *)operator new(section->count * 4);',
          'this->mapPending->models = (Progress * __ptr32 *)operator new(section->count * sizeof(*this->mapPending->models));'),
+        ('\tcase 2:\n'
+         '\t\tif (CacheHeldFile()) {\n'
+         '\t\t\tRelocateSection((FileSection *)this->mapFile);\n'
+         '\t\t\tthis->mapNextSection = &((FileSection *)this->mapFile)->first;\n'
+         '\t\t\tthis->mapState = 4;',
+         '\tcase 2:\n'
+          '\t\tif (CacheHeldFile()) {\n'
+          '\t\t\tthis->mapNextSection = &((FileSection *)this->mapFile)->first;\n'
+          '\t\t\tthis->mapState = 4;'),
+        ('\tcase 5:\n'
+         '\t\tthis->mapSection = (FileSection *)this->mapNextSection->offset;\n'
+         '\t\tthis->mapNextSection = (FileSectionEntry *)this->mapNextSection->next;\n'
+         '\t\tRelocateSection(this->mapSection);\n'
+         '\t\tentry = &this->mapSection->first;',
+         '\tcase 5:\n'
+          '\t\tthis->mapSection = (FileSection *)SectionData((FileSection *)this->mapFile, this->mapNextSection);\n'
+          '\t\tthis->mapNextSection = SectionNext((FileSection *)this->mapFile, this->mapNextSection);\n'
+          '\t\tentry = &this->mapSection->first;'),
+        ('\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\tthis->mapPending->data[i] = (void *)entry->offset;\n'
+         '\t\t\t} else {',
+         '\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\tthis->mapPending->data[i] = (void *)SectionData(this->mapSection, entry);\n'
+          '\t\t\t} else {'),
+        ('\t\t\tthis->mapPending->dataCount++;\n'
+         '\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t}',
+         '\t\t\tthis->mapPending->dataCount++;\n'
+          '\t\t\tentry = SectionNext(this->mapSection, entry);\n'
+          '\t\t}'),
+        ('\tcase 8:\n'
+         '\t\tthis->mapSection = (FileSection *)this->mapNextSection->offset;\n'
+         '\t\tthis->mapNextSection = (FileSectionEntry *)this->mapNextSection->next;\n'
+         '\t\tRelocateSection(this->mapSection);\n'
+         '\t\tentry = &this->mapSection->first;',
+         '\tcase 8:\n'
+          '\t\tthis->mapSection = (FileSection *)SectionData((FileSection *)this->mapFile, this->mapNextSection);\n'
+          '\t\tthis->mapNextSection = SectionNext((FileSection *)this->mapFile, this->mapNextSection);\n'
+          '\t\tentry = &this->mapSection->first;'),
+        ('\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\tthis->mapPending->sprites[i] = (void *)entry->offset;\n'
+         '\t\t\t\tRelocateEntries(this->mapPending->sprites[i]);',
+         '\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\tthis->mapPending->sprites[i] = (void *)SectionData(this->mapSection, entry);\n'
+          '\t\t\t\tRelocateEntries(this->mapPending->sprites[i]);'),
+        ('\t\t\tthis->mapPending->spriteCount++;\n'
+         '\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t}',
+         '\t\t\tthis->mapPending->spriteCount++;\n'
+          '\t\t\tentry = SectionNext(this->mapSection, entry);\n'
+          '\t\t}'),
+        ('\tcase 0xB:\n'
+         '\t\tthis->mapSection = (FileSection *)this->mapNextSection->offset;\n'
+         '\t\tthis->mapNextSection = (FileSectionEntry *)this->mapNextSection->next;\n'
+         '\t\tRelocateSection(this->mapSection);\n'
+         '\t\tentry = &this->mapSection->first;',
+         '\tcase 0xB:\n'
+          '\t\tthis->mapSection = (FileSection *)SectionData((FileSection *)this->mapFile, this->mapNextSection);\n'
+          '\t\tthis->mapNextSection = SectionNext((FileSection *)this->mapFile, this->mapNextSection);\n'
+          '\t\tentry = &this->mapSection->first;'),
+        ('\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\tthis->mapPending->binTable[i] = (void *)entry->offset;\n'
+         '\t\t\t} else {',
+         '\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\tthis->mapPending->binTable[i] = (void *)SectionData(this->mapSection, entry);\n'
+          '\t\t\t} else {'),
+        ('\t\t\tthis->mapPending->binTableCount++;\n'
+         '\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t}',
+         '\t\t\tthis->mapPending->binTableCount++;\n'
+          '\t\t\tentry = SectionNext(this->mapSection, entry);\n'
+          '\t\t}'),
+        ('\tcase 0xE:\n'
+         '\t\tif (CacheHeldFile()) {\n'
+         '\t\t\tRelocateSection((FileSection *)this->mapFile);\n'
+         '\t\t\tthis->mapNextSection = &((FileSection *)this->mapFile)->first;\n'
+         '\t\t\tthis->mapState = 0x10;',
+         '\tcase 0xE:\n'
+          '\t\tif (CacheHeldFile()) {\n'
+          '\t\t\tthis->mapNextSection = &((FileSection *)this->mapFile)->first;\n'
+          '\t\t\tthis->mapState = 0x10;'),
+        ('\tcase 0x11:\n'
+         '\t\tthis->mapSection = (FileSection *)this->mapNextSection->offset;\n'
+         '\t\tthis->mapNextSection = (FileSectionEntry *)this->mapNextSection->next;\n'
+         '\t\tRelocateSection(this->mapSection);\n'
+         '\t\tentry = &this->mapSection->first;',
+         '\tcase 0x11:\n'
+          '\t\tthis->mapSection = (FileSection *)SectionData((FileSection *)this->mapFile, this->mapNextSection);\n'
+          '\t\tthis->mapNextSection = SectionNext((FileSection *)this->mapFile, this->mapNextSection);\n'
+          '\t\tentry = &this->mapSection->first;'),
+        ('\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\tthis->mapPending->textures[i] = g_textureSlots.ParseTexture((void *)entry->offset);\n'
+         '\t\t\t} else {',
+         '\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\tthis->mapPending->textures[i] = g_textureSlots.ParseTexture((void *)SectionData(this->mapSection, entry));\n'
+          '\t\t\t} else {'),
+        ('\t\t\tthis->mapPending->textureCount++;\n'
+         '\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t}',
+         '\t\t\tthis->mapPending->textureCount++;\n'
+          '\t\t\tentry = SectionNext(this->mapSection, entry);\n'
+          '\t\t}'),
+        ('\tcase 0x14:\n'
+         '\t\tthis->mapSection = (FileSection *)this->mapNextSection->offset;\n'
+         '\t\tthis->mapNextSection = (FileSectionEntry *)this->mapNextSection->next;\n'
+         '\t\tRelocateSection(this->mapSection);\n'
+         '\t\tthis->mapCurrentSection = this->mapSection;',
+         '\tcase 0x14:\n'
+          '\t\tthis->mapSection = (FileSection *)SectionData((FileSection *)this->mapFile, this->mapNextSection);\n'
+          '\t\tthis->mapNextSection = SectionNext((FileSection *)this->mapFile, this->mapNextSection);\n'
+          '\t\tthis->mapCurrentSection = this->mapSection;'),
+        ('\t\t\tif (entry->size != 0) {\n'
+         '\t\t\t\tvoid * nodes = (void *)(entry->offset + 0x10);\n'
+         '\t\t\t\tRelocateModels((void *)entry->offset, nodes);\n'
+         '\t\t\t\tthis->mapPending->models[i] = new Progress;',
+         '\t\t\tif (entry->size != 0) {\n'
+          '\t\t\t\tvoid * nodes = (void *)((BYTE *)SectionData(this->mapSection, entry) + 0x10);\n'
+          '\t\t\t\tRelocateModels((void *)SectionData(this->mapSection, entry), nodes);\n'
+          '\t\t\t\tthis->mapPending->models[i] = new Progress;'),
+        ('\t\t\tthis->mapPending->modelCount++;\n'
+         '\t\t\tentry = (FileSectionEntry *)entry->next;\n'
+         '\t\t}',
+         '\t\t\tthis->mapPending->modelCount++;\n'
+          '\t\t\tentry = SectionNext(this->mapSection, entry);\n'
+          '\t\t}'),
     ],
     "JSRF/Files/TitleFiles.cpp": [
         ('this->titleBinB = (void * __ptr32 *)operator new(this->titleBinBCount * 4);',
@@ -296,6 +1510,13 @@ WIDE = {
     'JSRF/Files/FileManager.hpp': [
         ('\tDWORD eventFiles[300];', '\tvoid * eventFiles[300];'),
         ('\tDWORD effectFileBuf;', '\tvoid * effectFileBuf;'),
+        ('\tFileSectionEntry first; // 0x10\n'
+         '};\n',
+         '\tFileSectionEntry first; // 0x10\n'
+          '};\n'
+          "// An entry's data and the entry after it: the offsets are from the start of the section that holds the entry.\n"
+          'inline void * SectionData(FileSection * section, FileSectionEntry * entry) { return (BYTE *)section + entry->offset; }\n'
+          'inline FileSectionEntry * SectionNext(FileSection * section, FileSectionEntry * entry) { return (FileSectionEntry *)((BYTE *)section + entry->next); }\n'),
     ],
     'JSRF/Files/IconAndSprNormLoaders.hpp': [
         ('\tDWORD          device;  ', '\tCBufferEntryList * device;'),
@@ -332,5 +1553,10 @@ WIDE = {
     'JSRF/Mission/TalkCharLive.cpp': [
         ('g_lpActMan->SetGlobal((eGLOBAL)(j + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), (DWORD)&this->records[i]);',
          'g_lpActMan->SetGlobalPointer((eGLOBAL)(j + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), &this->records[i]);'),
+    ],
+    # the state hash of a versus game takes of a global that holds a pointer only that it is set
+    'JSRF/Player/CPlayer.cpp': [
+        ('		DWORD value = g_lpActMan->GetGlobal((eGLOBAL)g);',
+         '		DWORD value = g_lpActMan->GetGlobalPointer((eGLOBAL)g) ? 1 : g_lpActMan->GetGlobal((eGLOBAL)g);'),
     ],
 }
