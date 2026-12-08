@@ -253,7 +253,7 @@ def x64_edits():
 
 
 sys.path.insert(0, str(PORT / 'tools'))
-from x64rewrite import ptr32_members, out_arguments, deref_casts, delete_operands, literal_elements, pointer_cast_operands
+from x64rewrite import enum_int, ptr32_members, out_arguments, deref_casts, delete_operands, literal_elements, pointer_cast_operands
 from p32ir import static_pointers, NULL_COMPARE
 
 
@@ -266,6 +266,8 @@ def x64_rewrite(rel, text, edits, fixes={}):
     text = replace_asm_functions(rel, text)
     if rel.startswith(('JSRF/', 'MUSASHI/', 'CRI/')):
         text = ptr32_members(text)
+        if not rel.endswith('.c'):
+            text = enum_int(text)   # MSVC's int for every plain enum, on the Itanium ABI too
         if not rel.endswith(('.c', '.h')):
             text = deref_casts(text)
             # (T **)&x: checked, as a 32-bit member's address cannot be one (ptr32.h)

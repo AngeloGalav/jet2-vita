@@ -486,3 +486,21 @@ def literal_elements(text):
 if __name__ == '__main__':
     import sys
     print(ptr32_members(open(sys.argv[1], encoding='latin-1').read()))
+
+
+ENUM_OPEN = re.compile(r'\benum(\s+\w+)?(\s*)\{')
+
+
+def enum_int(text):
+    """Every `enum NAME {` of C++ with the underlying type int that MSVC gives it. Under the Itanium C++ ABI (Linux) clang
+    gives an enum without a negative enumerator an unsigned type, so `0 <= id` of an `eACTID` holding -1 is always true;
+    clang has no flag for MSVC's rule (it keys on the target triple). An enum of the game that is already fixed or
+    scoped is left alone (a `:` or `class` is not matched)."""
+    code = mask(text)
+    out, last = [], 0
+    for m in ENUM_OPEN.finditer(code):
+        out.append(text[last:m.start()])
+        out.append(f'enum{m.group(1) or ""} : int{m.group(2) or " "}{{')
+        last = m.end()
+    out.append(text[last:])
+    return ''.join(out)
