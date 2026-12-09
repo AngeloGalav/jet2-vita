@@ -258,6 +258,9 @@ from p32ir import static_pointers, NULL_COMPARE
 
 
 def x64_rewrite(rel, text, edits, fixes={}):
+    # the pairs are written with "\n": a file of src/ with Windows' line ends (src/MUSASHI/CInputDevice.cpp) is
+    # rewritten as Jet2's copy would be
+    text = text.replace('\r\n', '\n')
     for old, new in [*edits.get(rel, ()), *fixes.get(rel, ())]:
         n = text.count(old)
         if n != 1:

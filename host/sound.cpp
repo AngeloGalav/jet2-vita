@@ -622,9 +622,7 @@ DWORD CommitListener() {
 			SetEffectData(s_reverbIndex, 0x10, &s_reverb.flags, 4, true);
 			SetEffectData(s_reverbIndex, 0x118, (const BYTE *)&s_reverb + 0x118, 0x220 - 0x118, true);
 			CommitEffectChanges();
-			static int logged;
-			if (logged++ < 8)
-				HostLog("sound: reverb room %d, decay %.2f s, reflections %d, reverb %d", s_listenerI3dl2.room, s_listenerI3dl2.decayTime,
+			HostEvent("sound: reverb room %d, decay %.2f s, reflections %d, reverb %d", s_listenerI3dl2.room, s_listenerI3dl2.decayTime,
 					s_listenerI3dl2.reflections, s_listenerI3dl2.reverb);
 		}
 	}
@@ -1491,7 +1489,7 @@ HRESULT __stdcall IDirectSound_CreateSoundBuffer(void *, const BufferDesc * desc
 		DWORD kind = (DWORD)b->tag << 24 ^ (DWORD)b->channels << 20 ^ (DWORD)b->bits << 14 ^ b->rate ^ (b->flags & CTRL3D) << 27;
 		if (std::find(seen.begin(), seen.end(), kind) == seen.end()) {
 			seen.push_back(kind);
-			HostLog("sound buffer: format %u, %u channels, %u Hz, %u bits, flags %X%s", b->tag, b->channels, b->rate, b->bits, b->flags,
+			HostEvent("sound buffer: format %u, %u channels, %u Hz, %u bits, flags %X%s", b->tag, b->channels, b->rate, b->bits, b->flags,
 				desc->mixBins ? ", its own mix bins" : "");
 		}
 	}

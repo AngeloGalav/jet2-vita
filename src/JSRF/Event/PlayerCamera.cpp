@@ -257,10 +257,18 @@ void PlayerCamera::EnterMode2() {
 // Status: matching
 // Entering mode 3, the chase camera: places the eye behind the player
 // (PlaceBehindPlayer) unless the previous mode leaves it where it is.
-void FreeLookLost(PlayerCamera * camera);   // port: PlayerCameraModes.cpp
+void FreeLookLost(PlayerCamera * camera);       // port: PlayerCameraModes.cpp
+void FreeLookHandOver(PlayerCamera * camera);
 void PlayerCamera::EnterChase() {
 	CPlayer * player = (CPlayer *)this->getParentAction();
-	FreeLookLost(this);   // port: another camera had the eye
+	// port: another camera had the eye. A rail's, a wall's, a halfpipe's and a hand plant's leave it where it is (below),
+	// so the view the player turned goes on after them (Camera Recentering's held view, Keep Angle's angle); the others'
+	// is lost
+	if (this->mode >= 4 && this->mode <= 7) {
+		FreeLookHandOver(this);
+	} else {
+		FreeLookLost(this);
+	}
 	switch (this->mode) {
 	case 0:
 	case 4:

@@ -24,20 +24,26 @@ extern "C" int HostGraphicsLocked(int item);   // drawn faint: it can't be chang
 extern "C" int HostGraphicsHidden(int item);   // left out of the list (host/window.cpp)
 extern "C" void HostGraphicsShowing(int item);   // the selected item, every frame the settings are drawn (host/device.cpp)
 extern "C" unsigned long HostFrameNumber(void);   // host/device.cpp
+void HostLog(const char * format, ...);   // host/log.cpp
 
 // The settings by number: vibration, music volume, effect volume, music shuffle, resolution, fullscreen, then the
 // launcher's graphics settings (GRAPHICS on, host/window.cpp's numbers after it): update rate, draw distance, object
 // draw distance, visibility list, fog, anisotropic filtering, anti-aliasing, render scale, vsync, HDR and how bright its
-// white is, freelook, the camera mode, the mouse's sensitivity, the sound's HRTF and the custom music, then HDR's peak,
-// the HUD's white, the highlights and the colours, the camera's recentring and the stick's sensitivity and dead zone. They are shown in
-// s_order: the original's three, the music shuffle, the HRTF and the custom music, the camera's three, then the display and graphics ones (the
-// rows from SEE_THROUGH on show the game behind them; those from DISPLAY on are the third group, the launcher's Display
-// page in its order, and from QUALITY on the fourth, the page's second half). HDR's five detail rows (its white, peak,
-// HUD white, highlights and colours) are left out, drawn and moved through, while HDR is off (HostGraphicsHidden).
-static const int ITEMS = 29, GRAPHICS = 6, SEE_THROUGH = 6, DISPLAY = 12, QUALITY = 23, HDR_WHITE = GRAPHICS + 10, MOUSE_SENS = GRAPHICS + 13, STICK_SENS = GRAPHICS + 21, STICK_DEAD = GRAPHICS + 22;
+// white is, freelook (with the recentring in one: 12, the old mouse mode, and 20 are not rows), the mouse's
+// sensitivity, the sound's HRTF and the custom music, then HDR's peak and the HUD's white (18 and 19, the highlights
+// and the colours, are the game's look and not rows), and the sticks' sensitivity and dead zone. ROWS of them are
+// shown, in s_order, in four groups: the controls (freelook, the mouse's and the right stick's sensitivity, the
+// sticks' dead zone, vibration), from AUDIO the sound (the HRTF, the effects' and the music's volume, the music shuffle, the custom music), from
+// DISPLAY the display (the launcher's Display page in its order) and from QUALITY the graphics (the page's second
+// half). The display's and the graphics' rows show the game behind them, so that what they change can be seen. HDR's
+// three detail rows (its white, peak and HUD white) are left out, drawn and moved through, while HDR is off
+// (HostGraphicsHidden).
+static const int ITEMS = 29, ROWS = 25, GRAPHICS = 6, AUDIO = 5, DISPLAY = 10, QUALITY = 19, HDR_WHITE = GRAPHICS + 10, MOUSE_SENS = GRAPHICS + 13, STICK_SENS = GRAPHICS + 21, STICK_DEAD = GRAPHICS + 22;
 static const int HDR_PEAK = GRAPHICS + 16;
-static const int s_order[ITEMS] = { 0, 1, 2, 3, 20, 21, 17, 18, 19, GRAPHICS + 20, STICK_SENS, STICK_DEAD, 5, 4, 13, 6, 14, 15, HDR_WHITE, GRAPHICS + 16, GRAPHICS + 17,
-                                    GRAPHICS + 18, GRAPHICS + 19, 12, 11, 7, 8, 9, 10 };
+static const int s_order[ROWS] = { GRAPHICS + 11, MOUSE_SENS, STICK_SENS, STICK_DEAD, 0,
+                                    GRAPHICS + 14, 2, 1, 3, GRAPHICS + 15,
+                                    5, 4, GRAPHICS + 7, GRAPHICS + 0, GRAPHICS + 8, GRAPHICS + 9, HDR_WHITE, HDR_PEAK, GRAPHICS + 17,
+                                    GRAPHICS + 6, GRAPHICS + 5, GRAPHICS + 1, GRAPHICS + 2, GRAPHICS + 3, GRAPHICS + 4 };
 static const char * s_graphicsNames[ITEMS - GRAPHICS] = {
 	"Update Rate", "Draw Distance", "Object Draw Distance", "Draw Whole Stage", "Fog", "Anisotropic Filtering",
 	"Anti-aliasing", "Render Scale", "VSync", "HDR", "HDR Brightness", "Freelook", "Camera Mode", "Mouse Sensitivity", "HRTF", "Custom Music",
@@ -59,7 +65,7 @@ BOOL PauseSettingsOpen() { return s_open; }
 
 // While a display or graphics setting is selected the game is drawn behind the settings (src/JSRF/Event/ActMan.cpp), so
 // that what it changes can be seen.
-BOOL PauseSettingsSeeThrough() { return s_open && s_selected >= SEE_THROUGH; }
+BOOL PauseSettingsSeeThrough() { return s_open && s_selected >= DISPLAY; }
 
 extern "C" int HostNetSession(void);   // host/net.cpp
 
@@ -107,6 +113,19 @@ static void Change(int direction) {
 		break;
 	}
 	playSound(eSFXFILE_SYS, 1, NULL);
+	// the change, in the log: the setting and what it is now
+	char value[64];
+	g_SaveData.GetVolumeSettings(&music, &effects);
+	switch (item) {
+	case 0: sprintf(value, "%s", g_SaveData.GetRumbleEnabled() ? "On" : "Off"); break;
+	case 1: sprintf(value, "%d%%", (int)(music * 100.0f + 0.5f)); break;
+	case 2: sprintf(value, "%d%%", (int)(effects * 100.0f + 0.5f)); break;
+	case 3: sprintf(value, "%s", s_shuffleNames[g_SaveData.GetMusicShuffle() <= 2 ? g_SaveData.GetMusicShuffle() : 0]); break;
+	case 4: sprintf(value, "%d x %d", HostDisplayWidth(), HostDisplayHeight()); break;
+	case 5: sprintf(value, "%s", HostIsFullscreen() ? "On" : "Off"); break;
+	default: HostGraphicsText(item - GRAPHICS, value, sizeof value); break;
+	}
+	HostLog("setting: %s = %s", item < GRAPHICS ? g_optionsPageNames[1][item]   /* English */ : s_graphicsNames[item - GRAPHICS], value);
 }
 
 // Reads the pad while the settings are open; FALSE when they are not, and the pause menu reads it.
@@ -132,14 +151,17 @@ BOOL PauseSettingsInput() {
 	s_heldFor++;
 	if (!take) return TRUE;
 	if (vertical) {
-		do s_selected = (s_selected + vertical + ITEMS) % ITEMS;
+		do s_selected = (s_selected + vertical + ROWS) % ROWS;
 		while (Hidden(s_selected));
 		playSound(eSFXFILE_SYS, 1, NULL);
 	} else if (horizontal && (s_heldFor == 1 || s_order[s_selected] == 1 || s_order[s_selected] == 2 || s_order[s_selected] == HDR_WHITE || s_order[s_selected] == HDR_PEAK || s_order[s_selected] == MOUSE_SENS || s_order[s_selected] == STICK_SENS || s_order[s_selected] == STICK_DEAD)) {
-		Change(horizontal);   // only the volumes, HDR's brightness and peak and the mouse's sensitivity repeat
+		Change(horizontal);   // only the volumes, HDR's brightness and peak, the mouse's sensitivity and the sticks' repeat
 	}
 	return TRUE;
 }
+
+// Where the settings are drawn on the 640x480 picture: the title, the first row and the furthest the last goes down
+static const float TITLE_Y = 22.0f, FIRST_Y = 50.0f, LAST_Y = 436.0f, MOST_STEP = 17.0f;
 
 static void Text(float x, float y, DWORD colour, float scale, char * text) {
 	drawText(x, y, 1.05f, colour, scale, scale, text);
@@ -225,18 +247,21 @@ void PauseSettingsOverlay() {
 		s_shuffleNames[shuffle <= 2 ? shuffle : 0], resolution, HostIsFullscreen() ? (char *)"On" : (char *)"Off"
 	};
 	char graphics[ITEMS - GRAPHICS][32];
-	Text(90.0f, 60.0f, 0xFFFFFFFF, 0.9f, "Settings");
+	Text(90.0f, TITLE_Y, 0xFFFFFFFF, 0.9f, "Settings");
 	// the display's HDR peak is set by a pattern drawn over the picture while its row is selected (host/device.cpp)
 	HostGraphicsShowing(s_order[s_selected] >= GRAPHICS ? s_order[s_selected] - GRAPHICS : -1);
-	// the rows shown: 22 or fewer keep their room, the 29 of HDR's are closer, so that the last ends above the hint's
+	// the rows shown, from FIRST_Y with a gap between the groups, spread down to LAST_Y (above the keys' hint) and no
+	// further apart than MOST_STEP
 	int shown = 0;
-	for (int row = 0; row < ITEMS; row++) if (!Hidden(row)) shown++;
-	float step = shown > 26 ? 11.6f : shown > 22 ? 13.2f : 15.5f, gap = shown > 22 ? 6.0f : 8.0f;
+	for (int row = 0; row < ROWS; row++) if (!Hidden(row)) shown++;
+	float gap = 10.0f;
+	float step = shown > 1 ? (LAST_Y - FIRST_Y - 3 * gap) / (shown - 1) : MOST_STEP;
+	if (step > MOST_STEP) step = MOST_STEP;
 	int line = 0;
-	for (int row = 0; row < ITEMS; row++) {
+	for (int row = 0; row < ROWS; row++) {
 		if (Hidden(row)) continue;
 		int i = s_order[row];
-		float y = 90.0f + line * step + (row >= SEE_THROUGH ? gap : 0.0f) + (row >= DISPLAY ? gap : 0.0f) + (row >= QUALITY ? gap : 0.0f);
+		float y = FIRST_Y + line * step + (row >= AUDIO ? gap : 0.0f) + (row >= DISPLAY ? gap : 0.0f) + (row >= QUALITY ? gap : 0.0f);
 		line++;
 		DWORD colour = row == s_selected ? 0xFFFFA000 : 0xFFFFFFFF;
 		if (i >= GRAPHICS && HostGraphicsLocked(i - GRAPHICS)) colour = (colour & 0x00FFFFFF) | 0x60000000;

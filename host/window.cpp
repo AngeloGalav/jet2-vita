@@ -102,6 +102,7 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 	case WM_CLOSE:
 	case WM_DESTROY:
 		HostNetCancel();   // the server is told this player has gone
+		HostLogEnded("the window was closed");
 		ExitProcess(0);
 	case WM_INPUT: {
 		// the mouse's own motion (not the pointer's, which stops at the screen's edge), for mouse look
@@ -121,7 +122,7 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 		}
 		break;
 	case WM_SYSKEYDOWN:
-		if (wparam == VK_F4) { HostNetCancel(); ExitProcess(0); }
+		if (wparam == VK_F4) { HostNetCancel(); HostLogEnded("Alt+F4"); ExitProcess(0); }
 		// Alt+Enter and F11 switch between the window and fullscreen (Modern; not while the key repeats)
 		if (wparam == VK_RETURN && !(lparam & 0x40000000) && !g_options.authentic) HostToggleFullscreen();
 		return 0;
@@ -180,7 +181,7 @@ static void ReadOptions() {
 		else if (!strcmp(line, "fullscreen")) g_options.fullscreen = value != 0;
 		else if (!strcmp(line, "logic")) g_options.logic = value == 120 || value == 240 || value == 480 ? value : 60;
 		else if (!strcmp(line, "freelook")) g_options.freeLook = value != 0;
-		else if (!strcmp(line, "mouselook")) g_options.mouseLook = std::clamp(value, 0, 2);
+		else if (!strcmp(line, "mouselook")) g_options.mouseLook = value != 0;   // (2 was Locked, which is gone)
 		else if (!strcmp(line, "mousesens")) g_options.mouseSens = std::clamp(value, 1, 1000);
 		else if (!strcmp(line, "camerarecenter")) g_options.cameraRecenter = value != 0;
 		else if (!strcmp(line, "sticksens")) g_options.stickSens = std::clamp(value, 10, 400);
@@ -212,9 +213,7 @@ static void ReadOptions() {
 		else if (!strcmp(line, "hdr")) g_options.hdr = value != 0;
 		else if (!strcmp(line, "paperwhite")) g_options.paperWhite = value;
 		else if (!strcmp(line, "hdrpeak")) g_options.hdrPeak = value;
-		else if (!strcmp(line, "hdrhighlights")) g_options.hdrHighlights = value;   // (an older file's 1, on, is 4)
 		else if (!strcmp(line, "hdruiwhite")) g_options.hdrUiWhite = value;
-		else if (!strcmp(line, "hdrcolour")) g_options.hdrColour = value;
 	}
 	if (file) fclose(file);
 	net::Options();   // a network session's settings are the session's (host/net.cpp)
@@ -237,11 +236,9 @@ static void ReadOptions() {
 	g_options.msaa = g_options.msaa >= 8 ? 8 : g_options.msaa >= 4 ? 4 : g_options.msaa >= 2 ? 2 : 1;
 	g_options.renderScale = std::clamp(g_options.renderScale, 50, 400);
 	if (g_options.language > 4) g_options.language = -1;
-	g_options.paperWhite = std::clamp(g_options.paperWhite, 80, 500);
+	g_options.paperWhite = std::clamp(g_options.paperWhite, 50, 500);
 	if (g_options.hdrPeak != 0) g_options.hdrPeak = std::clamp(g_options.hdrPeak, 400, 10000);
 	if (g_options.hdrUiWhite != 0) g_options.hdrUiWhite = std::clamp(g_options.hdrUiWhite, 80, 500);
-	g_options.hdrHighlights = g_options.hdrHighlights == 1 ? 4 : std::clamp(g_options.hdrHighlights, 0, 20);
-	g_options.hdrColour = g_options.hdrColour != 0;
 #if defined(_WIN32) && !defined(_WIN64)
 	// jsrf_x86.exe is the Classic mode whatever the file says: Jet2's code has no tick rate of its own, so at 240 it
 	// would run four times as fast
@@ -347,10 +344,6 @@ extern "C" int HostCameraRecenter(void) {
 extern "C" int HostStickSens(void) {
 	ReadOptions();
 	return g_options.stickSens;
-}
-extern "C" int HostStickDead(void) {
-	ReadOptions();
-	return g_options.stickDead;
 }
 
 #ifdef _WIN32
@@ -521,11 +514,14 @@ static const int s_anisotropies[] = { 1, 2, 4, 8, 16 };
 static const int s_samples[] = { 1, 2, 4, 8 };
 static const int s_scales[] = { 50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400 };
 static const int s_whites[] = { 80, 100, 120, 140, 160, 180, 200, 220, 240, 260, 280, 300, 350, 400, 450, 500 };
-static const int s_peaks[] = { 0, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900, 2000,
-                               2200, 2500, 3000, 3500, 4000, 5000, 6000, 8000, 10000 };
-static const int s_highlights[] = { 0, 2, 3, 4, 6, 8, 12, 16, 20 };
+// A step of a value in whole steps of size between low and high: from one off the steps, to the next step that way
+static int StepBy(int value, int size, int direction, int low, int high) {
+	int at = direction > 0 ? (value / size + 1) * size : ((value + size - 1) / size - 1) * size;
+	return std::clamp(at, low, high);
+}
 float HostHdrPeak();   // host/device.cpp: what the peak is now (the display's when it is Auto), in nits
 void HostHdrChanged();   // host/device.cpp: the peak, the white or the highlights changed
+void HostHdrPeakChanged();   // the peak, from the settings: its pattern is shown a while
 bool HostHdrShown();   // host/device.cpp
 void HostRemakeTargets();   // host/device.cpp
 void HostSetVSync(bool on);
@@ -543,6 +539,15 @@ template <size_t N> static int Step(const int (&list)[N], int value, int directi
 
 void HostSetTickRate(int rate);   // host/device.cpp
 int HostPendingTickRate();
+
+// The Freelook setting, the one row the settings show for two of jsrf.ini's values: 0 Off (freelook=0: the Xbox's
+// camera), 1 On (the right stick and the mouse turn the camera, and the game takes it back when it is left alone), 2 On
+// without recentering (it stays where it was put: camerarecenter=0)
+static const char * const CAMERA_NAMES[3] = { "Off", "On", "On (No Recentering)" };
+static int CameraChoice() {
+	if (!g_options.freeLook) return 0;
+	return g_options.cameraRecenter ? 1 : 2;
+}
 
 extern "C" void HostGraphicsChange(int item, int direction) {
 	ReadOptions();
@@ -604,36 +609,29 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		HostRemakeTargets();
 		break;
 	case 10:
-		g_options.paperWhite = Step(s_whites, g_options.paperWhite, direction);
+		g_options.paperWhite = StepBy(g_options.paperWhite, 10, direction, 50, 500);   // HDR Brightness, by 10 nits
 		SetIniValue("paperwhite", g_options.paperWhite);
 		HostHdrChanged();
 		break;
-	case 11:
-		g_options.freeLook = !g_options.freeLook;
+	case 11: {   // freelook: jsrf.ini's freelook and camerarecenter together (CameraChoice)
+		int camera = (CameraChoice() + direction + 3) % 3;
+		g_options.freeLook = camera != 0;
+		g_options.cameraRecenter = camera != 2;
 		SetIniValue("freelook", g_options.freeLook);
+		SetIniValue("camerarecenter", g_options.cameraRecenter);
 		break;
-	case 12:
-		if (!g_options.freeLook) break;
-		g_options.mouseLook = g_options.mouseLook == 2 ? 1 : 2;
-		SetIniValue("mouselook", g_options.mouseLook);
-		break;
+	}
 	case 13:
 		if (!g_options.freeLook) break;
 		g_options.mouseSens = std::clamp(g_options.mouseSens + direction, 1, 1000);   // any percent; held, it repeats
 		SetIniValue("mousesens", g_options.mouseSens);
-		break;
-	case 20:
-		if (!g_options.freeLook) break;
-		g_options.cameraRecenter = !g_options.cameraRecenter;
-		SetIniValue("camerarecenter", g_options.cameraRecenter);
 		break;
 	case 21:
 		if (!g_options.freeLook) break;
 		g_options.stickSens = std::clamp(g_options.stickSens + direction * 5, 10, 400);
 		SetIniValue("sticksens", g_options.stickSens);
 		break;
-	case 22:
-		if (!g_options.freeLook) break;
+	case 22:   // both sticks', so with free look off too
 		g_options.stickDead = std::clamp(g_options.stickDead + direction, 0, 60);
 		SetIniValue("stickdead", g_options.stickDead);
 		break;
@@ -646,9 +644,13 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		SetIniValue("custommusic", g_options.customMusic);
 		break;
 	case 16:
-		g_options.hdrPeak = Step(s_peaks, g_options.hdrPeak, direction);
+		// HDR Peak: Auto (0), then 400 to 10000 nits by 100
+		if (g_options.hdrPeak == 0) g_options.hdrPeak = direction > 0 ? 400 : 0;
+		else if (g_options.hdrPeak <= 400 && direction < 0) g_options.hdrPeak = 0;
+		else g_options.hdrPeak = StepBy(g_options.hdrPeak, 100, direction, 400, 10000);
 		SetIniValue("hdrpeak", g_options.hdrPeak);
 		HostHdrChanged();
+		HostHdrPeakChanged();
 		break;
 	case 17: {   // the HUD's white: the game's, or the list's values
 		int at = g_options.hdrUiWhite == 0 ? -1 : (int)(std::lower_bound(s_whites, s_whites + 16, g_options.hdrUiWhite) - s_whites);
@@ -657,29 +659,20 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		SetIniValue("hdruiwhite", g_options.hdrUiWhite);
 		break;
 	}
-	case 18:
-		g_options.hdrHighlights = Step(s_highlights, g_options.hdrHighlights, direction);
-		SetIniValue("hdrhighlights", g_options.hdrHighlights);
-		HostHdrChanged();
-		break;
-	case 19:
-		g_options.hdrColour = !g_options.hdrColour;
-		SetIniValue("hdrcolour", g_options.hdrColour);
-		break;
 	}
 }
 
-// Whether a setting is left out of the list now: HDR's five settings with HDR off
+// Whether a setting is left out of the list now: HDR's three settings with HDR off
 extern "C" int HostGraphicsHidden(int item) {
 	ReadOptions();
-	return (item == 10 || (item >= 16 && item <= 19)) && !g_options.hdr;
+	return (item == 10 || item == 16 || item == 17) && !g_options.hdr;
 }
 
-// Whether a setting can't be changed now, and is drawn faint: the camera mode and the mouse's sensitivity with
+// Whether a setting can't be changed now, and is drawn faint: the mouse's and the right stick's sensitivity with
 // freelook off
 extern "C" int HostGraphicsLocked(int item) {
 	ReadOptions();
-	return ((item >= 12 && item <= 13) || (item >= 20 && item <= 22)) && !g_options.freeLook;
+	return (item == 13 || item == 21) && !g_options.freeLook;
 }
 
 extern "C" void HostGraphicsText(int item, char * text, int size) {
@@ -703,10 +696,11 @@ extern "C" void HostGraphicsText(int item, char * text, int size) {
 	case 8: snprintf(text, size, g_options.vsync ? "On" : "Off"); break;
 	case 9: snprintf(text, size, !g_options.hdr ? "Off" : HostHdrShown() ? "On" : "On (the display's HDR is off)"); break;
 	case 10: snprintf(text, size, "%d nits", g_options.paperWhite); break;
-	case 11: snprintf(text, size, g_options.freeLook ? "On" : "Off"); break;
-	case 12: snprintf(text, size, g_options.mouseLook == 2 ? "Locked" : g_options.mouseLook == 1 ? "Free" : "Off"); break;
+	case 11: {
+		snprintf(text, size, "%s", CAMERA_NAMES[CameraChoice()]);
+		break;
+	}
 	case 13: snprintf(text, size, "%d%%", g_options.mouseSens); break;
-	case 20: snprintf(text, size, g_options.cameraRecenter ? "On" : "Off"); break;
 	case 21: snprintf(text, size, "%d%%", g_options.stickSens); break;
 	case 22: snprintf(text, size, "%d%%", g_options.stickDead); break;
 	case 14: snprintf(text, size, g_options.hrtf ? "On" : "Off"); break;
@@ -719,12 +713,6 @@ extern "C" void HostGraphicsText(int item, char * text, int size) {
 		if (g_options.hdrUiWhite) snprintf(text, size, "%d nits", g_options.hdrUiWhite);
 		else snprintf(text, size, "Same as white");
 		break;
-	case 18:
-		if (!g_options.hdrHighlights) snprintf(text, size, "Off");
-		else snprintf(text, size, "%dx (%.0f nits)", g_options.hdrHighlights,
-		              std::min((float)g_options.paperWhite * g_options.hdrHighlights, HostHdrPeak()));
-		break;
-	case 19: snprintf(text, size, g_options.hdrColour ? "Vivid" : "Original"); break;
 	default: text[0] = 0;
 	}
 }

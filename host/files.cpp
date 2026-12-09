@@ -74,6 +74,7 @@ HANDLE __stdcall HostCreateFile(const char * name, DWORD access, DWORD share, SE
 	flags &= ~FILE_FLAG_NO_BUFFERING;
 	HANDLE file = CreateFileW(Translate(name).c_str(), access, share | FILE_SHARE_READ, security, disposition, flags, model);
 	if (getenv("JSRF_FILES")) HostLog("open %s%s", name, file == INVALID_HANDLE_VALUE ? " (missing)" : "");
+	HostEvent("open %s%s", name, file == INVALID_HANDLE_VALUE ? " (missing)" : "");
 	// T:, U: and Z: miss as a matter of course: the game looks in its cache on Z: before the disc, and for saves that
 	// are not made yet. A miss is news only elsewhere.
 	char drive = name[0] && name[1] == ':' ? (char)toupper(name[0]) : 0;
@@ -280,6 +281,7 @@ DWORD __stdcall XGetAudioFlags() { return 0; }
 DWORD __stdcall XLaunchNewImageA(const char * image, void *) {
 	HostLog("XLaunchNewImage(%s): leaving", image ? image : "dashboard");
 	HostNetCancel();
+	HostLogEnded("the game left (XLaunchNewImage)");
 	ExitProcess(0);
 }
 

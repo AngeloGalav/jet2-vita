@@ -1,5 +1,6 @@
-// Input logging: the launcher's "Input logging" (jsrf.ini "inputlog=1", or JSRF_INPUTLOG=1) writes one file,
-// logs\session-YYYYMMDD-HHMMSS.jsrfinput beside the executable, that holds everything needed to play the session again on
+// Input logging, always on (JSRF_INPUTLOG=0 leaves it off, for tests): every run writes one file,
+// logs\session-YYYYMMDD-HHMMSS.jsrfinput beside the executable (the newest KEPT_SESSIONS are kept, jsrf.log names this
+// run's), so that a player's crash comes with what is needed to play the session again on
 // another machine: the build, the settings (jsrf.ini as it was), the saves as they were at boot (save\U and save\T),
 // then every change of every pad (after the keyboard is mapped onto the first), which pads were plugged in when, and
 // where the first player was (stage, position, angle, speed, the game's random number) at each change and once a
@@ -32,6 +33,7 @@
 #include <stdarg.h>
 #include <string>
 #include <vector>
+#include <algorithm>
 #include "host.h"
 #include "video.h"
 #include "inputlog.h"
@@ -71,17 +73,6 @@ static std::wstring IniFile() {
 static std::wstring SaveFolder() {
 	if (const char * own = getenv("JSRF_SAVE")) return Widen(own);
 	return ExeFolder() + L"save";
-}
-
-static bool IniWantsLog() {
-	FILE * f = _wfopen(IniFile().c_str(), L"r");
-	if (!f) return false;
-	char line[256];
-	bool on = false;
-	while (fgets(line, sizeof line, f))
-		if (!strncmp(line, "inputlog=", 9)) on = atoi(line + 9) != 0;
-	fclose(f);
-	return on;
 }
 
 // every file under folder (relative paths with '/'), for the saves
@@ -232,6 +223,18 @@ static double WallMs() {
 static void StartLog() {
 	std::wstring folder = ExeFolder() + L"logs";
 	CreateDirectoryW(folder.c_str(), nullptr);
+	// the newest KEPT_SESSIONS - 1 of the earlier runs' are kept (the names sort by time: the first ones are the oldest)
+	const size_t KEPT_SESSIONS = 20;
+	std::vector<std::wstring> old;
+	WIN32_FIND_DATAW entry;
+	HANDLE find = FindFirstFileW((folder + L"\\session-*.jsrfinput").c_str(), &entry);
+	if (find != INVALID_HANDLE_VALUE) {
+		do old.push_back(entry.cFileName);
+		while (FindNextFileW(find, &entry));
+		FindClose(find);
+	}
+	std::sort(old.begin(), old.end());
+	for (size_t i = 0; i + KEPT_SESSIONS - 1 < old.size(); i++) DeleteFileW((folder + L"\\" + old[i]).c_str());
 	SYSTEMTIME t;
 	GetLocalTime(&t);
 	wchar_t name[64];
@@ -254,6 +257,7 @@ static void StartLog() {
 		char line[512];
 		while (fgets(line, sizeof line, ini)) {
 			line[strcspn(line, "\r\n")] = 0;
+			if (!strncmp(line, "serverkey=", 10)) continue;   // the server's key stays on the machine
 			if (line[0]) fprintf(s_log, "ini %s\n", line);
 		}
 		fclose(ini);
@@ -275,7 +279,7 @@ static struct InputLogInit {
 		QueryPerformanceCounter(&s_wallStart);
 		if (const char * replay = getenv("JSRF_REPLAY")) { LoadReplay(replay); return; }
 		const char * env = getenv("JSRF_INPUTLOG");
-		if (env ? atoi(env) != 0 : IniWantsLog()) StartLog();
+		if (!env || atoi(env) != 0) StartLog();
 	}
 } s_inputLogInit;
 

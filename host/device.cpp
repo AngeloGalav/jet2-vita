@@ -1,6 +1,7 @@
 // The Xbox D3D8 device, drawn through D3D11 or Vulkan (gpu.h). The XDK's inline functions keep D3D__RenderState and D3D__TextureState up to date,
 // so the state is read from them when something is drawn.
 #include <float.h>
+#include <chrono>
 #include "net.h"
 #include "xd3d.h"
 #include "video.h"
@@ -50,6 +51,8 @@ static void AlignedFree(void * p) {
 }
 
 static bool s_menu;   // the HUD of play is not up (HostPlaying), as of the last frame: the 2D stays 4:3
+static bool s_stage;  // a stage is up, a menu over it or not (HostStageUp), as of the last frame
+bool HostStageUp();   // host/start.cpp
 
 extern "C" DWORD * D3D__IndexData;
 extern float g_viewVolume[4][2];          // MUSASHI's culling planes
@@ -871,14 +874,19 @@ static void StateHash(unsigned long ticks) {
 }
 
 void InputLogFrame();
+void HostLogWhere();   // host/start.cpp
 extern "C" int HostPlayerCans(int n);
 extern "C" int HostPlayerPlace(const float * at, int angleY);
 extern "C" void HostGraphicsChange(int item, int direction);   // host/window.cpp
+void HostCrashTest(const char * how);
 static void TestFrame() {
 	// JSRF_CANS=n: the first player starts play with n cans, once (kept topped up, the HUD's can popped up at each refill)
 	static const int cans = getenv("JSRF_CANS") ? atoi(getenv("JSRF_CANS")) : 0;
 	static bool cansGiven;
 	if (cans && !cansGiven && !s_menu) cansGiven = HostPlayerCans(cans) != 0;
+	// JSRF_CRASH=how: the game crashes as that once play begins (host/log.cpp HostCrashTest)
+	static const char * crashHow = getenv("JSRF_CRASH");
+	if (crashHow && s_playStart >= 0 && HostGameSeconds() > s_playStart + 1) HostCrashTest(crashHow);
 	// JSRF_AT=x,y,z,angle: the first player put there once play begins (a report's "player" line, tools/test.py --at)
 	static const char * at = getenv("JSRF_AT");
 	static bool placed;
@@ -917,6 +925,7 @@ static void TestFrame() {
 		}
 		HostLog("exit at %.2f s (JSRF_EXIT)", HostGameSeconds());
 		HostNetCancel();   // the server is told this player has gone
+		HostLogEnded("JSRF_EXIT");
 		fflush(nullptr);
 		TerminateProcess(GetCurrentProcess(), 0);
 	}
@@ -1004,7 +1013,8 @@ static void NextScene();
 // what the game makes (its highlights) into the peak with BT.2390's curve (the ITU's tone mapping for HDR10): the
 // largest of a pixel's three parts is taken in PQ (the perceptual curve, in which the curve is drawn) and kept as it is
 // up to the curve's knee, then rolled off so that the brightest light there can be (srcMax) lands on the peak, the
-// pixel's colour kept. While the HDR Peak row of the settings is selected, HdrPicture draws a calibration pattern over
+// pixel's colour kept. While the HDR Peak row of the settings is selected and for PEAK_PATTERN_SECONDS after the peak was
+// last changed (not all the while it is selected: the pattern hides the scene), HdrPicture draws a calibration pattern over
 // the picture, in PQ with no mapping: a square of 10000 nits (PQ 1) with a square of the chosen peak in it, half its
 // side. Where the display shows less than the peak the inner square can not be told from the outer; the peak to set is
 // the lowest at which they look the same.
@@ -1014,6 +1024,20 @@ static void NextScene();
 static float s_hdrPeak = 1000;   // the brightest the display shows, nits: the peak chosen, or the display's
 static float s_hdrAuto = 1000;   // what the display says it shows
 static int s_hdrShowing = -1;    // the pause settings' selected item this frame (HostGraphicsShowing), or -1
+static const double PEAK_PATTERN_SECONDS = 4.0;
+static std::chrono::steady_clock::time_point s_peakChanged;   // when the settings last changed the peak
+static bool s_peakChangedAny;
+
+// The settings changed the peak: its pattern is shown a while (host/window.cpp)
+void HostHdrPeakChanged() {
+	s_peakChanged = std::chrono::steady_clock::now();
+	s_peakChangedAny = true;
+}
+
+static bool PeakPatternShown() {
+	if (s_hdrShowing != 16 || !s_peakChangedAny) return false;
+	return std::chrono::duration<double>(std::chrono::steady_clock::now() - s_peakChanged).count() < PEAK_PATTERN_SECONDS;
+}
 
 // The pause screen's settings say which item is selected, every frame they are drawn: the calibration pattern is shown
 // for the peak's. Present forgets it after each frame, so the pattern is gone when the settings close.
@@ -1248,8 +1272,9 @@ static gpu::Texture * HdrPicture(gpu::Texture * back) {
 		if (!s_hdrPicture) return back;
 	}
 	HdrTone tone = HdrToneFor(s_hdrPeak, HdrHighlightNits());
-	// the pattern's outer square is a tenth of the picture's area
-	float outer = sqrtf(0.1f * s_pictureWidth * s_pictureHeight) / 2;
+	// the pattern's outer square is a tenth of the picture's area and no wider than a quarter of it (outer is half its
+	// side), by the picture's right edge: in the middle it covered the settings' values, the peak's among them
+	float outer = std::min(sqrtf(0.1f * s_pictureWidth * s_pictureHeight) / 2, 0.12f * s_pictureWidth);
 	static float k[16];
 	k[0] = HdrUiWhite();
 	k[1] = s_hdrPeak;
@@ -1262,8 +1287,8 @@ static gpu::Texture * HdrPicture(gpu::Texture * back) {
 	k[8] = outer;
 	k[9] = outer / 2;
 	k[10] = PqOf(s_hdrPeak);
-	k[11] = s_hdr10 && s_hdrShowing == 16 ? 1.0f : 0.0f;
-	k[12] = s_pictureWidth / 2.0f;
+	k[11] = s_hdr10 && PeakPatternShown() ? 1.0f : 0.0f;
+	k[12] = s_pictureWidth - outer - 0.02f * s_pictureWidth;
 	k[13] = s_pictureHeight / 2.0f;
 	DrawOver(s_hdrPicture, s_pictureWidth, s_pictureHeight, back, s_hdr10 ? hdr10 : clamped, k, false, sizeof k);
 	return s_hdrPicture;
@@ -1276,8 +1301,8 @@ static gpu::Texture * HdrPicture(gpu::Texture * back) {
 // already brighter than white (light added to light) is left there. The scene's own samples are multiplied, so
 // anti-aliased edges stay. The HUD and the menus keep their own white (the HUD's, jsrf.ini "hdruiwhite", which is the
 // scene's unless set): the scene is multiplied by the share of its white over the HUD's, in the game's values, to the
-// same end. "hdrhighlights" is how many times the white's light the brightest of the scene reaches (0 leaves it out, at
-// most the display's peak).
+// same end. hdrHighlights (host/video.h; the game's look, not a setting) is how many times the white's light the
+// brightest of the scene reaches (0 leaves it out, at most the display's peak).
 // The scene ends where DLAA's does: at the first 2D draw of one of the game's objects over it, or when the game says.
 static bool s_hdrSceneDrawn, s_hdrSceneEnded;
 static bool s_hdrOverlay;   // the draw prepared is the first of what is laid over the scene (as DLAA's, see Prepare)
@@ -1479,6 +1504,7 @@ static void Present() {
 	GeometryFrame();
 	HostSkipToMission();
 	s_menu = !HostPlaying();
+	s_stage = HostStageUp();
 	if (!s_ticked) {
 		s_ticks++;
 		Trace(s_ticks);
@@ -1486,6 +1512,7 @@ static void Present() {
 	s_ticked = false;
 	TestFrame();
 	InputLogFrame();   // host/inputlog.cpp
+	HostLogWhere();    // host/start.cpp: where the player is, when it changes
 	HostPumpMessages();
 	ApplyDisplaySettings();
 	// a frame that took longer than two refreshes, and what it spent its time on
@@ -1517,6 +1544,7 @@ static void Present() {
 	work += took;
 	worst = std::max(worst, took);
 	if (now - last >= 2) {
+		HostKeepCrashFilter();
 		HostLog("%.1f fps, work %.2f ms a frame, at most %.2f; a frame %llu draws (%llu kept), %llu vertices, %llu indices; %zu MB kept",
 		        frames / (now - last), work / frames * 1000, worst * 1000, s_stats.draws / frames, s_stats.cached / frames,
 		        s_stats.vertices / frames, s_stats.indices / frames, GeometryKept() >> 20);
@@ -3676,7 +3704,10 @@ static void DrawPlaced(Place place, uint16_t attributes, gpu::Topology topology,
 		D3D__RenderState[RS_FOGENABLE] = fog;
 		if (!prepared) return;
 		gpu::Draw & d = r.draw;
-		if (s_hdr && !s_hdrSceneDrawn && !s_menu && d.depth && d.colour == BackTarget()->texture) s_hdrSceneDrawn = true;
+		// (a stage behind the pause screen is the scene as in play, with the scene's white: the HUD's white, set in those
+		// settings, would otherwise take the whole picture with it)
+		if (s_hdr && !s_hdrSceneDrawn && (!s_menu || s_stage) && d.depth && d.colour == BackTarget()->texture)
+			s_hdrSceneDrawn = true;
 		if (s_sceneOpen && s_prepared.overlay) EndScene();
 		if (s_hdrOverlay) HdrEndScene();
 		if (!s_scaleScene && !s_menu && d.depth && d.colour == BackTarget()->texture) s_scaleScene = true;

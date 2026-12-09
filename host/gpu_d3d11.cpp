@@ -351,6 +351,15 @@ public:
 		IDXGIFactory2 * factory;
 		device->QueryInterface(__uuidof(IDXGIDevice), (void **)&dxgi);
 		dxgi->GetAdapter(&adapter);
+		{   // the card, its driver's version (the user-mode driver's, as Windows shows it) and its memory
+			DXGI_ADAPTER_DESC desc = {};
+			LARGE_INTEGER umd = {};
+			adapter->GetDesc(&desc);
+			adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd);
+			HostLog("d3d11: %ls, driver %u.%u.%u.%u, %llu MB of video memory, vendor %04x device %04x", desc.Description,
+			        HIWORD(umd.HighPart), LOWORD(umd.HighPart), HIWORD(umd.LowPart), LOWORD(umd.LowPart),
+			        (unsigned long long)desc.DedicatedVideoMemory >> 20, desc.VendorId, desc.DeviceId);
+		}
 		adapter->GetParent(__uuidof(IDXGIFactory2), (void **)&factory);
 		IDXGIFactory5 * factory5 = nullptr;
 		BOOL allowTearing = FALSE;

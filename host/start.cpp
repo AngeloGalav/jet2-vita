@@ -93,6 +93,20 @@ void HostSkipToMission() {
 		g_lpActMan->SetGlobal((eGLOBAL)0x1A7, 1);
 		HostLog("test: leaving for the graffiti menu");
 	}
+	// JSRF_TEST_ROBOY: the same, for the garage's menu itself (Roboy's, with its stage list: a stage chosen there goes to
+	// character select, as in a game)
+	static const char * roboy = getenv("JSRF_TEST_ROBOY");
+	if (roboy && g_lpActMan && g_lpActMan->GetGlobal((eGLOBAL)0x199) == SEQUENCE_PREPARETITLE) {
+		g_lpActMan->SetGlobal((eGLOBAL)0x199, 20);
+		g_lpActMan->SetGlobal((eGLOBAL)0x1A7, 0);
+		g_lpActMan->SetGlobal((eGLOBAL)0x1A9, 1);
+		int page = 0, item = 0;
+		if (sscanf(roboy, "%d,%d", &page, &item) == 2) {
+			g_lpActMan->SetGlobal((eGLOBAL)0x1A3, page);
+			g_lpActMan->SetGlobal((eGLOBAL)0x1A4, item);
+		}
+		HostLog("test: leaving for the garage's menu");
+	}
 	if (!value || step == 2 || !g_lpActMan) return;
 	CActBase * sequence = g_lpActMan->GetAction((eACTID)0);
 	if (!sequence) return;
@@ -160,6 +174,38 @@ int HostFlowState() {
 	return method * 2 + (HostPlaying() ? 1 : 0);
 }
 
+// The main sequence's steps by number, eSEQUENCE's names (Jet2Decomp/src/JSRF/Event/ActSequence.hpp), for the log
+static const char * const SEQUENCE_STEPS[] = {
+	"Init", "LoadSprNorm", "WaitLoadSprNorm", "StartBuildCache", "WaitDestructAct0x1", "SwitchOnGlobal0x5", "LoadLogos",
+	"StartLogos", "WaitDestructLogos", "FreeLogos", "PrepareTitle", "SetNextMethod", "WaitEndTitle",
+	"SwitchOnGlobal0xd", "PrepareHandleTitleMenuSelection", "PrepareLoadGameMenu", "WaitEndLoadGameMenu",
+	"LoadTags_MAYBE", "WaitLoadTags_MAYBE", "StartHandleTitleMenuSelection", "LoadFullRoboyMenu", "StartFullRoboyMenu",
+	"WaitEndFullRoboyMenu", "ReturnFromFullRoboyMenu", "nop0x18", "nop0x19", "nop0x1a", "nop0x1b",
+	"PrepareStoryOrVsMission", "NopStoryOrVsMission", "WaitEndStoryOrVsMission", "ReturnFromStoryOrVsMission",
+	"PrepareTutorial", "NopTutorial", "WaitEndTutorial", "ReturnFromTutorial", "PrepareTestRun", "NopTestRun",
+	"WaitEndTestRun", "ReturnFromTestRun", "PrepareUnused", "NopUnused", "WaitEndUnused", "ReturnFromUnused",
+	"PrepareGraffitiMenu", "WaitLoadGraffitiMenu", "WaitEndGraffitiMenu", "ReturnFromGraffitiMenu", "NopStinger",
+	"PrepareStinger", "WaitEndStinger", "ReturnFromStinger", "PrepareEnding", "WaitLoadEnding", "WaitEndEnding",
+	"ReturnFromEnding", "PrepareVsMenu", "WaitLoadVsMenu", "WaitEndVsMenu", "ReturnFromVsMenu", "PrepareEndingSaveMenu",
+	"StartEndingSaveMenu", "WaitEndEndingSaveMenu", "ReturnFromEndingSaveMenu"
+};
+
+bool HostPlaying();
+// Once a frame (host/device.cpp): a line in the log each time the game's flow changes (the main sequence's step, play
+// up or a menu over it) or the stage, mission or character does, so that a log says where the player was all along
+void HostLogWhere() {
+	static int lastFlow = -2, lastChapter = -1, lastMission = -1, lastCharacter = -1;
+	int flow = HostFlowState();
+	int chapter = 0, mission = 0, character = 0;
+	HostWhere(&chapter, &mission, &character);
+	if (flow == lastFlow && chapter == lastChapter && mission == lastMission && character == lastCharacter) return;
+	lastFlow = flow, lastChapter = chapter, lastMission = mission, lastCharacter = character;
+	int step = flow < 0 ? -1 : flow / 2;
+	const char * name = step >= 0 && step < (int)(sizeof SEQUENCE_STEPS / sizeof *SEQUENCE_STEPS) ? SEQUENCE_STEPS[step] : "?";
+	HostLog("where: %s (step %d), %s; chapter %d mission %d character %d", name, step, flow >= 0 && flow % 2 ? "playing" : "no play",
+	        chapter, mission, character);
+}
+
 // Whether a menu of the game is up: the garage menu, character select, the save menu, the graffiti and VS menus, the
 // pause screen or the title.
 static bool MenuShowing() {
@@ -170,15 +216,19 @@ static bool MenuShowing() {
 	return false;
 }
 
-// Whether the HUD of play is up: a player's camera (eACTID_PLAYERCAMERA_MIN to _MAX) and no menu over it. Only then
-// does widescreen move the HUD to the window's edges; everywhere else the 2D stays where the 4:3 picture has it and
-// only what covers the whole width stretches, so a screen nobody has looked at in widescreen is not pulled apart.
-bool HostPlaying() {
-	if (!g_lpActMan || MenuShowing()) return false;
+// Whether a player's camera is up (eACTID_PLAYERCAMERA_MIN to _MAX), a menu over it or not: a stage is drawn, behind
+// the pause screen and its settings too
+bool HostStageUp() {
+	if (!g_lpActMan) return false;
 	for (unsigned id = 0x4C; id <= 0x4F; id++)
 		if (g_lpActMan->GetAction((eACTID)id)) return true;
 	return false;
 }
+
+// Whether the HUD of play is up: a player's camera and no menu over it. Only then does widescreen move the HUD to the
+// window's edges; everywhere else the 2D stays where the 4:3 picture has it and only what covers the whole width
+// stretches, so a screen nobody has looked at in widescreen is not pulled apart.
+bool HostPlaying() { return g_lpActMan && !MenuShowing() && HostStageUp(); }
 
 // Hold start to skip: a scene the game would let a press skip only once seen (CEventPlayer, the mission's event command
 // 0xF9) is skipped by holding start for HOLD seconds of the game's clock, seen or not; src/JSRF/Event/ActMan.cpp draws

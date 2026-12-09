@@ -407,39 +407,45 @@ void PlayerCamera::PlaceBehindPlayer(D3DVECTOR * eye, D3DVECTOR * target) {
 }
 
 extern "C" int HostFreeLook(void);   // host/window.cpp
-extern "C" int HostCameraRecenter(void);   // host/window.cpp: 0, the view stays where the player left it
+extern "C" int HostCameraRecenter(void);   // host/window.cpp: 1 the game has the view back (On), 0 it keeps none (Off)
 extern "C" int HostStickSens(void);        // the right stick's turn rate, percent
-extern "C" int HostStickDead(void);        // its dead zone, percent
 // host/input.cpp: mouse look. How far the mouse of a pad's player turned the view this tick, in angles (right and
 // down positive), taken once; 0 when there was none.
 extern "C" int HostMouseTurn(int pad, int * yaw, int * pitch);
-extern "C" int HostMouseSteer(int pad);   // its turn where it is the skater's too (Locked), else 0 (Free)
 
 // Port: free look, the camera of a third person game of today, the same for the right stick and the mouse (which
 // differ in how they are read alone: the stick turns at a rate, with a dead zone and a curve, the mouse by as much as
 // it moved). The view is the player's while they hold it: a turn moves the eye itself about the skater, at once (not
 // the point it eases towards, which closes only a part of the way a tick), and the left stick is always read from the
-// view as it is. Left alone, the camera is the game's again, as on the Xbox. The game's own cameras move the eye too:
-// the chase camera's trails the skater, on the line to where it was, and those of a rail and a wall turn it behind.
-// For FREE_LOOK_STAY 60 Hz frames after the player last turned or tilted the view the eye keeps its side of the
-// skater and its tilt, and over FREE_LOOK_BACK more the game's camera has it again: a growing share of its turn, and
-// the tilt eases back to the game's height. A skater that stands still is not followed at all (a trailing eye does
-// not move). One a screen (viewportIndex), as cameras are per player.
+// view as it is. The game's own cameras move the eye too: the chase camera's trails the skater, on the line to where
+// it was, and those of a rail and a wall turn it behind and trail too (running along a rail leaves the eye behind).
+// While the player has the view, every camera of play leaves the eye on its side of the skater in the world, with its
+// tilt; none trails it or turns it. Freelook's recentring (jsrf.ini's camerarecenter) says when the game has it back:
+// - On: left alone, the camera is the game's again, as on the Xbox. For FREE_LOOK_STAY 60 Hz frames after the player
+//   last turned or tilted the view the eye keeps its side of the skater and its tilt, then over FREE_LOOK_BACK more it
+//   goes behind the skater (where the camera turns it), eased in and out, the tilt with it, and the game's camera has
+//   it from there. The same on the ground, on rails and on walls. (Giving the camera back a growing share of its own
+//   turn instead left the time to the camera: a rail's turns some 90 degrees a second.)
+// - Off: never, until the player turns it again; the game has it back only from a camera that takes the eye (an
+//   event's, a placed eye: FreeLookLost).
+// One a screen (viewportIndex), as cameras are per player.
 static const int FREE_LOOK_YAW_RATE = 0x1C0;     // a 60 Hz frame at full tilt of the stick: some 150 degrees a second
 static const int FREE_LOOK_PITCH_RATE = 0x120;
 static const int FREE_LOOK_PITCH_UP = -0x0C00;   // below the usual height, looking up: some 17 degrees
 static const int FREE_LOOK_PITCH_DOWN = 0x2000;  // above it, looking down: 45 degrees
 static const float FREE_LOOK_STAY = 30.0f;       // half a second
-static const float FREE_LOOK_BACK = 60.0f;       // one
+static const float FREE_LOOK_BACK = 30.0f;       // half a second
 struct FreeLook {
 	int pitch;      // added to the eye's elevation; positive raises it
 	int setPitch;   // the tilt the player last left it at, which pitch eases back to 0 from
 	bool fpMouse;   // the mouse tilted the first person view last: its pitch stays where the mouse left it
-	bool touched;   // the player has turned the view since the game last had it (what Camera Recentering off keeps)
-	bool held;      // yaw is the chase camera's eye's (not after another camera had the view, or the eye was placed)
+	bool touched;   // the player has turned the view since the game last had it (what Off keeps)
+	bool held;      // yaw is the eye's of the camera of mode heldBy (not after another camera had the view, or the eye
+	int heldBy;     // was placed)
 	int yaw;        // the eye's side of the player, an angle about it
 	float idle;     // 60 Hz frames since the player last turned the view
-	float rest;     // the part of an angle of the trailing eye's turn not yet taken
+	bool returning; // the eye is going behind the skater (FreeLookMove), from backFrom
+	int backFrom;
 };
 static FreeLook s_freeLook[4];
 static float FreeLookShare(const FreeLook & look);
@@ -448,6 +454,12 @@ static float FreeLookShare(const FreeLook & look);
 void FreeLookLost(PlayerCamera * camera) {
 	s_freeLook[camera->viewportIndex & 3].held = false;
 	s_freeLook[camera->viewportIndex & 3].touched = false;
+}
+
+// The chase camera has the eye again from a camera of play that left it where it was (EnterChase): its side of the
+// player is taken from where it is, and the view the player turned goes on
+void FreeLookHandOver(PlayerCamera * camera) {
+	s_freeLook[camera->viewportIndex & 3].held = false;
 }
 
 // The pad of the camera's player, 4 and more when it has none
@@ -467,7 +479,8 @@ static bool CameraMouse(PlayerCamera * camera, int * yaw, int * pitch) {
 	return pad < 4 && HostMouseTurn((int)pad, yaw, pitch);
 }
 
-// The right stick of the camera's player: its own dead zone, round, and a curve that leaves small tilts fine. Angles
+// The right stick of the camera's player (its dead zone is the host's: StickDeadZone, host/input.cpp) with a curve
+// that leaves small tilts fine. Angles
 // grow turning right (the left stick's xyToAngle), so x turns the view the way it points; MUSASHI gives y with down
 // positive, which raises the eye to look down.
 static void FreeLookStick(PlayerCamera * camera, float * x, float * y) {
@@ -476,19 +489,16 @@ static void FreeLookStick(PlayerCamera * camera, float * x, float * y) {
 	if (pad >= 4) return;
 	float sx = g_inputs[pad].rStickX2, sy = g_inputs[pad].rStickY1;
 	float m = (float)sqrt(sx * sx + sy * sy);
-	float dead = HostStickDead() / 100.0f;
-	if (m < dead || m <= 0.0f) return;
-	float t = (m - dead) / (1.0f - dead);
-	if (t > 1.0f) t = 1.0f;
+	if (m <= 0.0f) return;
+	float t = m > 1.0f ? 1.0f : m;
 	t = 0.4f * t + 0.6f * t * t;
 	*x = sx / m * t;
 	*y = sy / m * t;
 }
 
 // The player's turn of the view this tick, of the stick and the mouse together: the tilt is taken, the turn given.
-// False with free look off. The mouse's turn that is the skater's too (Locked, where steered says the skater can
-// be turned) is not the player's hand on the camera: the eye goes round with the skater and trails it as ever.
-static bool FreeLookInput(PlayerCamera * camera, bool steered, int * yaw) {
+// False with free look off.
+static bool FreeLookInput(PlayerCamera * camera, int * yaw) {
 	FreeLook & look = s_freeLook[camera->viewportIndex & 3];
 	*yaw = 0;
 	if (!HostFreeLook()) {
@@ -506,22 +516,19 @@ static bool FreeLookInput(PlayerCamera * camera, bool steered, int * yaw) {
 	// the mouse turns the view by as much as it moved: no dead zone, no curve, no fastest turn
 	int mouseYaw, mousePitch;
 	CameraMouse(camera, &mouseYaw, &mousePitch);
-	UINT pad = CameraPad(camera);
-	bool steer = steered && pad < 4 && HostMouseSteer((int)pad) != 0;
 	*yaw = mouseYaw;
 	if (x != 0.0f) *yaw += TickWhole(&g_cameraRest[camera->viewportIndex & 3][3], x * FREE_LOOK_YAW_RATE);
 	look.pitch += mousePitch;
 	if (y != 0.0f) look.pitch += TickWhole(&g_cameraRest[camera->viewportIndex & 3][4], y * FREE_LOOK_PITCH_RATE);
 	if (look.pitch < FREE_LOOK_PITCH_UP) look.pitch = FREE_LOOK_PITCH_UP;
 	if (look.pitch > FREE_LOOK_PITCH_DOWN) look.pitch = FREE_LOOK_PITCH_DOWN;
-	if (x != 0.0f || y != 0.0f || mousePitch != 0 || (mouseYaw != 0 && !steer)) {
+	if (x != 0.0f || y != 0.0f || mousePitch != 0 || mouseYaw != 0) {
 		look.idle = 0.0f;
 		look.setPitch = look.pitch;
 		look.touched = true;
-	} else if (!HostCameraRecenter() && steered && look.touched) {
-		// Camera Recentering off: the chase camera leaves the view where the player put it (idle stays at
-		// FREE_LOOK_STAY, share 0, so the eye keeps its side and tilt). A rail's or wall's camera (not steered) starts
-		// bringing it back at once, as does any other camera that takes the eye (FreeLookLost): that is what they are for.
+	} else if (!HostCameraRecenter() && look.touched) {
+		// Off: the view stays where the player put it (idle stays at FREE_LOOK_STAY, share 0, so the eye keeps its side
+		// and tilt)
 		look.idle = FREE_LOOK_STAY;
 	} else {
 		if (look.idle < FREE_LOOK_STAY + FREE_LOOK_BACK) {
@@ -541,59 +548,59 @@ static float FreeLookShare(const FreeLook & look) {
 	return share < 0.0f ? 0.0f : share > 1.0f ? 1.0f : share;
 }
 
-// The chase camera's: turns the eye (camera->pos) about the player, and gives the tilt to add to it.
-static int FreeLookTurn(PlayerCamera * camera, const D3DVECTOR * centre) {
+// The player's view on a camera of play: turns the eye (camera->pos) about centre by the player's turn and keeps it on
+// its side of centre in the world while the view is the player's, and as the game has it back (FreeLookShare) takes it
+// to behind, the angle about centre the camera turns the eye to. Gives the share of its own turn the camera is to make,
+// all of it once the eye is the game's and none before, and the tilt to add to the eye's.
+static float FreeLookMove(PlayerCamera * camera, const D3DVECTOR * centre, int behind, int * pitch) {
 	FreeLook & look = s_freeLook[camera->viewportIndex & 3];
 	int turn;
-	if (!FreeLookInput(camera, true, &turn)) return 0;
+	*pitch = 0;
+	if (!FreeLookInput(camera, &turn)) return 1.0f;
+	*pitch = look.pitch;
+	float share = FreeLookShare(look);
 	float dx = camera->pos.x - centre->x, dz = camera->pos.z - centre->z;
 	float length = (float)sqrt(dx * dx + dz * dz);
-	if (length <= 0.001f) return look.pitch;
-	// where the eye trails to, from where the player's move of the last tick left it
+	if (length <= 0.001f) return share >= 1.0f ? 1.0f : 0.0f;
 	int trail = ATan(dx, dz);
-	if (!look.held) {
+	if (!look.held || look.heldBy != camera->mode) {
 		look.held = true;
+		look.heldBy = camera->mode;
 		look.yaw = trail;
-		look.rest = 0.0f;
+		look.returning = false;
 	}
-	float share = FreeLookShare(look);
 	if (share >= 1.0f) {
 		look.yaw = trail;
-		look.rest = 0.0f;
+		look.returning = false;
+	} else if (share > 0.0f) {
+		if (!look.returning) {
+			look.returning = true;
+			look.backFrom = look.yaw;
+		}
+		float eased = share * share * (3.0f - 2.0f * share);
+		look.yaw = look.backFrom + (int)((short)(behind - look.backFrom) * eased);
 	} else {
-		look.rest += (short)(trail - look.yaw) * share;
-		int whole = (int)look.rest;
-		look.rest -= whole;
-		look.yaw += whole;
+		look.returning = false;
 	}
 	look.yaw += turn;
 	if ((short)(look.yaw - trail) != 0) {
 		camera->pos.x = Sin(look.yaw) * length + centre->x;
 		camera->pos.z = Cos(look.yaw) * length + centre->z;
 	}
-	return look.pitch;
+	return share >= 1.0f ? 1.0f : 0.0f;
 }
 
-// The cameras that turn the eye behind the player (a rail's, a wall's): the player's turn moves the eye about centre,
-// and what is given is the share of its own turn the camera is to make, with the tilt.
-static float FreeLookBehind(PlayerCamera * camera, const D3DVECTOR * centre, int * pitch) {
-	FreeLook & look = s_freeLook[camera->viewportIndex & 3];
-	int turn;
-	*pitch = 0;
-	if (!FreeLookInput(camera, false, &turn)) return 1.0f;
-	*pitch = look.pitch;
-	look.held = false;
-	look.touched = false;
-	if (turn != 0) {
-		float dx = camera->pos.x - centre->x, dz = camera->pos.z - centre->z;
-		float length = (float)sqrt(dx * dx + dz * dz);
-		if (length > 0.001f) {
-			int angle = ATan(dx, dz) + turn;
-			camera->pos.x = Sin(angle) * length + centre->x;
-			camera->pos.z = Cos(angle) * length + centre->z;
-		}
-	}
-	return FreeLookShare(look);
+// The chase camera's, which trails and turns the eye no other way: the tilt. Behind is the player's back.
+static int FreeLookTurn(PlayerCamera * camera, const D3DVECTOR * centre) {
+	int pitch;
+	FreeLookMove(camera, centre, ((CPlayer *)camera->getParentAction())->angleY + 0x8000, &pitch);
+	return pitch;
+}
+
+// The cameras that turn the eye behind the player (a rail's, a wall's) to the angle behind about centre: the share of
+// their turn, and the tilt
+static float FreeLookBehind(PlayerCamera * camera, const D3DVECTOR * centre, int behind, int * pitch) {
+	return FreeLookMove(camera, centre, behind, pitch);
 }
 
 // The chase camera: like ChaseCamera, but the eye is placed on the line from
@@ -707,7 +714,7 @@ void PlayerCamera::WallCamera(D3DVECTOR * eye, D3DVECTOR * target) {
 		offset.x = player->railSide != 0 ? 15.0f : -15.0f;
 		TransformVertex(&behind.x, &offset.x);
 		TransformVertex(&target->x, &g_verticalGrindTargetOffset.x);
-		pull = FreeLookBehind(this, target, &pitch);
+		pull = FreeLookBehind(this, target, ATan(behind.x - target->x, behind.z - target->z), &pitch);
 		angle = ATan(this->pos.x - target->x, this->pos.z - target->z);
 		to = ATan(behind.x - target->x, behind.z - target->z);
 		if (ABS(AngleDiff(angle, to)) > 0x1555) {
@@ -721,7 +728,7 @@ void PlayerCamera::WallCamera(D3DVECTOR * eye, D3DVECTOR * target) {
 		RotateY(player->angleY + 0x8000);
 		TransformVertex(&behind.x, &g_wallEyeOffset.x);
 		TransformVertex(&target->x, &g_playerTargetOffset.x);
-		pull = FreeLookBehind(this, target, &pitch);
+		pull = FreeLookBehind(this, target, ATan(behind.x - target->x, behind.z - target->z), &pitch);
 		angle = ATan(this->pos.x - target->x, this->pos.z - target->z);
 		to = ATan(behind.x - target->x, behind.z - target->z);
 		angle = TurnAngle(angle, to, (int)(0x111 * CameraLead() * pull));
@@ -769,7 +776,7 @@ void PlayerCamera::ChaseCamera(D3DVECTOR * eye, D3DVECTOR * target) {
 	TransformVertex(&target->x, &g_playerTargetOffset.x);
 	PopMatrix();
 	int pitch;   // free look, as the wall camera's
-	float pull = FreeLookBehind(this, target, &pitch);
+	float pull = FreeLookBehind(this, target, ATan(behind.x - target->x, behind.z - target->z), &pitch);
 	int angle = ATan(this->pos.x - target->x, this->pos.z - target->z);
 	int to = ATan(behind.x - target->x, behind.z - target->z);
 	angle = TurnAngle(angle, to, (int)(0x111 * CameraLead() * pull));

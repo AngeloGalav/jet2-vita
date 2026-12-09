@@ -381,7 +381,10 @@ std::string FixedVertexSource(const uint32_t fixed[4], uint16_t attributes) {
 	// its rhw, where a negative w here sent a triangle through w = 0 and over half the screen (99th Street's scene: a
 	// mesh drawn with a stale 2D vertex format, its normals read as rhw)
 	float w = v0.w == 0 ? 1 : 1.0 / abs(v0.w);
-	float2 ndc = float2(v0.x * screen.x - 1 + depthRange.z, 1 - v0.y * screen.y - depthRange.w);
+	// the half pixel of the target, but not for a vertex on or past the picture's top or left edge: it would put the
+	// edge on the middle of the first row or column, which antialiasing then covers by half (a light line over the top
+	// of the event scenes' black bars)
+	float2 ndc = float2(v0.x * screen.x - 1 + (v0.x <= 0 ? 0 : depthRange.z), 1 - v0.y * screen.y - (v0.y <= 0 ? 0 : depthRange.w));
 	o.pos = float4((ndc.x * screen.z + screen.w) * w, ndc.y * w, saturate(v0.z) * w, w);
 	o.d0 = v3;
 	o.d1 = v4;

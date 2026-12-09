@@ -7,12 +7,11 @@ struct HostOptions {
 	bool fullscreen = true;
 	int logic = 240;            // ticks of the game's logic a second: 60 as on the Xbox, 120, 240 or 480 (JSRF/Core/TickRate)
 	bool freeLook = true;       // the right stick turns the camera about the player (JSRF/Event/PlayerCameraModes)
-	int mouseLook = 1;          // the mouse turns the camera as the right stick does (host/input.cpp; needs freeLook): 1 the
-	                            // camera alone (Free, the default), 2 the skater with it (Locked)
+	int mouseLook = 1;          // the mouse turns the camera as the right stick does (host/input.cpp; needs freeLook); 0 not
 	int mouseSens = 100;        // its sensitivity, percent
 	bool cameraRecenter = true; // free look gives the camera back to the game once the player leaves the view alone; off, it stays
 	int stickSens = 100;        // how fast the right stick turns the camera, percent of the game's rate
-	int stickDead = 20;         // the right stick's dead zone, percent of its travel
+	int stickDead = 20;         // both sticks' dead zone, percent of their travel (host/input.cpp)
 	int drawDistance = 22000;   // the far plane, past which nothing is drawn: 5000 as on the Xbox, up to 22000 (HostFarScale)
 	int objectDistance = 5000;  //the distance objects are drawn to: 500 as on the Xbox, up to 22000 (HostDrawDistance)
 	bool visibilityList = false; // the stage's lists of what can be seen from where decide which of it is drawn
@@ -25,11 +24,11 @@ struct HostOptions {
 	int renderScale = 100;      // percent of the resolution the picture is drawn at, then scaled to it: 50 to 400 (below 100 it is drawn smaller and scaled up)
 	bool vsync = false;         // frames are shown at the display's refresh (no tearing)
 	bool hdr = false;           // HDR on a display that shows it (host/device.cpp, HdrPicture): light brighter than white stays so
-	int paperWhite = 200;       // with it, how bright the game's white is, in nits: 80 to 500
-	int hdrHighlights = 4;      // and the scene's brightest part spread over the range above white (HdrEndScene), up to this many times the white's light: 0 off, 2 to 20
+	int paperWhite = 200;       // with it, how bright the game's white is, in nits: 50 to 500
+	int hdrHighlights = 4;      // and the scene's brightest part spread over the range above white (HdrEndScene), up to this many times the white's light: 0 off, 2 to 20. The game's look, not a setting
 	int hdrPeak = 0;            // and the brightest the display shows, in nits: 0 what the display says, else 400 to 10000
 	int hdrUiWhite = 0;         // how bright the HUD's and the menus' white is, in nits: 0 the same as the game's white, else 80 to 500
-	int hdrColour = 0;          // the colours the game's are taken as: 0 BT.709's (as the game was made), 1 DCI-P3's, wider (Vivid)
+	int hdrColour = 0;          // the colours the game's are taken as: 0 BT.709's (as the game was made), 1 DCI-P3's, wider. Not a setting
 	int language = -1;          // the game's language: -1 the disc's own, 0 Japanese, 1 English, 2 French, 3 German, 4 Spanish
 	// Classic mode (jsrf.ini "classic=1", once "authentic=1"; the launcher's Classic, jsrf_x86.exe): the game as the Xbox ran it, to
 	// play it so and to tell what the port changes. The picture is drawn at 640x480 and 4:3, the logic runs at 60 Hz,
