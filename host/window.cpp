@@ -565,14 +565,6 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		g_options.mouseSens = std::clamp(g_options.mouseSens + direction, 1, 1000);   // any percent; held, it repeats
 		SetIniValue("mousesens", g_options.mouseSens);
 		break;
-	case 14:
-		g_options.hrtf = !g_options.hrtf;
-		SetIniValue("hrtf", g_options.hrtf);
-		break;
-	case 15:
-		g_options.customMusic = (g_options.customMusic + direction + 3) % 3;
-		SetIniValue("custommusic", g_options.customMusic);
-		break;
 	case 20:
 		if (!g_options.freeLook) break;
 		g_options.cameraRecenter = !g_options.cameraRecenter;
@@ -587,6 +579,14 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		if (!g_options.freeLook) break;
 		g_options.stickDead = std::clamp(g_options.stickDead + direction, 0, 60);
 		SetIniValue("stickdead", g_options.stickDead);
+		break;
+	case 14:
+		g_options.hrtf = !g_options.hrtf;
+		SetIniValue("hrtf", g_options.hrtf);
+		break;
+	case 15:
+		g_options.customMusic = (g_options.customMusic + direction + 3) % 3;
+		SetIniValue("custommusic", g_options.customMusic);
 		break;
 	case 16:
 		g_options.hdrPeak = Step(s_peaks, g_options.hdrPeak, direction);
@@ -649,6 +649,9 @@ extern "C" void HostGraphicsText(int item, char * text, int size) {
 	case 11: snprintf(text, size, g_options.freeLook ? "On" : "Off"); break;
 	case 12: snprintf(text, size, g_options.mouseLook == 2 ? "Locked" : g_options.mouseLook == 1 ? "Free" : "Off"); break;
 	case 13: snprintf(text, size, "%d%%", g_options.mouseSens); break;
+	case 20: snprintf(text, size, g_options.cameraRecenter ? "On" : "Off"); break;
+	case 21: snprintf(text, size, "%d%%", g_options.stickSens); break;
+	case 22: snprintf(text, size, "%d%%", g_options.stickDead); break;
 	case 14: snprintf(text, size, g_options.hrtf ? "On" : "Off"); break;
 	case 15: snprintf(text, size, g_options.customMusic == 2 ? "Only" : g_options.customMusic == 1 ? "Mixed" : "Off"); break;
 	case 16:
@@ -657,9 +660,6 @@ extern "C" void HostGraphicsText(int item, char * text, int size) {
 		break;
 	case 17:
 		if (g_options.hdrUiWhite) snprintf(text, size, "%d nits", g_options.hdrUiWhite);
-	case 20: snprintf(text, size, g_options.cameraRecenter ? "On" : "Off"); break;
-	case 21: snprintf(text, size, "%d%%", g_options.stickSens); break;
-	case 22: snprintf(text, size, "%d%%", g_options.stickDead); break;
 		else snprintf(text, size, "Same as white");
 		break;
 	case 18:
