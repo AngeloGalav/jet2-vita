@@ -210,15 +210,19 @@ static bool MenuShowing() {
 	return false;
 }
 
-// Whether the HUD of play is up: a player's camera (eACTID_PLAYERCAMERA_MIN to _MAX) and no menu over it. Only then
-// does widescreen move the HUD to the window's edges; everywhere else the 2D stays where the 4:3 picture has it and
-// only what covers the whole width stretches, so a screen nobody has looked at in widescreen is not pulled apart.
-bool HostPlaying() {
-	if (!g_lpActMan || MenuShowing()) return false;
+// Whether a player's camera is up (eACTID_PLAYERCAMERA_MIN to _MAX), a menu over it or not: a stage is drawn, behind
+// the pause screen and its settings too
+bool HostStageUp() {
+	if (!g_lpActMan) return false;
 	for (unsigned id = 0x4C; id <= 0x4F; id++)
 		if (g_lpActMan->GetAction((eACTID)id)) return true;
 	return false;
 }
+
+// Whether the HUD of play is up: a player's camera and no menu over it. Only then does widescreen move the HUD to the
+// window's edges; everywhere else the 2D stays where the 4:3 picture has it and only what covers the whole width
+// stretches, so a screen nobody has looked at in widescreen is not pulled apart.
+bool HostPlaying() { return g_lpActMan && !MenuShowing() && HostStageUp(); }
 
 // Hold start to skip: a scene the game would let a press skip only once seen (CEventPlayer, the mission's event command
 // 0xF9) is skipped by holding start for HOLD seconds of the game's clock, seen or not; src/JSRF/Event/ActMan.cpp draws

@@ -45,6 +45,8 @@ static void AlignedFree(void * p) {
 }
 
 static bool s_menu;   // the HUD of play is not up (HostPlaying), as of the last frame: the 2D stays 4:3
+static bool s_stage;  // a stage is up, a menu over it or not (HostStageUp), as of the last frame
+bool HostStageUp();   // host/start.cpp
 
 extern "C" DWORD * D3D__IndexData;
 extern float g_viewVolume[4][2];          // MUSASHI's culling planes
@@ -1453,6 +1455,7 @@ static void Present() {
 	GeometryFrame();
 	HostSkipToMission();
 	s_menu = !HostPlaying();
+	s_stage = HostStageUp();
 	if (!s_ticked) {
 		s_ticks++;
 		Trace(s_ticks);
@@ -3594,7 +3597,10 @@ static void DrawPlaced(Place place, uint16_t attributes, gpu::Topology topology,
 		D3D__RenderState[RS_FOGENABLE] = fog;
 		if (!prepared) return;
 		gpu::Draw & d = r.draw;
-		if (s_hdr && !s_hdrSceneDrawn && !s_menu && d.depth && d.colour == BackTarget()->texture) s_hdrSceneDrawn = true;
+		// (a stage behind the pause screen is the scene as in play, with the scene's white: the HUD's white, set in those
+		// settings, would otherwise take the whole picture with it)
+		if (s_hdr && !s_hdrSceneDrawn && (!s_menu || s_stage) && d.depth && d.colour == BackTarget()->texture)
+			s_hdrSceneDrawn = true;
 		if (s_sceneOpen && s_prepared.overlay) EndScene();
 		if (s_hdrOverlay) HdrEndScene();
 		if (!s_scaleScene && !s_menu && d.depth && d.colour == BackTarget()->texture) s_scaleScene = true;
