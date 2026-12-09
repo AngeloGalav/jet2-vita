@@ -7124,7 +7124,7 @@ void CharPreviewTexture::Exec0Default() {
 		if (player == NULL) {
 			continue;
 		}
-		CMissionChild1Subject * subject = (CMissionChild1Subject *)g_lpActMan->GetAction(((CPlayerInput *)player)->childActID);
+		CPlayer * subject = (CPlayer *)g_lpActMan->GetAction(((CPlayerInput *)player)->childActID);
 		if (subject == NULL) {
 			continue;
 		}
@@ -7132,7 +7132,7 @@ void CharPreviewTexture::Exec0Default() {
 		CameraBlock in;
 		CameraBlock out;
 		PushIdentityMatrix();
-		SetTranslateTransformedCoord(subject->origin);
+		SetTranslateTransformedCoord(&subject->position.x);
 		in.position.x  = 0.0f;
 		in.position.y  = 0.0f;
 		in.position.z  = 0.0f;
@@ -7178,7 +7178,7 @@ void CharPreviewView::Exec0Default() {
 		if (player == NULL) {
 			continue;
 		}
-		CMissionChild1Subject * subject = (CMissionChild1Subject *)g_lpActMan->GetAction(((CPlayerInput *)player)->childActID);
+		CPlayer * subject = (CPlayer *)g_lpActMan->GetAction(((CPlayerInput *)player)->childActID);
 		if (subject == NULL) {
 			continue;
 		}
@@ -7186,7 +7186,7 @@ void CharPreviewView::Exec0Default() {
 		CameraBlock in;
 		CameraBlock out;
 		PushIdentityMatrix();
-		SetTranslateTransformedCoord(subject->origin);
+		SetTranslateTransformedCoord(&subject->position.x);
 		in.position.x  = 0.0f;
 		in.position.y  = 0.0f;
 		in.position.z  = 0.0f;
@@ -7225,23 +7225,25 @@ void CharPreviewView::Exec0Default() {
 // GetAction, the locals passed to the plane and vAdd calls) every copy is
 // serialized. Out pointers to the caller's locals do not do it either.
 // Quality: stand-in (forced inline; plain inline does not give the bytes)
-__forceinline void PosePreviewCamera(CMissionChild1Subject * subject, float * eyeOut, float * targetOut) {
-	D3DVECTOR * subjectPos = (D3DVECTOR *)subject->origin;
+// port: character select reads the player as a CPlayer (its position, angles, camera region and first file), not
+// through Jet2's CMissionChild1Subject, whose padding has the Xbox's offsets: a 64-bit CPlayer's members are elsewhere.
+__forceinline void PosePreviewCamera(CPlayer * subject, float * eyeOut, float * targetOut) {
+	D3DVECTOR * subjectPos = &subject->position;
 	D3DVECTOR target = *subjectPos;
 	D3DVECTOR eye;
-	switch (subject->poseMode) {
+	switch (subject->cameraRegionMode) {
 	case 0:
-		eye = subject->poseOffset;
+		eye = subject->cameraRegionPosition;
 		target.y += 14.0f;
 		break;
 	case 1:
 		target.y += 14.0f;
-		DistanceToPlane((float *)&eye, (float *)&target, (float *)subject->posePlane);
+		DistanceToPlane((float *)&eye, (float *)&target, (float *)subject->cameraRegionSettings);
 		break;
 	case 2:
 		eye = *subjectPos;
 		target.y += 14.0f;
-		vAdd(&eye, &subject->poseOffset);
+		vAdd(&eye, &subject->cameraRegionPosition);
 		break;
 	}
 	eyeOut[0] = eye.x;
@@ -7271,8 +7273,8 @@ void CharPreviewView::Exec1Default() {
 		if (player == NULL) {
 			continue;
 		}
-		CMissionChild1Subject * subject = (CMissionChild1Subject *)g_lpActMan->GetAction(((CPlayerInput *)player)->childActID);
-		if (subject == NULL || subject->pose_MAYBE == NULL) {
+		CPlayer * subject = (CPlayer *)g_lpActMan->GetAction(((CPlayerInput *)player)->childActID);
+		if (subject == NULL || subject->cameraRegionActive == 0) {
 			continue;
 		}
 		PosePreviewCamera(subject, cameraPosition, cameraTarget);
@@ -7373,7 +7375,7 @@ void CCharacterSelect_child::Exec0Default() {
 		if (player == NULL) {
 			continue;
 		}
-		CMissionChild1Subject * subject = (CMissionChild1Subject *)g_lpActMan->GetAction(((CPlayerInput *)player)->childActID);
+		CPlayer * subject = (CPlayer *)g_lpActMan->GetAction(((CPlayerInput *)player)->childActID);
 		if (subject == NULL) {
 			continue;
 		}
@@ -7381,11 +7383,11 @@ void CCharacterSelect_child::Exec0Default() {
 		CameraBlock in;
 		CameraBlock out;
 		PushIdentityMatrix();
-		SetTranslateTransformedCoord(subject->origin);
-		RotateX(subject->angles[0]);
-		RotateZ(subject->angles[2]);
-		RotateY(subject->angles[1] + 0x8000);
-		void * path = subject->cameraPath;
+		SetTranslateTransformedCoord(&subject->position.x);
+		RotateX(subject->someAngleYZ);
+		RotateZ(subject->someAngleXY);
+		RotateY(subject->someAngleXZ + 0x8000);
+		void * path = subject->alsoCurrentPlayerFiles[0];
 		in.position.x  = 0.0f;
 		in.position.y  = 0.0f;
 		in.position.z  = 0.0f;
@@ -7468,19 +7470,19 @@ void CMissionChild1::Exec0Event() {
 			float forward[3]   = { 0.0f, 1.3888888f, 0.0f };
 			CActBase * owner = g_lpActMan->GetAction(standIn->stateID);
 			if (owner != NULL) {
-				CMissionChild1Subject * subject = (CMissionChild1Subject *)g_lpActMan->GetAction(((CPlayerInput *)owner)->childActID);
+				CPlayer * subject = (CPlayer *)g_lpActMan->GetAction(((CPlayerInput *)owner)->childActID);
 				if (subject != NULL) {
-					position[0] = subject->position.x;
-					position[1] = subject->position.y;
-					position[2] = subject->position.z;
+					position[0] = subject->attachPointsWorld[3].x;
+					position[1] = subject->attachPointsWorld[3].y;
+					position[2] = subject->attachPointsWorld[3].z;
 					PushIdentityMatrix();
-					SetTranslateTransformedCoord(subject->origin);
-					RotateX(subject->angles[0]);
-					RotateZ(subject->angles[2]);
-					RotateY(subject->angles[1] + 0x8000);
+					SetTranslateTransformedCoord(&subject->position.x);
+					RotateX(subject->someAngleYZ);
+					RotateZ(subject->someAngleXY);
+					RotateY(subject->someAngleXZ + 0x8000);
 					TransformNormal(direction, forward);
 					PopMatrix();
-					new CMissionChild1Child1(this, childActID, eACTFLAG_NONE, (D3DVECTOR *)position, direction, subject->angles);
+					new CMissionChild1Child1(this, childActID, eACTFLAG_NONE, (D3DVECTOR *)position, direction, &subject->someAngleYZ);   // (the three angles, YZ XZ XY)
 				}
 			}
 			standIn->PlayAnimation(0xC0);
@@ -7570,18 +7572,18 @@ void CMissionChild1Child2::DrawListEvent(unsigned phase) {
 	CMissionChild1 * parent = (CMissionChild1 *)getParentAction();
 	CActBase * player = g_lpActMan->GetAction(parent->standIn->stateID);
 	if (player != NULL) {
-		CMissionChild1Subject * subject = (CMissionChild1Subject *)g_lpActMan->GetAction(((CPlayerInput *)player)->childActID);
+		CPlayer * subject = (CPlayer *)g_lpActMan->GetAction(((CPlayerInput *)player)->childActID);
 		if (subject != NULL) {
 			PushIdentityMatrix();
-			SetTranslateTransformedCoord(subject->origin);
-			RotateX(subject->angles[0]);
-			RotateZ(subject->angles[2]);
-			RotateY(subject->angles[1] + 0x8000);
+			SetTranslateTransformedCoord(&subject->position.x);
+			RotateX(subject->someAngleYZ);
+			RotateZ(subject->someAngleXY);
+			RotateY(subject->someAngleXZ + 0x8000);
 			float offset[3] = { 0.0f, 18.0f, 40.0f };
 			TransformVertex(cameraPosition, offset);
-			cameraTarget[0] = subject->position.x;
-			cameraTarget[1] = subject->position.y;
-			cameraTarget[2] = subject->position.z;
+			cameraTarget[0] = subject->attachPointsWorld[3].x;
+			cameraTarget[1] = subject->attachPointsWorld[3].y;
+			cameraTarget[2] = subject->attachPointsWorld[3].z;
 			cameraFov = 0x2000;
 			cameraRoll = 0xAAA;
 			PopMatrix();
@@ -7839,12 +7841,12 @@ void CMissionChild3Child1::Exec0Event() {
 	D3DVECTOR goal = target;
 	CActBase * player = g_lpActMan->GetAction(parent->standIn->stateID);
 	if (player != NULL) {
-		CMissionChild1Subject * subject = (CMissionChild1Subject *)g_lpActMan->GetAction(((CPlayerInput *)player)->childActID);
+		CPlayer * subject = (CPlayer *)g_lpActMan->GetAction(((CPlayerInput *)player)->childActID);
 		if (subject != NULL) {
-			SetTranslateTransformedCoord(subject->origin);
-			RotateX(subject->angles[0]);
-			RotateZ(subject->angles[2]);
-			RotateY(subject->angles[1] + 0x8000);
+			SetTranslateTransformedCoord(&subject->position.x);
+			RotateX(subject->someAngleYZ);
+			RotateZ(subject->someAngleXY);
+			RotateY(subject->someAngleXZ + 0x8000);
 			float offset[3] = { 0.5f, 17.0f, 0.0f };
 			TransformVertex((float *)&goal, offset);
 		}
@@ -7897,19 +7899,19 @@ void CMissionChild3Child2::Exec1Event() {
 	CMissionChild3 * parent = (CMissionChild3 *)getParentAction();
 	CActBase * player = g_lpActMan->GetAction(parent->standIn->stateID);
 	if (player != NULL) {
-		CMissionChild1Subject * subject = (CMissionChild1Subject *)g_lpActMan->GetAction(((CPlayerInput *)player)->childActID);
+		CPlayer * subject = (CPlayer *)g_lpActMan->GetAction(((CPlayerInput *)player)->childActID);
 		if (subject != NULL) {
 			cameraActive = 1;
 			PushIdentityMatrix();
-			SetTranslateTransformedCoord(subject->origin);
-			RotateX(subject->angles[0]);
-			RotateZ(subject->angles[2]);
-			RotateY(subject->angles[1] + 0x8000);
+			SetTranslateTransformedCoord(&subject->position.x);
+			RotateX(subject->someAngleYZ);
+			RotateZ(subject->someAngleXY);
+			RotateY(subject->someAngleXZ + 0x8000);
 			float offset[3] = { 0.0f, 18.0f, 40.0f };
 			TransformVertex(cameraPosition, offset);
-			cameraTarget[0] = subject->position.x;
-			cameraTarget[1] = subject->position.y;
-			cameraTarget[2] = subject->position.z;
+			cameraTarget[0] = subject->attachPointsWorld[3].x;
+			cameraTarget[1] = subject->attachPointsWorld[3].y;
+			cameraTarget[2] = subject->attachPointsWorld[3].z;
 			cameraFov = 0x2000;
 			cameraRoll = 0xAAA;
 			PopMatrix();

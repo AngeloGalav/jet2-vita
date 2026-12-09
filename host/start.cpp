@@ -29,8 +29,24 @@ extern "C" int * HostSequenceMethod(CActBase * sequence);   // CActSequence::m_N
 enum {
 	GLOBAL_CHAPTER = 2, GLOBAL_MISSION = 3, GLOBAL_MENUMISSION = 6, GLOBAL_CHARID_P1 = 13, GLOBAL_SPAWNPOS = 77, GLOBAL_TITLEMENUSELECTION = 460,
 	SEQUENCE_LOADLOGOS = 6, SEQUENCE_WAITLOGOS = 8, SEQUENCE_PREPARETITLE = 10, SEQUENCE_HANDLETITLEMENU = 14,
-	SEQUENCE_GARAGEMENU = 20, SEQUENCE_STORYMISSION = 28, TITLE_VSMENU = 2,
+	SEQUENCE_WAITENDLOADGAMEMENU = 16, SEQUENCE_GARAGEMENU = 20, SEQUENCE_STORYMISSION = 28, TITLE_LOADGAME = 1,
+	TITLE_VSMENU = 2, ACT_SAVEMENU = 0x12AF,
 };
+
+// When the title's Load Game menu (the save menu, over step WaitEndLoadGameMenu) first came up, on the game's clock;
+// -1 before. Scripted presses can be timed from it ("a@m1.5", host/input.cpp), as "p" times them from play.
+double HostGameSeconds();   // host/device.cpp
+extern "C" double HostLoadMenuSeconds(void) {
+	static double up = -1;
+	if (up < 0 && g_lpActMan && g_lpActMan->GetAction((eACTID)ACT_SAVEMENU)) {
+		CActBase * sequence = g_lpActMan->GetAction((eACTID)0);
+		if (sequence && *HostSequenceMethod(sequence) == SEQUENCE_WAITENDLOADGAMEMENU) {
+			up = HostGameSeconds();
+			HostLog("the Load Game menu is up at %.2f s", up);
+		}
+	}
+	return up;
+}
 
 // A network session (host/net.cpp) is the versus mode and nothing else: the logos become the title's VS choice, and
 // when the versus menu is left for the title the session is over. JSRF_NET_VS="mission,p1,p2,..." (a test): straight
@@ -71,6 +87,7 @@ extern "C" void HostStartOnline(int mission) {
 void HostSkipToMission() {
 	static const char * value = getenv("JSRF_START");
 	static int step = 0, chapter = 1, mission = 0, character = 6;
+	HostLoadMenuSeconds();   // marks when the Load Game menu comes up, whoever asks
 	if (net::Session()) { NetFlow(); return; }
 	if (s_startOnline && g_lpActMan) {
 		CActBase * sequence = g_lpActMan->GetAction((eACTID)0);
@@ -111,7 +128,7 @@ void HostSkipToMission() {
 	CActBase * sequence = g_lpActMan->GetAction((eACTID)0);
 	if (!sequence) return;
 	int & method = *HostSequenceMethod(sequence);
-	if (!strcmp(value, "title")) {
+	if (!strcmp(value, "title") || !strcmp(value, "menu") || !strcmp(value, "load")) {
 		if (method == SEQUENCE_LOADLOGOS) {
 			method = SEQUENCE_WAITLOGOS;
 			step = 2;
@@ -130,6 +147,33 @@ void HostSkipToMission() {
 		HostLog("starting chapter %d mission %d with character %d", chapter, mission, character);
 		step = 2;
 	}
+}
+
+// JSRF_START=menu: past the logos, the title's animation and PRESS START to its menu (New Game, Load Game...), as if
+// start had been pressed; the rest is played by hand or by JSRF_INPUT. JSRF_START=load: the same, and Load Game is
+// chosen there at once, so the save menu is up a few seconds after boot; what follows is the game's own (a save chosen
+// goes on to character select, backing out goes to the title). Both go through the title itself, which sets up what
+// its menus draw with. Asked by CTitleScreen (src/JSRF/Menu/CTitleScreen.cpp), each once.
+static const char * TitleStart() {
+	const char * value = getenv("JSRF_START");
+	return value && (!strcmp(value, "menu") || !strcmp(value, "load")) ? value : nullptr;
+}
+
+extern "C" int HostTitleSkipPress(void) {
+	static bool done;
+	if (done || !TitleStart()) return 0;
+	done = true;
+	HostLog("test: at the title's menu");
+	return 1;
+}
+
+extern "C" int HostTitleChoice(void) {
+	static bool done;
+	const char * value = TitleStart();
+	if (done || !value || strcmp(value, "load")) return -1;
+	done = true;
+	HostLog("test: Load Game chosen");
+	return TITLE_LOADGAME;
 }
 
 // JSRF_GLOBALDUMP=tick: the game's globals after that tick, in globals.txt (to find what differs between two runs)

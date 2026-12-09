@@ -302,8 +302,8 @@ static DWORD PadState(HANDLE device, XPadState * out);
 double HostGameSeconds();               // host/device.cpp
 double HostTestTime(const char * text);
 
-// JSRF_INPUT="start@20,a@24,up@30+5,a@p2": presses for testing, at a time in seconds of the game's clock ("p2": two
-// seconds after play begins), held 0.1 s or the time after '+'.
+// JSRF_INPUT="start@20,a@24,up@30+5,a@p2,a@m1": presses for testing, at a time in seconds of the game's clock ("p2":
+// two seconds after play begins, "m1": one after the title's Load Game menu came up), held 0.1 s or the time after '+'.
 static void Scripted(XPad & pad) {
 	static const char * script = getenv("JSRF_INPUT");
 	if (!script) return;
@@ -311,7 +311,7 @@ static void Scripted(XPad & pad) {
 	for (const char * p = script; p && *p; p = strchr(p, ','), p = p ? p + 1 : p) {
 		char name[16], time[16];
 		double held = 0.1;
-		if (sscanf(p, "%15[a-z]@%15[p0-9.]+%lf", name, time, &held) < 2) continue;
+		if (sscanf(p, "%15[a-z]@%15[pm0-9.]+%lf", name, time, &held) < 2) continue;
 		double at = HostTestTime(time);
 		// down from at until at + held, not at it, so that a press is as long at every update rate (the clock's steps are
 		// sums of 1/60 or 1/240: within a millionth)

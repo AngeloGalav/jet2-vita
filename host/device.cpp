@@ -801,7 +801,8 @@ static void ResizeSwapBuffers() { g_gpu->Resize(OutputWidth(), OutputHeight()); 
 // The game's clock: its ticks so far over the tick rate. Scripted input, screenshots and the exit go by it, so a test
 // does the same at any speed, and a load the game waits through does not move its presses.
 // JSRF_FAST=1: no frame waits for its time, and the game runs as fast as the machine does.
-// JSRF_EXIT=s: the game exits at s seconds of its clock (or s after play begins, as "p5").
+// JSRF_EXIT=s: the game exits at s seconds of its clock (or s after play begins, as "p5"; "m5": after the Load Game
+// menu came up).
 static unsigned long s_ticks;
 static bool s_ticked;   // HostSkipDraw counted this frame's tick (the port's ActMan); without it (Jet2's, jsrf_x86.exe) Present does
 static double s_playStart = -1;   // the game's clock when play first began (HostPlaying), -1 before
@@ -832,9 +833,13 @@ static void ApplyTickRate() {
 extern "C" int HostFast(void) { return s_fast; }
 
 // The time a test names, as the game's clock: "12" or "p3" (three seconds after play begins). Not yet: a huge time.
+// A test's time: seconds of the game's clock ("12"), after play first began ("p2"), or after the title's Load Game menu
+// came up ("m1.5", host/start.cpp); a time whose mark has not come yet is never reached
+extern "C" double HostLoadMenuSeconds(void);
 double HostTestTime(const char * text) {
-	if (*text != 'p') return atof(text);
-	return s_playStart < 0 ? 1e30 : s_playStart + atof(text + 1);
+	if (*text != 'p' && *text != 'm') return atof(text);
+	double mark = *text == 'p' ? s_playStart : HostLoadMenuSeconds();
+	return mark < 0 ? 1e30 : mark + atof(text + 1);
 }
 
 // JSRF_TRACE=1: trace.txt has the first player's state (src/JSRF/Event/HostGlue.cpp) at the end of each 60 Hz frame

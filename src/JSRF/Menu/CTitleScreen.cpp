@@ -49,6 +49,8 @@ void NetLobbyShow();
 BOOL NetLobbyInput();
 BOOL NetLobbyWaiting();
 int NetLobbyStart();
+extern "C" int HostTitleSkipPress(void);
+extern "C" int HostTitleChoice(void);
 void NetLobbyOverlay();
 
 // Exec and draw methods of CTitleScreen by state (the tables are in .data in
@@ -127,6 +129,15 @@ void CTitleScreen::Exec0Default() {
 		this->state = 4;
 		this->stateFrames = 0;
 		this->pressSeen_MAYBE = 1;
+		this->animFrame = (float)(*this->animation)->frames - 1.0f;
+	}
+	// port: a test begins at the menu (JSRF_START=menu or load, host/start.cpp), as if start had been pressed
+	if (this->state < 4 && HostTitleSkipPress()) {
+		this->state = 4;
+		this->stateFrames = 0;
+		this->pressSeen_MAYBE = 1;
+		this->fadeStep = 1.0f / 60.0f;
+		this->titleSprites->sprites[2]->alphaOverride = 0;
 		this->animFrame = (float)(*this->animation)->frames - 1.0f;
 	}
 	(this->*g_titleStateExecs[this->state])();
@@ -246,7 +257,9 @@ void CTitleScreen::RunTitleMenu() {
 	}
 	// port: Online begins its game, as New Game chosen here does (host/start.cpp makes it the online game): when its
 	// host chooses Start, or for a player who joined
+	// (or a test chooses Load Game: JSRF_START=load, host/start.cpp)
 	int begin = NetLobbyStart();
+	if (begin < 0) begin = HostTitleChoice();
 	if (begin >= 0) {
 		this->menuCursor = begin;
 		this->state = 7;
