@@ -146,7 +146,7 @@ struct HrtfPair {
 	const HrtfFilter * right = nullptr;
 };
 
-constexpr int SINC_TAPS = 8, SINC_PHASES = 512;
+constexpr int SINC_PHASES = 512, HISTORY = 512;  // the resampler's phases; the frames a voice keeps for it (a power of two)
 
 struct Buffer {
 	LONG refs = 1;
@@ -191,7 +191,10 @@ struct Buffer {
 	long long cursor = 0;  // the frame the play cursor is at
 	double fraction = 0;
 	long long ahead = 0;   // the next frame the resampler takes
-	float taps[2][SINC_TAPS] = {};
+	// the frames the resampler has taken, by the count of frames taken (the ring keeps the last HISTORY of them); the
+	// frame at the play cursor is the one taken as number `at`
+	float history[2][HISTORY] = {};
+	long long taken = 0, at = 0;
 	bool primed = false;
 	float gains[8] = {};
 	bool gainsSet = false;
@@ -1008,32 +1011,61 @@ void Sample(Buffer & b, long long frame, float & left, float & right) {
 	}
 }
 
-// The resampler: a windowed sinc of eight taps, the position between two samples to a 512th.
-float s_sinc[SINC_PHASES + 1][SINC_TAPS];
+// The resampler: a Kaiser-windowed sinc, 64 taps (more for a voice played faster than the output's rate), the position
+// between two frames to a 512th of a frame with the weights interpolated between the two nearest phases. Its passband
+// ends below the lower of the two rates' Nyquists, with the stopband reached just under it: a sound effect, mostly
+// 22.05 kHz here, then leaves no mirror image of its top octave above 11 kHz, and a voice pitched past the output's rate
+// leaves none folded back. (A sinc of eight taps cut at the source's Nyquist, as here before, put the 7-10 kHz of every
+// effect back in at 12-15 kHz only 7 to 30 dB down: a metallic fizz.)
+constexpr int KERNEL_TAPS = 64;
+constexpr double KERNEL_BETA = 8.0, KERNEL_CUTOFF = 0.91;
 
-void BuildSinc() {
-	auto bessel = [](double x) {
-		double sum = 1.0, term = 1.0;
-		for (int k = 1; k < 32; k++) {
-			term *= (x / (2.0 * k)) * (x / (2.0 * k));
-			sum += term;
-		}
-		return sum;
-	};
-	const double beta = 6.5, half = SINC_TAPS / 2;
-	for (int phase = 0; phase <= SINC_PHASES; phase++) {
-		double weights[SINC_TAPS], sum = 0.0;
-		for (int tap = 0; tap < SINC_TAPS; tap++) {
-			double x = (tap - (half - 1)) - (double)phase / SINC_PHASES;
-			double ratio = x / half;
-			double window = fabs(ratio) < 1.0 ? bessel(beta * sqrt(1.0 - ratio * ratio)) / bessel(beta) : 0.0;
-			double sinc = fabs(x) < 1e-9 ? 1.0 : sin(3.14159265358979323846 * x) / (3.14159265358979323846 * x);
-			weights[tap] = sinc * window;
-			sum += weights[tap];
-		}
-		for (int tap = 0; tap < SINC_TAPS; tap++) s_sinc[phase][tap] = (float)(weights[tap] / sum);
+struct Kernel {
+	int taps = 0, half = 0;     // the taps run from half - 1 frames before the cursor's to half after
+	std::vector<float> table;   // (SINC_PHASES + 1) phases of taps weights
+};
+
+double Bessel0(double x) {
+	double sum = 1.0, term = 1.0;
+	for (int k = 1; k < 40; k++) {
+		term *= (x / (2.0 * k)) * (x / (2.0 * k));
+		sum += term;
 	}
+	return sum;
 }
+
+// The kernel for a voice taking `step` frames of its own a frame of the output. Every step at or below one shares the
+// first kernel; above, steps are rounded up to a 32nd and each kept as it is first needed (only the mixer's thread
+// asks). The pitch register tops out at a step of four times a 48 kHz source's, where a kernel's 256 taps still fit
+// the history.
+const Kernel & KernelFor(double step) {
+	static std::vector<Kernel> kernels(1 + 32 * 3);
+	static_assert(KERNEL_TAPS * 4 <= HISTORY / 2);
+	int index = step <= 1.0 ? 0 : std::min<int>((int)kernels.size() - 1, (int)ceil((step - 1.0) * 32.0));
+	Kernel & k = kernels[index];
+	if (k.taps) return k;
+	double stretch = 1.0 + index / 32.0;
+	k.half = (int)ceil(KERNEL_TAPS / 2 * stretch);
+	k.taps = 2 * k.half;
+	k.table.resize((size_t)(SINC_PHASES + 1) * k.taps);
+	double cutoff = KERNEL_CUTOFF / stretch, norm = Bessel0(KERNEL_BETA);
+	for (int phase = 0; phase <= SINC_PHASES; phase++) {
+		float * w = &k.table[(size_t)phase * k.taps];
+		double sum = 0.0;
+		for (int tap = 0; tap < k.taps; tap++) {
+			double x = (tap - (k.half - 1)) - (double)phase / SINC_PHASES, ratio = x / k.half;
+			double window = fabs(ratio) < 1.0 ? Bessel0(KERNEL_BETA * sqrt(1.0 - ratio * ratio)) / norm : 0.0;
+			double y = 3.14159265358979323846 * x * cutoff;
+			double sinc = fabs(y) < 1e-9 ? 1.0 : sin(y) / y;
+			w[tap] = (float)(sinc * window);
+			sum += w[tap];
+		}
+		for (int tap = 0; tap < k.taps; tap++) w[tap] = (float)(w[tap] / sum);   // a gain of exactly one at every phase
+	}
+	return k;
+}
+
+void BuildSinc() { KernelFor(1.0); }
 
 struct Region {
 	long long total, loopStart, loopEnd;
@@ -1054,23 +1086,22 @@ Region RegionOf(const Buffer & b) {
 	return r;
 }
 
-// The next frame of the buffer into the resampler's window.
+// The next frame of the buffer into the resampler's history.
 void Take(Buffer & b, const Region & r) {
 	float left = 0.0f, right = 0.0f;
 	if (r.looping && b.ahead >= r.loopEnd) b.ahead = r.loopStart + (b.ahead - r.loopEnd) % (r.loopEnd - r.loopStart);
 	if (b.ahead >= 0 && b.ahead < r.total) Sample(b, b.ahead, left, right);
 	b.ahead++;
-	memmove(&b.taps[0][0], &b.taps[0][1], sizeof(float) * (SINC_TAPS - 1));
-	memmove(&b.taps[1][0], &b.taps[1][1], sizeof(float) * (SINC_TAPS - 1));
-	b.taps[0][SINC_TAPS - 1] = left;
-	b.taps[1][SINC_TAPS - 1] = right;
+	b.history[0][b.taken & (HISTORY - 1)] = left;
+	b.history[1][b.taken & (HISTORY - 1)] = right;
+	b.taken++;
 }
 
-// The window around the play cursor: the three frames before it are silence at a start.
+// The history from the play cursor: the frames before it are silence at a start.
 void Prime(Buffer & b, const Region & r) {
-	memset(b.taps, 0, sizeof b.taps);
+	memset(b.history, 0, sizeof b.history);
 	b.ahead = b.cursor;
-	for (int i = 0; i < SINC_TAPS / 2 + 1; i++) Take(b, r);
+	b.taken = b.at = 0;
 	b.primed = true;
 }
 
@@ -1083,6 +1114,8 @@ void MixVoice(Buffer & b, float bins[BINS][FRAME]) {
 	if (!b.primed) Prime(b, region);
 	b.block = -1;  // the data may have been written since
 	double step = pow(2.0, b.pitchRegister / 4096.0);
+	const Kernel & kernel = KernelFor(step);
+	bool mono = b.channels == 1;
 	float source[2][FRAME];
 	int count = 0;
 	for (; count < FRAME; count++) {
@@ -1097,11 +1130,24 @@ void MixVoice(Buffer & b, float bins[BINS][FRAME]) {
 			}
 			b.cursor = region.loopStart + (b.cursor - end) % (end - region.loopStart);
 		}
-		const float * weights = s_sinc[(int)(b.fraction * SINC_PHASES)];
+		while (b.taken <= b.at + kernel.half) Take(b, region);
+		double scaled = b.fraction * SINC_PHASES;
+		int phase = std::min((int)scaled, SINC_PHASES - 1);
+		float between = (float)(scaled - phase);
+		const float * now = &kernel.table[(size_t)phase * kernel.taps], * next = now + kernel.taps;
+		long long first = b.at - (kernel.half - 1);
 		float left = 0.0f, right = 0.0f;
-		for (int tap = 0; tap < SINC_TAPS; tap++) {
-			left += b.taps[0][tap] * weights[tap];
-			right += b.taps[1][tap] * weights[tap];
+		if (mono) {
+			for (int tap = 0; tap < kernel.taps; tap++)
+				left += b.history[0][(first + tap) & (HISTORY - 1)] * (now[tap] + (next[tap] - now[tap]) * between);
+			right = left;
+		} else {
+			for (int tap = 0; tap < kernel.taps; tap++) {
+				float w = now[tap] + (next[tap] - now[tap]) * between;
+				DWORD i = (DWORD)((first + tap) & (HISTORY - 1));
+				left += b.history[0][i] * w;
+				right += b.history[1][i] * w;
+			}
 		}
 		source[0][count] = left;
 		source[1][count] = right;
@@ -1109,7 +1155,7 @@ void MixVoice(Buffer & b, float bins[BINS][FRAME]) {
 		while (b.fraction >= 1.0) {
 			b.fraction -= 1.0;
 			b.cursor++;
-			Take(b, region);
+			b.at++;
 		}
 	}
 	for (int i = count; i < FRAME; i++) source[0][i] = source[1][i] = 0.0f;
