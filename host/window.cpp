@@ -146,6 +146,9 @@ static void ReadOptions() {
 		else if (!strcmp(line, "freelook")) g_options.freeLook = value != 0;
 		else if (!strcmp(line, "mouselook")) g_options.mouseLook = std::clamp(value, 0, 2);
 		else if (!strcmp(line, "mousesens")) g_options.mouseSens = std::clamp(value, 1, 1000);
+		else if (!strcmp(line, "camerarecenter")) g_options.cameraRecenter = value != 0;
+		else if (!strcmp(line, "sticksens")) g_options.stickSens = std::clamp(value, 10, 400);
+		else if (!strcmp(line, "stickdead")) g_options.stickDead = std::clamp(value, 0, 60);
 		else if (!strcmp(line, "farplane")) g_options.drawDistance = value;
 		else if (!strcmp(line, "objectdistance")) g_options.objectDistance = value;
 		else if (!strcmp(line, "visibilitylist")) g_options.visibilityList = value != 0;
@@ -282,6 +285,21 @@ extern "C" int HostTickRate(void) {
 extern "C" int HostFreeLook(void) {
 	ReadOptions();
 	return g_options.freeLook;
+}
+
+// The camera's other settings for the same file: whether the view is given back, and the right stick's sensitivity and
+// dead zone, in percent.
+extern "C" int HostCameraRecenter(void) {
+	ReadOptions();
+	return g_options.cameraRecenter;
+}
+extern "C" int HostStickSens(void) {
+	ReadOptions();
+	return g_options.stickSens;
+}
+extern "C" int HostStickDead(void) {
+	ReadOptions();
+	return g_options.stickDead;
 }
 
 void HostCreateWindow() {
@@ -432,7 +450,8 @@ static void SetIniValue(const char * key, int value) {
 // mouse's), 12 the camera mode (what the mouse turns: Free the camera alone, Locked the skater with it), 13 the
 // mouse's sensitivity; 14 the sound's HRTF (host/sound.cpp); 15 the custom music (Off, Mixed, Only: host/music.cpp); and
 // HDR's other settings: 16 the display's peak (0 is what the display says), 17 the HUD's white (0 is the game's),
-// 18 the highlights' strength (0 off) and 19 the colours (0 original, 1 vivid). Each takes effect at once and is written to jsrf.ini. Classic fixes them all.
+// 18 the highlights' strength (0 off) and 19 the colours (0 original, 1 vivid); and the camera's 20 recentring (off, the
+// view stays where the player left it), 21 the right stick's sensitivity and 22 its dead zone. Each takes effect at once and is written to jsrf.ini. Classic fixes them all.
 static const int s_anisotropies[] = { 1, 2, 4, 8, 16 };
 static const int s_samples[] = { 1, 2, 4, 8 };
 static const int s_scales[] = { 50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400 };
@@ -546,6 +565,21 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		g_options.customMusic = (g_options.customMusic + direction + 3) % 3;
 		SetIniValue("custommusic", g_options.customMusic);
 		break;
+	case 20:
+		if (!g_options.freeLook) break;
+		g_options.cameraRecenter = !g_options.cameraRecenter;
+		SetIniValue("camerarecenter", g_options.cameraRecenter);
+		break;
+	case 21:
+		if (!g_options.freeLook) break;
+		g_options.stickSens = std::clamp(g_options.stickSens + direction * 5, 10, 400);
+		SetIniValue("sticksens", g_options.stickSens);
+		break;
+	case 22:
+		if (!g_options.freeLook) break;
+		g_options.stickDead = std::clamp(g_options.stickDead + direction, 0, 60);
+		SetIniValue("stickdead", g_options.stickDead);
+		break;
 	case 16:
 		g_options.hdrPeak = Step(s_peaks, g_options.hdrPeak, direction);
 		SetIniValue("hdrpeak", g_options.hdrPeak);
@@ -580,7 +614,7 @@ extern "C" int HostGraphicsHidden(int item) {
 // freelook off
 extern "C" int HostGraphicsLocked(int item) {
 	ReadOptions();
-	return (item == 12 || item == 13) && !g_options.freeLook;
+	return ((item >= 12 && item <= 13) || (item >= 20 && item <= 22)) && !g_options.freeLook;
 }
 
 extern "C" void HostGraphicsText(int item, char * text, int size) {
@@ -615,6 +649,9 @@ extern "C" void HostGraphicsText(int item, char * text, int size) {
 		break;
 	case 17:
 		if (g_options.hdrUiWhite) snprintf(text, size, "%d nits", g_options.hdrUiWhite);
+	case 20: snprintf(text, size, g_options.cameraRecenter ? "On" : "Off"); break;
+	case 21: snprintf(text, size, "%d%%", g_options.stickSens); break;
+	case 22: snprintf(text, size, "%d%%", g_options.stickDead); break;
 		else snprintf(text, size, "Same as white");
 		break;
 	case 18:

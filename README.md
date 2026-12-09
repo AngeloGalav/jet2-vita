@@ -49,6 +49,14 @@ Turn on **Use HDR** in Windows' display settings, then switch **HDR** on in the 
 **A TV such as an OLED (for example Samsung's S95H).** Switch on Game Mode and HGIG in the TV's picture settings. HGIG makes the TV show the picture as sent, up to its limit, and leave the mapping to the game, so set the peak with the pattern as above. With HGIG off the TV maps the picture itself, from the peak the game reports in HDR10's metadata (which follows **HDR Peak**), so a high peak such as 4000 is a real choice there: the TV compresses the range to what it can show. Try both and keep the one you like.
 
 
+## Camera
+
+Settings and the launcher's Game page have three more camera options beside Freelook, Camera Mode and Mouse Sensitivity.
+
+- **Camera Recentering** (`camerarecenter`): **On** (the default) gives the camera back to the game half a second after you last turned it, and it swings behind you again over a second. **Off** leaves it where you put it while you skate. Rails and walls, cutscenes and other places where the game takes the camera still move it.
+- **Stick Sensitivity** (`sticksens`): how fast the right stick turns the camera, 10% to 400%, 100% by default.
+- **Stick Dead Zone** (`stickdead`): how far the right stick must tilt before it turns the camera, 0% to 60%, 20% by default.
+
 ## Custom music
 
 Put songs (`.mp3`, `.flac` or `.wav`) in a `custom/music` folder beside `jsrf.exe`. Folders inside it work too. They play on the radio in the stages and in the Garage, and the Garage's music page lists them after the game's songs. **N** or a click of the right stick skips to the next song.

@@ -10,6 +10,9 @@ struct HostOptions {
 	int mouseLook = 1;          // the mouse turns the camera as the right stick does (host/input.cpp; needs freeLook): 1 the
 	                            // camera alone (Free, the default), 2 the skater with it (Locked)
 	int mouseSens = 100;        // its sensitivity, percent
+	bool cameraRecenter = true; // free look gives the camera back to the game once the player leaves the view alone; off, it stays
+	int stickSens = 100;        // how fast the right stick turns the camera, percent of the game's rate
+	int stickDead = 20;         // the right stick's dead zone, percent of its travel
 	int drawDistance = 22000;   // the far plane, past which nothing is drawn: 5000 as on the Xbox, up to 22000 (HostFarScale)
 	int objectDistance = 5000;  //the distance objects are drawn to: 500 as on the Xbox, up to 22000 (HostDrawDistance)
 	bool visibilityList = false; // the stage's lists of what can be seen from where decide which of it is drawn

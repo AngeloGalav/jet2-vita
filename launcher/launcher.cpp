@@ -104,6 +104,8 @@ struct Options {
 	bool authentic = false;   // Classic, the game as the Xbox ran it: jsrf_x86.exe, 640x480, 4:3, 60 Hz (host/video.h)
 	int msaa = 4, scale = 100, language = 1, mouseSens = 100;
 	bool vsync = false, hdr = false;
+	bool cameraRecenter = true;   // freelook gives the camera back to the game once the view is left alone (PlayerCameraModes)
+	int stickSens = 100, stickDead = 20;   // the right stick's turn rate and dead zone, percent
 	bool hrtf = false;        // 3D sounds through the Xbox's HRTF filters (host/sound.cpp): off, on in Classic
 	int customMusic = 1;      // the songs in custom/music (host/music.cpp): 0 off, 1 mixed with the game's, 2 only them; off in Classic
 	int missionChapter = -1, missionNumber = 0;   // start: the mission chosen from the list of them all (start = STARTS)
@@ -150,6 +152,9 @@ static Options Read() {
 		else if (!strcmp(line, "freelook")) o.freeLook = value != 0;
 		else if (!strcmp(line, "mouselook")) o.mouseLook = value < 0 ? 0 : value > 2 ? 2 : value;
 		else if (!strcmp(line, "mousesens")) o.mouseSens = value;
+		else if (!strcmp(line, "camerarecenter")) o.cameraRecenter = value != 0;
+		else if (!strcmp(line, "sticksens")) o.stickSens = value < 10 ? 10 : value > 400 ? 400 : value;
+		else if (!strcmp(line, "stickdead")) o.stickDead = value < 0 ? 0 : value > 60 ? 60 : value;
 		else if (!strcmp(line, "nofog")) o.noFog = value != 0;
 		else if (!strcmp(line, "anisotropy")) o.anisotropy = value;
 		else if (!strcmp(line, "authentic") || !strcmp(line, "classic")) o.authentic = value != 0;
@@ -194,9 +199,9 @@ static bool Write(const Options & o) {
 	if (!file) return false;
 	fprintf(file, "width=%d\nheight=%d\nfullscreen=%d\nlogic=%d\nfarplane=%d\nobjectdistance=%d\nvisibilitylist=%d\nstart=%d\n"
 	              "character=%d\nfreelook=%d\nnofog=%d\nanisotropy=%d\nclassic=%d\nrenderer=%s\ninputlog=%d\n"
-	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\nmouselook=%d\nmousesens=%d\nhrtf=%d\ncustommusic=%d\n", o.width, o.height, o.fullscreen,
+	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\nmouselook=%d\nmousesens=%d\nhrtf=%d\ncustommusic=%d\ncamerarecenter=%d\nsticksens=%d\nstickdead=%d\n", o.width, o.height, o.fullscreen,
 	        o.logic, o.draw, o.objects, o.visibilityList, o.start, o.character, o.freeLook, o.noFog, o.anisotropy, o.authentic,
-	        o.renderer == 2 ? "vulkan" : o.renderer == 1 ? "d3d12" : "d3d11", o.inputLog, o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens, o.hrtf, o.customMusic);
+	        o.renderer == 2 ? "vulkan" : o.renderer == 1 ? "d3d12" : "d3d11", o.inputLog, o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens, o.hrtf, o.customMusic, o.cameraRecenter, o.stickSens, o.stickDead);
 	if (o.missionChapter >= 0) fprintf(file, "mission=%d,%d\n", o.missionChapter, o.missionNumber);
 	if (!o.pad.empty()) fprintf(file, "pad=%s\n", o.pad.c_str());
 	if (!o.keys.empty()) fprintf(file, "keys=%s\n", o.keys.c_str());
@@ -651,7 +656,7 @@ static const float PLAY_GAP = 10, PLAY_H = 44;   // the Play bar under the box
 // What the window shows, each an index into its list (s_modes, s_logics, ...) or 0 and 1
 static struct Settings {
 	int classic, resolution, fullscreen, logic, vsync, hdr, msaa, scale, anisotropy, draw, objects, fog, renderer, visibility,
-	    inputLog, freeLook, mouseLook, mouseSens, start, character, language, hrtf, customMusic;
+	    inputLog, freeLook, mouseLook, mouseSens, recenter, stickSens, stickDead, start, character, language, hrtf, customMusic;
 } s_set;
 static const int DLAA = (int)std::size(s_samples);   // the anti-aliasing list's last entry, after the MSAA ones
 
@@ -710,6 +715,8 @@ static std::wstring MsaaText(int i) { return i == DLAA ? L"DLAA" : i == 0 ? L"Of
 // What the mouse turns with Freelook on: the camera alone, or the skater with it (jsrf.ini's mouselook, 1 and 2)
 static std::wstring CameraModeText(int i) { return i == 1 ? L"Locked" : L"Free"; }   // Free first: the default
 static std::wstring MouseSensText(int i) { return Number(L"%d%%", i + 1); }
+static std::wstring StickSensText(int i) { return Number(L"%d%%", 10 + i * 5); }   // 10 to 400 in fives
+static std::wstring StickDeadText(int i) { return Number(L"%d%%", i); }
 static std::wstring ScaleText(int i) { return Number(s_scales[i] == 100 ? L"%d%%  (native)" : L"%d%%", s_scales[i]); }
 static std::wstring AnisotropyText(int i) { return i == 0 ? L"Off" : Number(L"%dx", s_anisotropies[i]); }
 // A distance in the game's units, the first of the list the original's: 5000  (original), 10000, ...
@@ -736,6 +743,9 @@ static void BuildPages() {
 		{ L"Freelook", &s_set.freeLook, 2, OnOff, 0, 0, 12 },
 		{ L"Camera Mode", &s_set.mouseLook, 2, CameraModeText, 0, IT_LOOK },
 		{ L"Mouse Sensitivity", &s_set.mouseSens, SENS_MOST, MouseSensText, 99, IT_SENS },
+		{ L"Camera Recentering", &s_set.recenter, 2, OnOff, 1, IT_LOOK },
+		{ L"Stick Sensitivity", &s_set.stickSens, 79, StickSensText, 18, IT_LOOK },
+		{ L"Stick Dead Zone", &s_set.stickDead, 61, StickDeadText, 20, IT_LOOK },
 		{ L"HRTF", &s_set.hrtf, 2, OnOff, 1, 0, 12 },
 		{ L"Custom Music", &s_set.customMusic, 3, CustomMusicText, 0 },   // the songs in custom/music, beside the game
 		{ L"Input Logging", &s_set.inputLog, 2, OnOff, ANY },
@@ -1423,6 +1433,9 @@ static void LoadSettings(const Options & o) {
 	s.freeLook = o.freeLook;
 	s.mouseLook = o.mouseLook == 2 ? 1 : 0;   // the camera mode; Freelook is the mouse's too
 	s.mouseSens = (o.mouseSens < 1 ? 1 : o.mouseSens > SENS_MOST ? SENS_MOST : o.mouseSens) - 1;
+	s.recenter = o.cameraRecenter;
+	s.stickSens = (o.stickSens < 10 ? 10 : o.stickSens > 400 ? 400 : o.stickSens) / 5 - 2;
+	s.stickDead = o.stickDead < 0 ? 0 : o.stickDead > 60 ? 60 : o.stickDead;
 	s.start = o.start >= 0 && o.start < STARTS ? o.start : 0;
 	for (size_t i = 0; i < s_missions.size(); i++)
 		if (o.start >= STARTS && s_missions[i].chapter == o.missionChapter && s_missions[i].mission == o.missionNumber) s.start = STARTS + (int)i;
@@ -1464,6 +1477,9 @@ static bool Save(Options & o, int & start) {
 	o.freeLook = s.freeLook != 0;
 	o.mouseLook = s.mouseLook ? 2 : 1;
 	o.mouseSens = s.mouseSens + 1;
+	o.cameraRecenter = s.recenter != 0;
+	o.stickSens = 10 + s.stickSens * 5;
+	o.stickDead = s.stickDead;
 	o.noFog = !s.fog;
 	o.visibilityList = s.visibility == 0;
 	o.anisotropy = s_anisotropies[s.anisotropy];
