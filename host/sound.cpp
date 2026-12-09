@@ -1244,9 +1244,14 @@ void Frame(float * out) {
 	static float bins[BINS][FRAME];
 	memset(bins, 0, sizeof bins);
 	while (s_waiting) SwitchToThread();
+	// JSRF_MUSICONLY=1, for tests of the music: only the streams of CRI's player are heard (16-bit stereo PCM with the
+	// controls of frequency and volume, 0x20 and 0x80: the music and the spoken lines), none of the sound effects, nor a
+	// stage's stereo ambience
+	static const bool musicOnly = getenv("JSRF_MUSICONLY") && atoi(getenv("JSRF_MUSICONLY"));
 	EnterCriticalSection(&s_lock);
 	for (Buffer * b : s_buffers) {
 		if (!b->playing || !b->data || (b->flags & SUBMIX)) continue;
+		if (musicOnly && (b->tag != 1 || b->channels != 2 || (b->flags & 0xA0) != 0xA0)) continue;
 		MixVoice(*b, bins);
 		if (s_statsOn) (Is3D(*b) ? s_stats.voices3D : s_stats.voices)++;
 	}
@@ -1257,13 +1262,17 @@ void Frame(float * out) {
 	if (s_gpLoaded && !s_gpFailed) {
 		ServiceStateLoad();
 		uint32_t * x = &s_gp->x[0x1400];
+		// The bins go in at half their level and the speakers come out at twice theirs: the processor's 24-bit words
+		// saturate at full scale, and music at full volume with loud effects over it reached nine tenths of it. With
+		// the room, only the limiter below turns a loud moment down, and nothing is ever cut off. The effects are
+		// linear, so the level they run at changes nothing but one bit of their 24 (noise at -138 dB).
 		for (int bin = 0; bin < BINS; bin++)
-			for (int i = 0; i < FRAME; i++) x[bin * FRAME + i] = (uint32_t)To24(bins[bin][i]) & 0xFFFFFF;
+			for (int i = 0; i < FRAME; i++) x[bin * FRAME + i] = (uint32_t)To24(bins[bin][i] * 0.5f) & 0xFFFFFF;
 		uint64_t before = s_gp->executed;
 		s_gp->interrupts &= ~0x80u;
 		if (s_gp->Call(PROCESS_FRAME, FRAME_BUDGET)) {
 			for (int bin = 0; bin < 6; bin++)
-				for (int i = 0; i < FRAME; i++) speakers[bin][i] = From24(x[bin * FRAME + i]);
+				for (int i = 0; i < FRAME; i++) speakers[bin][i] = From24(x[bin * FRAME + i]) * 2;
 			ran = true;
 		} else {
 			s_gpFailed = true;
@@ -1279,12 +1288,13 @@ void Frame(float * out) {
 				float v = bins[bin][i];
 				if (s_gpFailed && bin == 0) v += (bins[6][i] + bins[8][i]) * 0.5f;
 				if (s_gpFailed && bin == 1) v += (bins[7][i] + bins[9][i]) * 0.5f;
-				speakers[bin][i] = To24(v);
+				speakers[bin][i] = To24(v * 0.5f) * 2;   // with the same room as through the processor
 			}
 	}
 	// the encode processor's stereo downmix: the centre and a surround at -3 dB to each side, the low frequency
 	// channel left out. The console limits the sum to 24 bits, which a loud moment clips; here the sum keeps its
-	// size and a limiter that looks 64 samples ahead turns it down over the peak instead.
+	// size (the speakers may be up to twice full scale, above) and a limiter that looks 64 samples ahead turns it
+	// down over the peak instead.
 	constexpr int64_t FULL = 0x7FFFFF, HALF_POWER = 0x5A8279;
 	constexpr int AHEAD = 64;
 	constexpr float CEILING = 0.98f;
