@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.8.6 (2026-12-09)
+
+- **Custom music:** fixed a buzz on songs that aren't 44.1 kHz, and songs are now converted without loss, so they sound like the original. The launcher converts new songs as soon as it opens, with the progress shown on the Play button.
+- **Custom music Only** plays only your songs, with no game music in between, and plays nothing until you add one.
+- Cleaner sound effects: less harsh hiss and fizz.
+- Loud moments no longer distort.
+
 ## v0.8.5 (2026-12-09)
 
 - **Freelook** choices are now **Off**, **On** (recenters, the default) and **On (No Recentering)**.
