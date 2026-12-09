@@ -373,6 +373,7 @@ void RemoveFolder(const std::wstring & folder) {
 
 [[noreturn]] void Restart() {
 	CloseSocket();
+	HostLogEnded("restarting after the network session");
 	fflush(nullptr);
 	wchar_t exe[MAX_PATH];
 	GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -756,6 +757,7 @@ void End(const char * why) {
 	Log("session over: %s", why ? why : "left");
 	if (!s_offline) SendBye();
 	if (getenv("JSRF_NET_NORELAUNCH")) {
+		HostLogEnded("the network session is over (JSRF_NET_NORELAUNCH)");
 		fflush(nullptr);
 		TerminateProcess(GetCurrentProcess(), 0);
 	}

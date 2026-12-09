@@ -5,6 +5,8 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
+#include <exception>
 #include "host.h"
 
 // The last lines logged, for a report (F12): RECENT of them, the oldest overwritten first.
@@ -22,33 +24,81 @@ void HostRecentLog(FILE * out) {
 	ReleaseSRWLockExclusive(&s_recentLock);
 }
 
-// jsrf.log is this run's; the last run's is moved first to logs\jsrf-<when it was last written>.log, and the oldest
-// there past KEPT are deleted
+// The line a run's log ends with when the game closed as it should (HostLogEnded). A log without it was cut short: a
+// crash, the process ended from outside, or the machine went down.
+static const char ENDED[] = "ended: ";
+
+// Whether the log at path ends with the ENDED line, and whether it has a CRASH line
+static void ReadEnding(const char * path, bool * ended, bool * crash) {
+	*ended = *crash = false;
+	FILE * file = fopen(path, "rb");
+	if (!file) return;
+	static char text[1 << 16];
+	char last[512] = "";
+	while (fgets(text, sizeof text, file)) {
+		if (!strncmp(text, "CRASH ", 6)) *crash = true;
+		if (text[0] != '\r' && text[0] != '\n') snprintf(last, sizeof last, "%s", text);
+	}
+	fclose(file);
+	*ended = !strncmp(last, ENDED, sizeof ENDED - 1);
+}
+
+// Deletes the oldest of the files of logs\ that match pattern past kept (the names sort by time: the first ones are
+// the oldest), but none whose name has skip in it (null: none skipped)
+static void Prune(const char * pattern, const char * skip, int kept) {
+	static char found[512][MAX_PATH];
+	int count = 0;
+	WIN32_FIND_DATAA entry;
+	HANDLE find = FindFirstFileA(pattern, &entry);
+	if (find != INVALID_HANDLE_VALUE) {
+		do {
+			if (!skip || !strstr(entry.cFileName, skip)) snprintf(found[count++], MAX_PATH, "logs\\%s", entry.cFileName);
+		} while (count < 512 && FindNextFileA(find, &entry));
+		FindClose(find);
+	}
+	qsort(found, count, MAX_PATH, [](const void * a, const void * b) { return strcmp((const char *)a, (const char *)b); });
+	for (int i = 0; i < count - kept; i++) DeleteFileA(found[i]);
+}
+
+// What OpenLog found of the last run, said in this run's log once it is open
+static char s_lastRun[MAX_PATH + 64];
+
+// jsrf.log is this run's. The last run's is moved first to logs\jsrf-<when it was last written>.log, with "-crashed"
+// before the .log when it did not end as it should (no ENDED line: a player sends that one, not the new jsrf.log), and
+// "-2", "-3" ... when a log of the same second is there already; nothing in logs\ is replaced. The newest KEPT logs
+// are kept and the newest KEPT_CRASHED of those cut short besides. When jsrf.log can't be moved (a second game
+// running from the same folder writes it), this run's log is logs\jsrf-<now>-<process id>.log instead, and the other
+// game's is left alone.
 static FILE * OpenLog() {
-	const int KEPT = 50;
+	const int KEPT = 50, KEPT_CRASHED = 20;
+	CreateDirectoryA("logs", nullptr);
 	WIN32_FILE_ATTRIBUTE_DATA data;
 	if (GetFileAttributesExA("jsrf.log", GetFileExInfoStandard, &data)) {
-		CreateDirectoryA("logs", nullptr);
+		bool ended, crash;
+		ReadEnding("jsrf.log", &ended, &crash);
 		FILETIME local;
 		SYSTEMTIME t;
 		FileTimeToLocalFileTime(&data.ftLastWriteTime, &local);
 		FileTimeToSystemTime(&local, &t);
-		char name[MAX_PATH];
-		snprintf(name, sizeof name, "logs\\jsrf-%04d-%02d-%02d_%02d-%02d-%02d.log", t.wYear, t.wMonth, t.wDay, t.wHour,
-		         t.wMinute, t.wSecond);
-		MoveFileExA("jsrf.log", name, MOVEFILE_REPLACE_EXISTING);
-		// the names sort by time: the first ones are the oldest
-		static char found[512][MAX_PATH];
-		int count = 0;
-		WIN32_FIND_DATAA entry;
-		HANDLE find = FindFirstFileA("logs\\jsrf-*.log", &entry);
-		if (find != INVALID_HANDLE_VALUE) {
-			do snprintf(found[count++], MAX_PATH, "logs\\%s", entry.cFileName);
-			while (count < 512 && FindNextFileA(find, &entry));
-			FindClose(find);
+		char stem[MAX_PATH], name[MAX_PATH];
+		snprintf(stem, sizeof stem, "logs\\jsrf-%04d-%02d-%02d_%02d-%02d-%02d%s", t.wYear, t.wMonth, t.wDay, t.wHour,
+		         t.wMinute, t.wSecond, ended ? "" : "-crashed");
+		snprintf(name, sizeof name, "%s.log", stem);
+		for (int n = 2; GetFileAttributesA(name) != INVALID_FILE_ATTRIBUTES && n < 1000; n++)
+			snprintf(name, sizeof name, "%s-%d.log", stem, n);
+		if (!MoveFileExA("jsrf.log", name, 0)) {
+			SYSTEMTIME now;
+			GetLocalTime(&now);
+			snprintf(name, sizeof name, "logs\\jsrf-%04d-%02d-%02d_%02d-%02d-%02d-%lu.log", now.wYear, now.wMonth, now.wDay,
+			         now.wHour, now.wMinute, now.wSecond, GetCurrentProcessId());
+			snprintf(s_lastRun, sizeof s_lastRun, "jsrf.log is another game's, running: this one's log is %s", name);
+			return fopen(name, "w");
 		}
-		qsort(found, count, MAX_PATH, [](const void * a, const void * b) { return strcmp((const char *)a, (const char *)b); });
-		for (int i = 0; i < count - KEPT; i++) DeleteFileA(found[i]);
+		if (!ended)
+			snprintf(s_lastRun, sizeof s_lastRun, "the last run did not end as it should (%s): its log is %s",
+			         crash ? "a crash" : "cut short, no crash seen", name);
+		Prune("logs\\jsrf-*.log", "-crashed", KEPT);
+		Prune("logs\\jsrf-*-crashed*.log", nullptr, KEPT_CRASHED);
 	}
 	return fopen("jsrf.log", "w");
 }
@@ -64,6 +114,9 @@ static void Print(const char * format, va_list args) {
 	printf("%s\n", line);
 	fflush(stdout);
 	if (file) {
+		static bool said;
+		if (!said && s_lastRun[0]) fprintf(file, "%s\n", s_lastRun);
+		said = true;
 		fprintf(file, "%s\n", line);
 		fflush(file);
 	}
@@ -74,6 +127,11 @@ void HostLog(const char * format, ...) {
 	va_start(args, format);
 	Print(format, args);
 	va_end(args);
+}
+
+// The game closes as it should, for why: the log's last line says so (ENDED), which the next start looks for
+void HostLogEnded(const char * why) {
+	HostLog("%s%s", ENDED, why);
 }
 
 // For the C units of src/ (CRI): one line, as it is
@@ -208,14 +266,57 @@ void HostDumpOtherThreads() {
 	CloseHandle(snapshot);
 }
 
-static LONG WINAPI Crash(EXCEPTION_POINTERS * info) {
-	static bool once;
-	if (once) return EXCEPTION_EXECUTE_HANDLER;
-	once = true;
+// A small dump of the crash beside the log (logs\jsrf-crash-<time>.dmp): the threads' stacks and what they point to,
+// without the heap. The newest KEPT are kept.
+static void WriteDump(EXCEPTION_POINTERS * info) {
+	const int KEPT = 5;
+	CreateDirectoryA("logs", nullptr);
+	SYSTEMTIME t;
+	GetLocalTime(&t);
+	char name[MAX_PATH];
+	snprintf(name, sizeof name, "logs\\jsrf-crash-%04d-%02d-%02d_%02d-%02d-%02d.dmp", t.wYear, t.wMonth, t.wDay, t.wHour,
+	         t.wMinute, t.wSecond);
+	HANDLE file = CreateFileA(name, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE) {
+		HostLog("  no dump (%lu)", GetLastError());
+		return;
+	}
+	MINIDUMP_EXCEPTION_INFORMATION exception = { GetCurrentThreadId(), info, FALSE };
+	BOOL ok = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file,
+	                            (MINIDUMP_TYPE)(MiniDumpNormal | MiniDumpWithThreadInfo | MiniDumpWithIndirectlyReferencedMemory |
+	                                            MiniDumpWithUnloadedModules),
+	                            info ? &exception : nullptr, nullptr, nullptr);
+	DWORD error = GetLastError();
+	CloseHandle(file);
+	if (ok) HostLog("  dump %s", name);
+	else HostLog("  dump failed (%08lx)", error);
+	static char found[64][MAX_PATH];
+	int count = 0;
+	WIN32_FIND_DATAA entry;
+	HANDLE find = FindFirstFileA("logs\\jsrf-crash-*.dmp", &entry);
+	if (find != INVALID_HANDLE_VALUE) {
+		do snprintf(found[count++], MAX_PATH, "logs\\%s", entry.cFileName);
+		while (count < 64 && FindNextFileA(find, &entry));
+		FindClose(find);
+	}
+	qsort(found, count, MAX_PATH, [](const void * a, const void * b) { return strcmp((const char *)a, (const char *)b); });
+	for (int i = 0; i < count - KEPT; i++) DeleteFileA(found[i]);
+}
+
+// The one report of a crash, whichever path found it (the unhandled filter, the vectored handler for what the filter
+// is not given, the CRT's own failure paths): what it was, where, the registers, the frames, a dump. Only the first
+// to arrive reports; the others wait for it (the process is about to end), so that a second thread's crash does not
+// end the process in the middle of the report.
+static volatile LONG s_reporting;
+static void Report(EXCEPTION_POINTERS * info, const char * how) {
+	if (InterlockedExchange(&s_reporting, 1)) {
+		Sleep(10000);
+		return;
+	}
 	EXCEPTION_RECORD * record = info->ExceptionRecord;
 	CONTEXT context = *info->ContextRecord;
-	HostLog("CRASH %08lx at %p, access %p", record->ExceptionCode, record->ExceptionAddress,
-	        record->NumberParameters > 1 ? (void *)record->ExceptionInformation[1] : nullptr);
+	HostLog("CRASH %08lx at %p, access %p (%s, thread %lu)", record->ExceptionCode, record->ExceptionAddress,
+	        record->NumberParameters > 1 ? (void *)record->ExceptionInformation[1] : nullptr, how, GetCurrentThreadId());
 #if defined(_M_X64)
 	HostLog("  rax=%llx rbx=%llx rcx=%llx rdx=%llx rsi=%llx rdi=%llx rbp=%llx rsp=%llx", context.Rax,
 	        context.Rbx, context.Rcx, context.Rdx, context.Rsi, context.Rdi, context.Rbp, context.Rsp);
@@ -224,9 +325,138 @@ static LONG WINAPI Crash(EXCEPTION_POINTERS * info) {
 	        context.Ebx, context.Ecx, context.Edx, context.Esi, context.Edi, context.Ebp, context.Esp);
 #endif
 	Walk(context);
+	WriteDump(info);
+}
+
+static LONG WINAPI Crash(EXCEPTION_POINTERS * info) {
+	Report(info, "unhandled");
 	return EXCEPTION_EXECUTE_HANDLER;
 }
 
+// The codes no code of the game or a driver is expected to handle and go on
+static bool Fatal(DWORD code) {
+	switch (code) {
+	case EXCEPTION_ACCESS_VIOLATION:
+	case EXCEPTION_ILLEGAL_INSTRUCTION:
+	case EXCEPTION_PRIV_INSTRUCTION:
+	case EXCEPTION_INT_DIVIDE_BY_ZERO:
+	case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:
+	case EXCEPTION_STACK_OVERFLOW:
+	case EXCEPTION_NONCONTINUABLE_EXCEPTION:
+	case EXCEPTION_INVALID_DISPOSITION:
+	case 0xC0000374:   // heap corruption
+	case 0xC0000409:   // a failed security check (a stack buffer overrun)
+	case 0xC0000420:   // an assertion failure
+		return true;
+	}
+	return false;
+}
+
+// A stack overflow's report is made by another thread: the overflowing one has no stack left to make it on
+static DWORD WINAPI ReportThread(void * argument) {
+	Report((EXCEPTION_POINTERS *)argument, "stack overflow");
+	return 0;
+}
+
+// Sees every exception first, before the frames' handlers, and changes none: a stack overflow is reported at once (the
+// handlers above may be unable to run, or the process be ended by a handler beside ours); another fatal code is
+// logged as seen (a line each, 16 at most: a driver may handle one itself and go on), which is what is left of a crash
+// that no unhandled filter is given (a filter replaced by a driver, a thread that ended in the middle of it).
+static LONG CALLBACK Vectored(EXCEPTION_POINTERS * info) {
+	DWORD code = info->ExceptionRecord->ExceptionCode;
+	if (!Fatal(code))
+		return EXCEPTION_CONTINUE_SEARCH;
+	if (code == EXCEPTION_STACK_OVERFLOW) {
+		HANDLE thread = CreateThread(nullptr, 0, ReportThread, info, 0, nullptr);
+		if (thread) {
+			WaitForSingleObject(thread, 30000);
+			CloseHandle(thread);
+		}
+		return EXCEPTION_CONTINUE_SEARCH;
+	}
+	static volatile LONG seen;
+	if (!s_reporting && InterlockedIncrement(&seen) <= 16) {
+		void * address = info->ExceptionRecord->ExceptionAddress;
+		HostLog("exception %08lx at %p, access %p, thread %lu (first chance: reported as a crash if nothing handles it)", code,
+		        address, info->ExceptionRecord->NumberParameters > 1 ? (void *)info->ExceptionRecord->ExceptionInformation[1] : nullptr,
+		        GetCurrentThreadId());
+		Describe(address);
+	}
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// The CRT's own ways of ending a process: they do not raise an exception the filter is given, and abort() ends with a
+// fast fail that no handler sees (what a failed invalid-parameter or purecall check, an uncaught C++ exception and
+// abort() all come to). Each reports through a made-up exception record, then ends the process.
+static void FromCrt(DWORD code, const char * how) {
+	CONTEXT context = {};
+	RtlCaptureContext(&context);
+	EXCEPTION_RECORD record = {};
+	record.ExceptionCode = code;
+	record.ExceptionAddress = (void *)CONTEXT_IP(context);
+	EXCEPTION_POINTERS info = { &record, &context };
+	Report(&info, how);
+	TerminateProcess(GetCurrentProcess(), code);
+}
+
+static void __cdecl OnInvalidParameter(const wchar_t * expression, const wchar_t * function, const wchar_t * file,
+                                       unsigned line, uintptr_t) {
+	HostLog("invalid parameter: %ls in %ls (%ls:%u)", expression ? expression : L"?", function ? function : L"?",
+	        file ? file : L"?", line);
+	FromCrt(0xE0000001, "invalid parameter");
+}
+static void __cdecl OnPurecall() { FromCrt(0xE0000002, "pure virtual call"); }
+static void __cdecl OnTerminate() { FromCrt(0xE0000003, "terminate (an uncaught C++ exception)"); }
+static void __cdecl OnAbort(int) { FromCrt(0xE0000004, "abort"); }
+
+// A driver or a runtime that sets its own unhandled filter (some do) would take the crashes from ours: it is set again
+// every two seconds (from the frame's statistics, host/device.cpp), and what had replaced it is logged once.
+void HostKeepCrashFilter() {
+	LPTOP_LEVEL_EXCEPTION_FILTER was = SetUnhandledExceptionFilter(Crash);
+	static bool said;
+	if (was != Crash && !said) {
+		said = true;
+		HostLog("another unhandled exception filter had replaced the game's: %p", (void *)was);
+		Describe((void *)was);
+	}
+}
+
 static struct CrashInstaller {
-	CrashInstaller() { SetUnhandledExceptionFilter(Crash); }
+	CrashInstaller() {
+		SetUnhandledExceptionFilter(Crash);
+		AddVectoredExceptionHandler(1, Vectored);
+		// room for the reporting of a crash on the stack of the main thread (static initialisers run on it)
+		ULONG guarantee = 64 * 1024;
+		SetThreadStackGuarantee(&guarantee);
+		_set_invalid_parameter_handler(OnInvalidParameter);
+		_set_purecall_handler(OnPurecall);
+		std::set_terminate(OnTerminate);
+		signal(SIGABRT, OnAbort);
+		_set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+	}
 } installer;
+
+// A line, and the frames of the caller (a tripwire's report: host/watch.cpp HostTripwire)
+extern "C" void HostLogStack(const char * why) {
+	CONTEXT context = {};
+	RtlCaptureContext(&context);
+	HostLog("%s", why);
+	Walk(context);
+}
+
+// JSRF_CRASH=av|stack|abort|param|purecall|throw|fastfail (a test, tools/test.py --env): ends the game as that, to see what the
+// report of a crash has of it
+static int Recurse(int n) {
+	volatile char pad[4096];
+	pad[0] = (char)n;
+	return Recurse(n + 1) + pad[0];
+}
+void HostCrashTest(const char * how) {
+	HostLog("test: crashing as %s", how);
+	if (!strcmp(how, "av")) *(volatile int *)0x10 = 1;
+	else if (!strcmp(how, "stack")) Recurse(0);
+	else if (!strcmp(how, "abort")) abort();
+	else if (!strcmp(how, "param")) printf(nullptr);
+	else if (!strcmp(how, "throw")) throw 1;
+	else if (!strcmp(how, "fastfail")) __fastfail(7);
+}

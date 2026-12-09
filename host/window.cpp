@@ -73,6 +73,7 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 	case WM_CLOSE:
 	case WM_DESTROY:
 		HostNetCancel();   // the server is told this player has gone
+		HostLogEnded("the window was closed");
 		ExitProcess(0);
 	case WM_INPUT: {
 		// the mouse's own motion (not the pointer's, which stops at the screen's edge), for mouse look
@@ -92,7 +93,7 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 		}
 		break;
 	case WM_SYSKEYDOWN:
-		if (wparam == VK_F4) { HostNetCancel(); ExitProcess(0); }
+		if (wparam == VK_F4) { HostNetCancel(); HostLogEnded("Alt+F4"); ExitProcess(0); }
 		// Alt+Enter and F11 switch between the window and fullscreen (Modern; not while the key repeats)
 		if (wparam == VK_RETURN && !(lparam & 0x40000000) && !g_options.authentic) HostToggleFullscreen();
 		return 0;

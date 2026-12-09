@@ -80,3 +80,9 @@ Each player's name floats over them, seen through walls, so you can find each ot
 Graffiti you spray stays yours on the server after you leave, until someone sprays over it.
 
 **Chat:** **T**.
+
+## Reporting a problem
+
+The game writes what happens to `jsrf.log` beside `jsrf.exe`. Each start moves the last run's log into the `logs` folder, named by when it was last written, so nothing is lost when you start the game again. A run that crashed or was cut short gets `-crashed` in its name, and the new `jsrf.log` says on its first line which file that is. A crash also leaves a `jsrf-crash-<time>.dmp` beside it.
+
+After a crash, send that `-crashed` log and the `.dmp` of the same time. For anything else, send `jsrf.log` from the run it happened in, or the log in `logs` from that time.

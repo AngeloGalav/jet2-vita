@@ -826,11 +826,15 @@ void InputLogFrame();
 extern "C" int HostPlayerCans(int n);
 extern "C" int HostPlayerPlace(const float * at, int angleY);
 extern "C" void HostGraphicsChange(int item, int direction);   // host/window.cpp
+void HostCrashTest(const char * how);
 static void TestFrame() {
 	// JSRF_CANS=n: the first player starts play with n cans, once (kept topped up, the HUD's can popped up at each refill)
 	static const int cans = getenv("JSRF_CANS") ? atoi(getenv("JSRF_CANS")) : 0;
 	static bool cansGiven;
 	if (cans && !cansGiven && !s_menu) cansGiven = HostPlayerCans(cans) != 0;
+	// JSRF_CRASH=how: the game crashes as that once play begins (host/log.cpp HostCrashTest)
+	static const char * crashHow = getenv("JSRF_CRASH");
+	if (crashHow && s_playStart >= 0 && HostGameSeconds() > s_playStart + 1) HostCrashTest(crashHow);
 	// JSRF_AT=x,y,z,angle: the first player put there once play begins (a report's "player" line, tools/test.py --at)
 	static const char * at = getenv("JSRF_AT");
 	static bool placed;
@@ -869,6 +873,7 @@ static void TestFrame() {
 		}
 		HostLog("exit at %.2f s (JSRF_EXIT)", HostGameSeconds());
 		HostNetCancel();   // the server is told this player has gone
+		HostLogEnded("JSRF_EXIT");
 		fflush(nullptr);
 		TerminateProcess(GetCurrentProcess(), 0);
 	}
@@ -1485,6 +1490,7 @@ static void Present() {
 	work += took;
 	worst = std::max(worst, took);
 	if (now - last >= 2) {
+		HostKeepCrashFilter();
 		HostLog("%.1f fps, work %.2f ms a frame, at most %.2f; a frame %llu draws (%llu kept), %llu vertices, %llu indices; %zu MB kept",
 		        frames / (now - last), work / frames * 1000, worst * 1000, s_stats.draws / frames, s_stats.cached / frames,
 		        s_stats.vertices / frames, s_stats.indices / frames, GeometryKept() >> 20);

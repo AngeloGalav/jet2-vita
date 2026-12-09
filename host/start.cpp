@@ -87,6 +87,20 @@ void HostSkipToMission() {
 		g_lpActMan->SetGlobal((eGLOBAL)0x1A7, 1);
 		HostLog("test: leaving for the graffiti menu");
 	}
+	// JSRF_TEST_ROBOY: the same, for the garage's menu itself (Roboy's, with its stage list: a stage chosen there goes to
+	// character select, as in a game)
+	static const char * roboy = getenv("JSRF_TEST_ROBOY");
+	if (roboy && g_lpActMan && g_lpActMan->GetGlobal((eGLOBAL)0x199) == SEQUENCE_PREPARETITLE) {
+		g_lpActMan->SetGlobal((eGLOBAL)0x199, 20);
+		g_lpActMan->SetGlobal((eGLOBAL)0x1A7, 0);
+		g_lpActMan->SetGlobal((eGLOBAL)0x1A9, 1);
+		int page = 0, item = 0;
+		if (sscanf(roboy, "%d,%d", &page, &item) == 2) {
+			g_lpActMan->SetGlobal((eGLOBAL)0x1A3, page);
+			g_lpActMan->SetGlobal((eGLOBAL)0x1A4, item);
+		}
+		HostLog("test: leaving for the garage's menu");
+	}
 	if (!value || step == 2 || !g_lpActMan) return;
 	CActBase * sequence = g_lpActMan->GetAction((eACTID)0);
 	if (!sequence) return;

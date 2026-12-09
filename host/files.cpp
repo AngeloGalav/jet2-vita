@@ -280,6 +280,7 @@ DWORD __stdcall XGetAudioFlags() { return 0; }
 DWORD __stdcall XLaunchNewImageA(const char * image, void *) {
 	HostLog("XLaunchNewImage(%s): leaving", image ? image : "dashboard");
 	HostNetCancel();
+	HostLogEnded("the game left (XLaunchNewImage)");
 	ExitProcess(0);
 }
 
