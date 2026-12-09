@@ -432,7 +432,7 @@ static void SetIniValue(const char * key, int value) {
 // with the list off), 4 fog, 5 anisotropic filtering, 6 anti-aliasing,
 // 7 render scale, 8 vsync, 9 HDR, 10 HDR's white; and the Game page's camera: 11 freelook (the right stick's and the
 // mouse's), 12 the camera mode (what the mouse turns: Free the camera alone, Locked the skater with it), 13 the
-// mouse's sensitivity; 14 the sound's HRTF (host/sound.cpp); 15 the custom music (Off, Mixed, Only: host/music.cpp); and
+// mouse's sensitivity; 14 the sound's HRTF (no row now: the 3D sounds are panned, host/sound.cpp); 15 the custom music (Off, Mixed, Only: host/music.cpp); and
 // HDR's other settings: 16 the display's peak (0 is what the display says), 17 the HUD's white (0 is the game's),
 // 18 the highlights' strength (0 off) and 19 the colours (0 original, 1 vivid); and the camera's 20 recentring (off, the
 // view stays where the player left it), 21 the right stick's sensitivity and 22 its dead zone. Each takes effect at once and is written to jsrf.ini.

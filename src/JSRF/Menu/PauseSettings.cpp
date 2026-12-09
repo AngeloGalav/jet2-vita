@@ -30,18 +30,19 @@ void HostLog(const char * format, ...);   // host/log.cpp
 // launcher's graphics settings (GRAPHICS on, host/window.cpp's numbers after it): update rate, draw distance, object
 // draw distance, visibility list, fog, anisotropic filtering, anti-aliasing, render scale, vsync, HDR and how bright its
 // white is, freelook (with the recentring in one: 12, the old mouse mode, and 20 are not rows), the mouse's
-// sensitivity, the sound's HRTF and the custom music, then HDR's peak and the HUD's white (18 and 19, the highlights
+// sensitivity, the sound's HRTF (14, not a row: Modern pans the 3D sounds, host/sound.cpp) and the custom music, then
+// HDR's peak and the HUD's white (18 and 19, the highlights
 // and the colours, are the game's look and not rows), and the sticks' sensitivity and dead zone. ROWS of them are
 // shown, in s_order, in four groups: the controls (freelook, the mouse's and the right stick's sensitivity, the
-// sticks' dead zone, vibration), from AUDIO the sound (the HRTF, the effects' and the music's volume, the music shuffle, the custom music), from
+// sticks' dead zone, vibration), from AUDIO the sound (the effects' and the music's volume, the music shuffle, the custom music), from
 // DISPLAY the display (the launcher's Display page in its order) and from QUALITY the graphics (the page's second
 // half). The display's and the graphics' rows show the game behind them, so that what they change can be seen. HDR's
 // three detail rows (its white, peak and HUD white) are left out, drawn and moved through, while HDR is off
 // (HostGraphicsHidden).
-static const int ITEMS = 29, ROWS = 25, GRAPHICS = 6, AUDIO = 5, DISPLAY = 10, QUALITY = 19, HDR_WHITE = GRAPHICS + 10, MOUSE_SENS = GRAPHICS + 13, STICK_SENS = GRAPHICS + 21, STICK_DEAD = GRAPHICS + 22;
+static const int ITEMS = 29, ROWS = 24, GRAPHICS = 6, AUDIO = 5, DISPLAY = 9, QUALITY = 18, HDR_WHITE = GRAPHICS + 10, MOUSE_SENS = GRAPHICS + 13, STICK_SENS = GRAPHICS + 21, STICK_DEAD = GRAPHICS + 22;
 static const int HDR_PEAK = GRAPHICS + 16;
 static const int s_order[ROWS] = { GRAPHICS + 11, MOUSE_SENS, STICK_SENS, STICK_DEAD, 0,
-                                    GRAPHICS + 14, 2, 1, 3, GRAPHICS + 15,
+                                    2, 1, 3, GRAPHICS + 15,
                                     5, 4, GRAPHICS + 7, GRAPHICS + 0, GRAPHICS + 8, GRAPHICS + 9, HDR_WHITE, HDR_PEAK, GRAPHICS + 17,
                                     GRAPHICS + 6, GRAPHICS + 5, GRAPHICS + 1, GRAPHICS + 2, GRAPHICS + 3, GRAPHICS + 4 };
 static const char * s_graphicsNames[ITEMS - GRAPHICS] = {

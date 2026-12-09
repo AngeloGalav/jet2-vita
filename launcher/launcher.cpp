@@ -113,7 +113,7 @@ struct Options {
 	bool vsync = false, hdr = false;
 	bool cameraRecenter = true;   // freelook gives the camera back to the game once the view is left alone (PlayerCameraModes)
 	int stickSens = 100, stickDead = 20;   // the right stick's turn rate and both sticks' dead zone, percent
-	bool hrtf = false;        // 3D sounds through the Xbox's HRTF filters (host/sound.cpp): off by default
+	bool hrtf = false;        // jsrf.ini's hrtf, kept as it is: no setting now (the 3D sounds are panned, host/sound.cpp)
 	int customMusic = 1;      // the songs in custom/music (host/music.cpp): 0 off, 1 mixed with the game's, 2 only them
 	int missionChapter = -1, missionNumber = 0;   // start: the mission chosen from the list of them all (start = STARTS)
 	std::string pad, keys;    // the Controls window's (host/input.cpp), empty the usual ones
@@ -749,7 +749,6 @@ static void BuildPages() {
 		{ L"Freelook", &s_set.camera, 3, CameraText, 0, 12 },
 		{ L"Mouse Sensitivity", &s_set.mouseSens, SENS_MOST, MouseSensText, IT_SENS },
 		{ L"Stick Sensitivity", &s_set.stickSens, 79, StickSensText, IT_LOOK },
-		{ L"HRTF", &s_set.hrtf, 2, OnOff, 0, 12 },
 		{ L"Custom Music", &s_set.customMusic, 3, CustomMusicText },   // the songs in custom/music, beside the game
 	};
 	s_pages[PAGE_GRAPHICS] = {
