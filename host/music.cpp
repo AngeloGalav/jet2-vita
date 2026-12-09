@@ -171,6 +171,9 @@ struct Resampler {
 
 // ---- encoding ADX
 
+// Part of every cache file's name: a changed encoder changes it, and the songs are encoded again
+const unsigned long long ENCODER_VERSION = 2 * 0xA24BAED4963EE407ull;
+
 // CRI's predictor, from the highpass cutoff as the decoder computes it (ADX_GetCoefficient)
 void Coefficients(int cutoff, int rate, int * c1, int * c2) {
 	double a = sqrt(2.0);
@@ -196,7 +199,9 @@ struct Encoder {
 			float v = x[i] * 32768.0f;
 			sample[i] = v >= 32767 ? 32767 : v <= -32768 ? -32768 : (int)floorf(v + 0.5f);
 		}
-		// the scale: from the residuals against the samples themselves, then up while the closed loop clips
+		// the scale: from the residuals against the samples themselves gives where nothing clips; the noise is the square of
+		// the step, so a smaller step that clips a peak or two, or a larger one, can leave less error in all. Each of a few
+		// scales around it is run closed loop and the one with the least squared error against the samples is kept.
 		int a0 = h0[ch], a1 = h1[ch], maxres = 0;
 		for (int i = 0; i < 32; i++) {
 			int pred = (c1 * a0 + c2 * a1) >> 12;
@@ -204,26 +209,33 @@ struct Encoder {
 			a1 = a0;
 			a0 = sample[i];
 		}
-		int scale = std::max(1, (maxres + 6) / 7);
-		int q[32], r0 = 0, r1 = 0;
-		for (int tries = 0;; tries++) {
-			int e0 = h0[ch], e1 = h1[ch];
-			bool clipped = false;
+		const int base = std::max(1, (maxres + 6) / 7);
+		static const float FACTORS[] = { 0.75f, 0.87f, 1.0f, 1.15f, 1.35f };
+		int scale = base, q[32], r0 = 0, r1 = 0;
+		long long least = -1;
+		int last = 0;
+		for (float factor : FACTORS) {
+			int s = std::min(8192, std::max(1, (int)(base * factor + 0.5f)));
+			if (s == last) continue;
+			last = s;
+			int t[32], e0 = h0[ch], e1 = h1[ch];
+			long long error = 0;
 			for (int i = 0; i < 32; i++) {
 				int pred = (c1 * e0 + c2 * e1) >> 12;
-				int n = (int)floorf((float)(sample[i] - pred) / scale + 0.5f);
-				if (n > 7 || n < -8) {
-					clipped = true;
-					n = n > 7 ? 7 : -8;
-				}
-				q[i] = n;
-				int v = std::clamp(pred + n * scale, -32768, 32767);
+				int n = std::clamp((int)floorf((float)(sample[i] - pred) / s + 0.5f), -8, 7);
+				t[i] = n;
+				int v = std::clamp(pred + n * s, -32768, 32767);
+				error += (long long)(v - sample[i]) * (v - sample[i]);
 				e1 = e0;
 				e0 = v;
 			}
-			r0 = e0; r1 = e1;
-			if (!clipped || scale >= 8192 || tries > 12) break;
-			scale = std::min(8192, scale + std::max(1, scale / 8));
+			if (least < 0 || error < least) {
+				least = error;
+				scale = s;
+				memcpy(q, t, sizeof q);
+				r0 = e0;
+				r1 = e1;
+			}
 		}
 		h0[ch] = r0;
 		h1[ch] = r1;
@@ -346,7 +358,7 @@ unsigned __stdcall Scan(void *) {
 		auto size = fs::file_size(path, e);
 		auto time = fs::last_write_time(path, e).time_since_epoch().count();
 		wchar_t key[64];
-		swprintf(key, 64, L"%016llx.adx", Hash(path.wstring()) ^ ((unsigned long long)size * 0x9E3779B97F4A7C15ull) ^ ((unsigned long long)time * 0xC2B2AE3D27D4EB4Full));
+		swprintf(key, 64, L"%016llx.adx", ENCODER_VERSION ^ Hash(path.wstring()) ^ ((unsigned long long)size * 0x9E3779B97F4A7C15ull) ^ ((unsigned long long)time * 0xC2B2AE3D27D4EB4Full));
 		fs::path adx = cache / key;
 		keep.push_back(key);
 		if (!fs::exists(adx, e)) {
