@@ -67,6 +67,16 @@ void HostMouseTake(long * x, long * y) {
 	*x = InterlockedExchange(&s_mouseX, 0);
 	*y = InterlockedExchange(&s_mouseY, 0);
 }
+// The background mode, for tests (JSRF_BACKGROUND=1, set by tools/test.py and the other tools that run the game): the
+// window opens behind the others and is never made the active one, not even by a click on it, so a test never takes
+// the keyboard, the mouse or a pad from the person at the machine, and never hides or holds their pointer. The game
+// plays only the test's own presses (JSRF_INPUT and the like).
+bool HostBackground() {
+	static const bool on = getenv("JSRF_BACKGROUND") && atoi(getenv("JSRF_BACKGROUND"));
+	return on;
+}
+bool HostWindowFront() { return !HostBackground() && GetForegroundWindow() == g_window; }
+
 static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
 	if ((message == WM_KEYDOWN || message == WM_CHAR) && HostNetKey(message, wparam)) return 0;
 	switch (message) {
@@ -86,8 +96,11 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 		}
 		break;
 	}
+	case WM_MOUSEACTIVATE:
+		if (HostBackground()) return MA_NOACTIVATE;
+		break;
 	case WM_SETCURSOR:
-		if ((g_options.fullscreen || HostMouseLook()) && LOWORD(lparam) == HTCLIENT) {
+		if ((g_options.fullscreen || HostMouseLook()) && LOWORD(lparam) == HTCLIENT && !HostBackground()) {
 			SetCursor(nullptr);
 			return TRUE;
 		}
@@ -315,8 +328,8 @@ void HostCreateWindow() {
 	// as resource 1)
 	wc.hIcon = LoadIconA(wc.hInstance, MAKEINTRESOURCEA(1));
 	RegisterClassA(&wc);
-	g_window = CreateWindowA("jsrf", "Jet2", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 640, 480,
-	                         nullptr, nullptr, wc.hInstance, nullptr);
+	g_window = CreateWindowExA(HostBackground() ? WS_EX_NOACTIVATE | WS_EX_APPWINDOW : 0, "jsrf", "Jet2", WS_OVERLAPPEDWINDOW,
+	                           CW_USEDEFAULT, CW_USEDEFAULT, 640, 480, nullptr, nullptr, wc.hInstance, nullptr);
 	if (!wc.hIcon && ReadTitleImage(HostDataFolder() + L"default.xbe")) {
 		SendMessageA(g_window, WM_SETICON, ICON_BIG, (LPARAM)TitleIcon(GetSystemMetrics(SM_CXICON)));
 		SendMessageA(g_window, WM_SETICON, ICON_SMALL, (LPARAM)TitleIcon(GetSystemMetrics(SM_CXSMICON)));
@@ -326,7 +339,12 @@ void HostCreateWindow() {
 		RegisterRawInputDevices(&mouse, 1, sizeof mouse);
 	}
 	HostResizeWindow();
-	ShowWindow(g_window, SW_SHOW);
+	if (HostBackground()) {
+		SetWindowPos(g_window, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+		ShowWindow(g_window, SW_SHOWNOACTIVATE);
+	} else {
+		ShowWindow(g_window, SW_SHOW);
+	}
 }
 
 // The window for the options: in fullscreen a borderless one over the whole monitor (host/device.cpp scales the picture
@@ -346,8 +364,9 @@ void HostResizeWindow() {
 		rect.right = rect.left + w;
 		rect.bottom = rect.top + h;
 	}
-	SetWindowPos(g_window, g_options.fullscreen ? HWND_TOP : nullptr, rect.left, rect.top, rect.right - rect.left,
-	             rect.bottom - rect.top, SWP_FRAMECHANGED | SWP_NOACTIVATE | (g_options.fullscreen ? 0 : SWP_NOZORDER));
+	bool top = g_options.fullscreen && !HostBackground();
+	SetWindowPos(g_window, top ? HWND_TOP : nullptr, rect.left, rect.top, rect.right - rect.left,
+	             rect.bottom - rect.top, SWP_FRAMECHANGED | SWP_NOACTIVATE | (top ? 0 : SWP_NOZORDER));
 }
 
 void HostSaveDisplayOptions() {

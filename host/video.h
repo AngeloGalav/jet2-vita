@@ -44,6 +44,10 @@ struct HostOptions {
 extern HostOptions g_options;
 float HostFarScale();   // the far plane's factor of the original's 5000: the draw distance (host/window.cpp)
 extern HWND g_window;
+// Whether the window is the one in front, so the keyboard, the mouse and the pads are its; never in the background
+// mode (JSRF_BACKGROUND=1, which the tools' test runs set), whose window takes no focus and no input (host/window.cpp)
+bool HostWindowFront();
+bool HostBackground();
 extern volatile bool g_dumpRequested;   // F12: a report of the next frame (see ReportFrameEnd)
 
 void HostPumpMessages();
