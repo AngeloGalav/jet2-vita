@@ -42,6 +42,7 @@ namespace gpu {
 
 #define VK_DECLARE(name) static PFN_##name name;
 static PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr;
+static PFN_vkSetHdrMetadataEXT vkSetHdrMetadataEXT;   // VK_EXT_hdr_metadata's, null where the device has none
 VK_GLOBAL(VK_DECLARE)
 VK_INSTANCE(VK_DECLARE)
 VK_DEVICE(VK_DECLARE)
@@ -159,6 +160,7 @@ class Vulkan : public Device {
 	bool surfaceCapabilities2 = false, fullScreenExclusive = false;
 	bool colourSpaces = false;            // the instance has VK_EXT_swapchain_colorspace: HDR10 can be asked for
 	bool hdrWanted = false, hdr = false;  // SetHdr: asked for, and what the swapchain is
+	float metaPeak = 0, metaAverage = 0;  // SetHdrMetadata's, sent again when the swapchain is made again
 	UINT outputWidth = 0, outputHeight = 0;
 	HWND window = nullptr;
 	VkFormat depthFormat = VK_FORMAT_D24_UNORM_S8_UINT;
@@ -369,6 +371,8 @@ class Vulkan : public Device {
 		qi.pQueuePriorities = &priority;
 		std::vector<const char *> extensions = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME };
 		if (fullScreenExclusive) extensions.push_back(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME);
+		bool hdrMetadata = HasExtension(physical, VK_EXT_HDR_METADATA_EXTENSION_NAME);
+		if (hdrMetadata) extensions.push_back(VK_EXT_HDR_METADATA_EXTENSION_NAME);
 		VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &features13 };
 		di.queueCreateInfoCount = 1;
 		di.pQueueCreateInfos = &qi;
@@ -379,6 +383,7 @@ class Vulkan : public Device {
 		if (r != VK_SUCCESS) return Fail("vkCreateDevice", r);
 #define VK_LOAD_DEVICE(name) name = (PFN_##name)vkGetDeviceProcAddr(device, #name);
 		VK_DEVICE(VK_LOAD_DEVICE)
+		vkSetHdrMetadataEXT = hdrMetadata ? (PFN_vkSetHdrMetadataEXT)vkGetDeviceProcAddr(device, "vkSetHdrMetadataEXT") : nullptr;
 		vkGetDeviceQueue(device, family, 0, &queue);
 		VkFormatProperties fp;
 		vkGetPhysicalDeviceFormatProperties(physical, VK_FORMAT_D24_UNORM_S8_UINT, &fp);
@@ -387,6 +392,22 @@ class Vulkan : public Device {
 		        VK_API_VERSION_MINOR(properties.apiVersion));
 		if (fullScreenExclusive) HostLog("vulkan: exclusive fullscreen disabled");
 		return true;
+	}
+
+	// HDR10's static metadata (SetHdrMetadata) for the swapchain: BT.2020's primaries, the white D65, the darkest 0.0001
+	// nits. Nothing is sent while the swapchain is not HDR10, or where the device has no VK_EXT_hdr_metadata.
+	void SendHdrMetadata() {
+		if (!vkSetHdrMetadataEXT || !hdr || !swapchain || metaPeak <= 0) return;
+		VkHdrMetadataEXT data = { VK_STRUCTURE_TYPE_HDR_METADATA_EXT };
+		data.displayPrimaryRed = { 0.708f, 0.292f };
+		data.displayPrimaryGreen = { 0.170f, 0.797f };
+		data.displayPrimaryBlue = { 0.131f, 0.046f };
+		data.whitePoint = { 0.3127f, 0.3290f };
+		data.maxLuminance = metaPeak;
+		data.minLuminance = 0.0001f;
+		data.maxContentLightLevel = metaPeak;
+		data.maxFrameAverageLightLevel = metaAverage;
+		vkSetHdrMetadataEXT(device, 1, &swapchain, &data);
 	}
 
 	bool CreateSwapchain() {
@@ -459,6 +480,7 @@ class Vulkan : public Device {
 		}
 		swapchain = created;
 		swapExtent = extent;
+		SendHdrMetadata();
 		vkGetSwapchainImagesKHR(device, swapchain, &count, nullptr);
 		swapImages.resize(count);
 		vkGetSwapchainImagesKHR(device, swapchain, &count, swapImages.data());
@@ -1634,6 +1656,12 @@ public:
 		vkDeviceWaitIdle(device);
 		CreateSwapchain();
 		Restart(false);
+	}
+
+	void SetHdrMetadata(float maxNits, float maxAverageNits) override {
+		metaPeak = maxNits;
+		metaAverage = maxAverageNits;
+		SendHdrMetadata();
 	}
 
 	bool SetHdr(bool on) override {

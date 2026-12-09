@@ -21,21 +21,34 @@ extern "C" void HostToggleFullscreen();
 extern "C" void HostGraphicsChange(int item, int direction);   // host/window.cpp
 extern "C" void HostGraphicsText(int item, char * text, int size);
 extern "C" int HostGraphicsLocked(int item);   // drawn faint: it can't be changed now
+extern "C" int HostGraphicsHidden(int item);   // left out of the list (host/window.cpp)
+extern "C" void HostGraphicsShowing(int item);   // the selected item, every frame the settings are drawn (host/device.cpp)
 extern "C" unsigned long HostFrameNumber(void);   // host/device.cpp
 
 // The settings by number: vibration, music volume, effect volume, music shuffle, resolution, fullscreen, then the
 // launcher's graphics settings (GRAPHICS on, host/window.cpp's numbers after it): update rate, draw distance, object
 // draw distance, visibility list, fog, anisotropic filtering, anti-aliasing, render scale, vsync, HDR and how bright its
-// white is, freelook, the camera mode, the mouse's sensitivity, the sound's HRTF and the custom music. They are shown in
+// white is, freelook, the camera mode, the mouse's sensitivity, the sound's HRTF and the custom music, then HDR's peak,
+// the HUD's white, the highlights and the colours. They are shown in
 // s_order: the original's three, the music shuffle, the HRTF and the custom music, the camera's three, then the display and graphics ones (the
 // rows from SEE_THROUGH on show the game behind them; those from DISPLAY on are the third group, the launcher's Display
-// page in its order, and from QUALITY on the fourth, the page's second half).
-static const int ITEMS = 22, GRAPHICS = 6, SEE_THROUGH = 6, DISPLAY = 9, QUALITY = 16, HDR_WHITE = GRAPHICS + 10, MOUSE_SENS = GRAPHICS + 13;
-static const int s_order[ITEMS] = { 0, 1, 2, 3, 20, 21, 17, 18, 19, 5, 4, 13, 6, 14, 15, HDR_WHITE, 12, 11, 7, 8, 9, 10 };
+// page in its order, and from QUALITY on the fourth, the page's second half). HDR's five detail rows (its white, peak,
+// HUD white, highlights and colours) are left out, drawn and moved through, while HDR is off (HostGraphicsHidden).
+static const int ITEMS = 26, GRAPHICS = 6, SEE_THROUGH = 6, DISPLAY = 9, QUALITY = 20, HDR_WHITE = GRAPHICS + 10, MOUSE_SENS = GRAPHICS + 13;
+static const int HDR_PEAK = GRAPHICS + 16;
+static const int s_order[ITEMS] = { 0, 1, 2, 3, 20, 21, 17, 18, 19, 5, 4, 13, 6, 14, 15, HDR_WHITE, GRAPHICS + 16, GRAPHICS + 17,
+                                    GRAPHICS + 18, GRAPHICS + 19, 12, 11, 7, 8, 9, 10 };
 static const char * s_graphicsNames[ITEMS - GRAPHICS] = {
 	"Update Rate", "Draw Distance", "Object Draw Distance", "Draw Whole Stage", "Fog", "Anisotropic Filtering",
-	"Anti-aliasing", "Render Scale", "VSync", "HDR", "HDR Brightness", "Freelook", "Camera Mode", "Mouse Sensitivity", "HRTF", "Custom Music"
+	"Anti-aliasing", "Render Scale", "VSync", "HDR", "HDR Brightness", "Freelook", "Camera Mode", "Mouse Sensitivity", "HRTF", "Custom Music",
+	"HDR Peak", "HDR HUD Brightness", "HDR Highlights", "HDR Colour"
 };
+
+// Whether a row of s_order is left out now
+static BOOL Hidden(int row) {
+	int item = s_order[row];
+	return item >= GRAPHICS && HostGraphicsHidden(item - GRAPHICS);
+}
 static BOOL s_open;
 static int s_selected;   // a row of s_order
 static int s_heldFor, s_repeatAt;      // ticks the held direction has been held, and the tick it repeats next
@@ -119,10 +132,11 @@ BOOL PauseSettingsInput() {
 	s_heldFor++;
 	if (!take) return TRUE;
 	if (vertical) {
-		s_selected = (s_selected + vertical + ITEMS) % ITEMS;
+		do s_selected = (s_selected + vertical + ITEMS) % ITEMS;
+		while (Hidden(s_selected));
 		playSound(eSFXFILE_SYS, 1, NULL);
-	} else if (horizontal && (s_heldFor == 1 || s_order[s_selected] == 1 || s_order[s_selected] == 2 || s_order[s_selected] == HDR_WHITE || s_order[s_selected] == MOUSE_SENS)) {
-		Change(horizontal);   // only the volumes, HDR's brightness and the mouse's sensitivity repeat
+	} else if (horizontal && (s_heldFor == 1 || s_order[s_selected] == 1 || s_order[s_selected] == 2 || s_order[s_selected] == HDR_WHITE || s_order[s_selected] == HDR_PEAK || s_order[s_selected] == MOUSE_SENS)) {
+		Change(horizontal);   // only the volumes, HDR's brightness and peak and the mouse's sensitivity repeat
 	}
 	return TRUE;
 }
@@ -212,9 +226,18 @@ void PauseSettingsOverlay() {
 	};
 	char graphics[ITEMS - GRAPHICS][32];
 	Text(90.0f, 60.0f, 0xFFFFFFFF, 0.9f, "Settings");
+	// the display's HDR peak is set by a pattern drawn over the picture while its row is selected (host/device.cpp)
+	HostGraphicsShowing(s_order[s_selected] >= GRAPHICS ? s_order[s_selected] - GRAPHICS : -1);
+	// the rows shown: 22 or fewer keep their room, the 26 of HDR's are closer, so that the last ends above the hint's
+	int shown = 0;
+	for (int row = 0; row < ITEMS; row++) if (!Hidden(row)) shown++;
+	float step = shown > 22 ? 13.2f : 15.5f, gap = shown > 22 ? 6.0f : 8.0f;
+	int line = 0;
 	for (int row = 0; row < ITEMS; row++) {
+		if (Hidden(row)) continue;
 		int i = s_order[row];
-		float y = 90.0f + row * 15.5f + (row >= SEE_THROUGH ? 8.0f : 0.0f) + (row >= DISPLAY ? 8.0f : 0.0f) + (row >= QUALITY ? 8.0f : 0.0f);
+		float y = 90.0f + line * step + (row >= SEE_THROUGH ? gap : 0.0f) + (row >= DISPLAY ? gap : 0.0f) + (row >= QUALITY ? gap : 0.0f);
+		line++;
 		DWORD colour = row == s_selected ? 0xFFFFA000 : 0xFFFFFFFF;
 		if (i >= GRAPHICS && HostGraphicsLocked(i - GRAPHICS)) colour = (colour & 0x00FFFFFF) | 0x60000000;
 		const char * name = i < GRAPHICS ? g_optionsPageNames[g_Language.Get()][i] : s_graphicsNames[i - GRAPHICS];

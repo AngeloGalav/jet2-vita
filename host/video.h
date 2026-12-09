@@ -23,8 +23,10 @@ struct HostOptions {
 	bool vsync = false;         // frames are shown at the display's refresh (no tearing)
 	bool hdr = false;           // HDR on a display that shows it (host/device.cpp, HdrPicture): light brighter than white stays so
 	int paperWhite = 200;       // with it, how bright the game's white is, in nits: 80 to 500
-	bool hdrHighlights = true; // and the scene's brightest part spread over the range above white (HdrEndScene)
-	int hdrPeak = 0;            // and the brightest the display shows, in nits: 0 what the display says
+	int hdrHighlights = 4;      // and the scene's brightest part spread over the range above white (HdrEndScene), up to this many times the white's light: 0 off, 2 to 20
+	int hdrPeak = 0;            // and the brightest the display shows, in nits: 0 what the display says, else 400 to 10000
+	int hdrUiWhite = 0;         // how bright the HUD's and the menus' white is, in nits: 0 the same as the game's white, else 80 to 500
+	int hdrColour = 0;          // the colours the game's are taken as: 0 BT.709's (as the game was made), 1 DCI-P3's, wider (Vivid)
 	int language = -1;          // the game's language: -1 the disc's own, 0 Japanese, 1 English, 2 French, 3 German, 4 Spanish
 	// Classic mode (jsrf.ini "classic=1", once "authentic=1"; the launcher's Classic, jsrf_x86.exe): the game as the Xbox ran it, to
 	// play it so and to tell what the port changes. The picture is drawn at 640x480 and 4:3, the logic runs at 60 Hz,

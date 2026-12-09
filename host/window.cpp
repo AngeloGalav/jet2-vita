@@ -173,7 +173,9 @@ static void ReadOptions() {
 		else if (!strcmp(line, "hdr")) g_options.hdr = value != 0;
 		else if (!strcmp(line, "paperwhite")) g_options.paperWhite = value;
 		else if (!strcmp(line, "hdrpeak")) g_options.hdrPeak = value;
-		else if (!strcmp(line, "hdrhighlights")) g_options.hdrHighlights = value != 0;
+		else if (!strcmp(line, "hdrhighlights")) g_options.hdrHighlights = value;   // (an older file's 1, on, is 4)
+		else if (!strcmp(line, "hdruiwhite")) g_options.hdrUiWhite = value;
+		else if (!strcmp(line, "hdrcolour")) g_options.hdrColour = value;
 	}
 	if (file) fclose(file);
 	net::Options();   // a network session's settings are the session's (host/net.cpp)
@@ -192,6 +194,10 @@ static void ReadOptions() {
 	g_options.renderScale = std::clamp(g_options.renderScale, 50, 400);
 	if (g_options.language > 4) g_options.language = -1;
 	g_options.paperWhite = std::clamp(g_options.paperWhite, 80, 500);
+	if (g_options.hdrPeak != 0) g_options.hdrPeak = std::clamp(g_options.hdrPeak, 400, 10000);
+	if (g_options.hdrUiWhite != 0) g_options.hdrUiWhite = std::clamp(g_options.hdrUiWhite, 80, 500);
+	g_options.hdrHighlights = g_options.hdrHighlights == 1 ? 4 : std::clamp(g_options.hdrHighlights, 0, 20);
+	g_options.hdrColour = g_options.hdrColour != 0;
 #ifndef _WIN64
 	// jsrf_x86.exe is the Classic mode whatever the file says: Jet2's code has no tick rate of its own, so at 240 it
 	// would run four times as fast
@@ -424,11 +430,18 @@ static void SetIniValue(const char * key, int value) {
 // with the list off), 4 fog, 5 anisotropic filtering, 6 anti-aliasing,
 // 7 render scale, 8 vsync, 9 HDR, 10 HDR's white; and the Game page's camera: 11 freelook (the right stick's and the
 // mouse's), 12 the camera mode (what the mouse turns: Free the camera alone, Locked the skater with it), 13 the
-// mouse's sensitivity; 14 the sound's HRTF (host/sound.cpp); and 15 the custom music (Off, Mixed, Only: host/music.cpp). Each takes effect at once and is written to jsrf.ini. Classic fixes them all.
+// mouse's sensitivity; 14 the sound's HRTF (host/sound.cpp); 15 the custom music (Off, Mixed, Only: host/music.cpp); and
+// HDR's other settings: 16 the display's peak (0 is what the display says), 17 the HUD's white (0 is the game's),
+// 18 the highlights' strength (0 off) and 19 the colours (0 original, 1 vivid). Each takes effect at once and is written to jsrf.ini. Classic fixes them all.
 static const int s_anisotropies[] = { 1, 2, 4, 8, 16 };
 static const int s_samples[] = { 1, 2, 4, 8 };
 static const int s_scales[] = { 50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400 };
 static const int s_whites[] = { 80, 100, 120, 140, 160, 180, 200, 220, 240, 260, 280, 300, 350, 400, 450, 500 };
+static const int s_peaks[] = { 0, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900, 2000,
+                               2200, 2500, 3000, 3500, 4000, 5000, 6000, 8000, 10000 };
+static const int s_highlights[] = { 0, 2, 3, 4, 6, 8, 12, 16, 20 };
+float HostHdrPeak();   // host/device.cpp: what the peak is now (the display's when it is Auto), in nits
+void HostHdrChanged();   // host/device.cpp: the peak, the white or the highlights changed
 bool HostHdrShown();   // host/device.cpp
 void HostRemakeTargets();   // host/device.cpp
 void HostSetVSync(bool on);
@@ -509,6 +522,7 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 	case 10:
 		g_options.paperWhite = Step(s_whites, g_options.paperWhite, direction);
 		SetIniValue("paperwhite", g_options.paperWhite);
+		HostHdrChanged();
 		break;
 	case 11:
 		g_options.freeLook = !g_options.freeLook;
@@ -532,7 +546,34 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		g_options.customMusic = (g_options.customMusic + direction + 3) % 3;
 		SetIniValue("custommusic", g_options.customMusic);
 		break;
+	case 16:
+		g_options.hdrPeak = Step(s_peaks, g_options.hdrPeak, direction);
+		SetIniValue("hdrpeak", g_options.hdrPeak);
+		HostHdrChanged();
+		break;
+	case 17: {   // the HUD's white: the game's, or the list's values
+		int at = g_options.hdrUiWhite == 0 ? -1 : (int)(std::lower_bound(s_whites, s_whites + 16, g_options.hdrUiWhite) - s_whites);
+		at = std::clamp(at + direction, -1, 15);
+		g_options.hdrUiWhite = at < 0 ? 0 : s_whites[at];
+		SetIniValue("hdruiwhite", g_options.hdrUiWhite);
+		break;
 	}
+	case 18:
+		g_options.hdrHighlights = Step(s_highlights, g_options.hdrHighlights, direction);
+		SetIniValue("hdrhighlights", g_options.hdrHighlights);
+		HostHdrChanged();
+		break;
+	case 19:
+		g_options.hdrColour = !g_options.hdrColour;
+		SetIniValue("hdrcolour", g_options.hdrColour);
+		break;
+	}
+}
+
+// Whether a setting is left out of the list now: HDR's five settings with HDR off
+extern "C" int HostGraphicsHidden(int item) {
+	ReadOptions();
+	return (item == 10 || (item >= 16 && item <= 19)) && !g_options.hdr;
 }
 
 // Whether a setting can't be changed now, and is drawn faint: the camera mode and the mouse's sensitivity with
@@ -568,6 +609,20 @@ extern "C" void HostGraphicsText(int item, char * text, int size) {
 	case 13: snprintf(text, size, "%d%%", g_options.mouseSens); break;
 	case 14: snprintf(text, size, g_options.hrtf ? "On" : "Off"); break;
 	case 15: snprintf(text, size, g_options.customMusic == 2 ? "Only" : g_options.customMusic == 1 ? "Mixed" : "Off"); break;
+	case 16:
+		if (g_options.hdrPeak) snprintf(text, size, "%d nits", g_options.hdrPeak);
+		else snprintf(text, size, "Auto (%.0f nits)", HostHdrPeak());
+		break;
+	case 17:
+		if (g_options.hdrUiWhite) snprintf(text, size, "%d nits", g_options.hdrUiWhite);
+		else snprintf(text, size, "Same as white");
+		break;
+	case 18:
+		if (!g_options.hdrHighlights) snprintf(text, size, "Off");
+		else snprintf(text, size, "%dx (%.0f nits)", g_options.hdrHighlights,
+		              std::min((float)g_options.paperWhite * g_options.hdrHighlights, HostHdrPeak()));
+		break;
+	case 19: snprintf(text, size, g_options.hdrColour ? "Vivid" : "Original"); break;
 	default: text[0] = 0;
 	}
 }

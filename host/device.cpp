@@ -949,7 +949,27 @@ static void NextScene();
 // JSRF_HDR=1 has the float targets on a display without HDR, shown clamped to white as before (a test of them).
 // JSRF_HDRVIEW=1: the screenshots show what is brighter than white, by how much (green to red), over the picture in
 // grey; what is below black is purple.
-static float s_hdrPeak = 1000;   // the brightest the display shows, nits
+//
+// The peak (jsrf.ini "hdrpeak", the pause screen's HDR Peak) is the brightest the display shows, in nits: 0 takes what
+// the display says, which is its EDID's and often higher than what it really shows. HdrPicture maps the light above
+// what the game makes (its highlights) into the peak with BT.2390's curve (the ITU's tone mapping for HDR10): the
+// largest of a pixel's three parts is taken in PQ (the perceptual curve, in which the curve is drawn) and kept as it is
+// up to the curve's knee, then rolled off so that the brightest light there can be (srcMax) lands on the peak, the
+// pixel's colour kept. While the HDR Peak row of the settings is selected, HdrPicture draws a calibration pattern over
+// the picture, in PQ with no mapping: a square of 10000 nits (PQ 1) with a square of the chosen peak in it, half its
+// side. Where the display shows less than the peak the inner square can not be told from the outer; the peak to set is
+// the lowest at which they look the same.
+//
+// HDR10's static metadata (Device::SetHdrMetadata) tells the display what the picture's brightest light is, for the
+// tone mapping it does itself when its own settings leave that on. It follows the peak, the white and the highlights.
+static float s_hdrPeak = 1000;   // the brightest the display shows, nits: the peak chosen, or the display's
+static float s_hdrAuto = 1000;   // what the display says it shows
+static int s_hdrShowing = -1;    // the pause settings' selected item this frame (HostGraphicsShowing), or -1
+
+// The pause screen's settings say which item is selected, every frame they are drawn: the calibration pattern is shown
+// for the peak's. Present forgets it after each frame, so the pattern is gone when the settings close.
+extern "C" void HostGraphicsShowing(int item) { s_hdrShowing = item; }
+float HostHdrPeak() { return s_hdrPeak; }
 
 static void ForgetColourTargets() {
 	std::vector<DWORD> all;
@@ -960,6 +980,28 @@ static void ForgetColourTargets() {
 static gpu::Texture * s_hdrPicture, * s_hdrView;
 static UINT s_hdrPictureWidth, s_hdrPictureHeight;
 static bool s_hdrPicture10;
+
+// The peak from the settings, and HDR10's metadata with it when that changed (one line in the log). With HDR off nothing is
+// sent, and the next time it is on the metadata is told again.
+static void HdrSettle() {
+	s_hdrPeak = g_options.hdrPeak > 0 ? (float)g_options.hdrPeak : s_hdrAuto;
+	static float sentPeak, sentAverage;
+	if (!s_hdr10) {
+		sentPeak = sentAverage = 0;
+		return;
+	}
+	float average = std::min(s_hdrPeak, (float)g_options.paperWhite);
+	if (sentPeak == s_hdrPeak && sentAverage == average) return;
+	sentPeak = s_hdrPeak;
+	sentAverage = average;
+	g_gpu->SetHdrMetadata(s_hdrPeak, average);
+	HostLog("hdr: metadata, mastering peak %.0f nits, content light level %.0f nits, frame average %.0f nits", s_hdrPeak, s_hdrPeak, average);
+}
+
+// The peak, the white or the highlights changed in the settings: takes effect at once.
+void HostHdrChanged() {
+	if (g_gpu) HdrSettle();
+}
 
 // Whether HDR is on, after the settings or the window changed: the window's buffers and the targets are made for it.
 static void UpdateHdr() {
@@ -972,20 +1014,21 @@ static void UpdateHdr() {
 	if (s_hdr10) {
 		float peak = 0;
 		gpu::DisplayHdr(g_window, &peak);
-		s_hdrPeak = g_options.hdrPeak > 0 ? (float)g_options.hdrPeak : peak >= 100 ? peak : 1000;
+		s_hdrAuto = peak >= 100 ? peak : 1000;
 	}
+	HdrSettle();
 	static int said = -1;
 	if (said != (int)s_hdr10 + 2 * (int)wanted) {
 		said = (int)s_hdr10 + 2 * (int)wanted;
-		if (s_hdr10) HostLog("hdr: HDR10, white at %d nits, the display's peak %.0f nits", g_options.paperWhite, s_hdrPeak);
+		if (s_hdr10) HostLog("hdr: HDR10, white at %d nits, the display's peak %.0f nits, the peak used %.0f nits", g_options.paperWhite, s_hdrAuto, s_hdrPeak);
 		else if (wanted) HostLog("hdr: the display does not show HDR now (Windows' Use HDR is off, or it has none)");
 	}
 	if (s_hdr != was) ForgetColourTargets();
 }
 
 // What HdrPicture and HdrView draw with: a triangle over the target, the picture on it.
-static void DrawOver(gpu::Texture * to, UINT width, UINT height, gpu::Texture * from, gpu::Shader * ps, const float constants[4],
-                     bool multiply = false) {
+static void DrawOver(gpu::Texture * to, UINT width, UINT height, gpu::Texture * from, gpu::Shader * ps, const float constants[],
+                     bool multiply = false, UINT constantBytes = 16) {
 	static gpu::Shader * vs;
 	if (!vs) {
 		static const char vertex[] =
@@ -1023,35 +1066,123 @@ static void DrawOver(gpu::Texture * to, UINT width, UINT height, gpu::Texture * 
 	d.state.stencilFunc = 7;
 	d.state.topology = gpu::TOPOLOGY_TRIANGLES;
 	d.vertexConstants = d.pixelConstants = constants;
-	d.vertexConstantBytes = d.pixelConstantBytes = 16;
+	d.vertexConstantBytes = d.pixelConstantBytes = constantBytes;
 	d.indices = indices;
 	d.indexCount = 3;
 	g_gpu->Submit(d);
 }
 
+// BT.2390's curve (ITU-R BT.2390, the EETF for HDR10) for light brighter than the display shows. srcMax is the brightest
+// light in the picture: twice what the highlights reach, but no less than the peak and at most 10000 nits (the PQ
+// curve's top). Where that is no more than the peak nothing is mapped. In PQ, E is the light as a share of srcMax's, maxLum
+// the peak as one, and the knee KS = 1.5 maxLum - 0.5: below it E stays; from it to 1 a cubic Hermite curve (tangent
+// 1 at the knee, 0 at the end) runs from KS to maxLum, so that srcMax lands exactly on the peak.
+struct HdrTone {
+	float srcMax, srcPq, maxLum, knee;
+	bool on;
+};
+
+static float PqOf(float nits) {   // SMPTE ST 2084's inverse EOTF: nits to 0..1
+	float y = powf(std::max(nits, 0.0f) / 10000, 0.1593017578125f);
+	return powf((0.8359375f + 18.8515625f * y) / (1 + 18.6875f * y), 78.84375f);
+}
+
+static HdrTone HdrToneFor(float peak, float highlights) {
+	HdrTone t;
+	t.srcMax = std::min(std::max(2 * highlights, peak), 10000.0f);
+	t.on = t.srcMax > peak;
+	t.srcPq = PqOf(t.srcMax);
+	t.maxLum = PqOf(peak) / t.srcPq;
+	t.knee = 1.5f * t.maxLum - 0.5f;
+	return t;
+}
+
+// The light the highlights reach, in nits: the strength times the white, but no more than the peak (the white itself when
+// the highlights are off)
+static float HdrHighlightNits() {
+	float white = (float)g_options.paperWhite;
+	return g_options.hdrHighlights ? std::min(white * g_options.hdrHighlights, s_hdrPeak) : white;
+}
+
+// The HUD's and the menus' white, in nits: the chosen one, or the scene's
+static float HdrUiWhite() {
+	return (float)(g_options.hdrUiWhite ? g_options.hdrUiWhite : g_options.paperWhite);
+}
+
+// The colour matrices in HdrPicture's shader. Each is BT.2020's RGB-to-XYZ matrix inverted, times the source's RGB-to-XYZ
+// matrix; both spaces have D65's white (x 0.3127, y 0.3290), so white stays white and each row sums to 1. A matrix takes
+// RGB-to-XYZ columns of (x/y, 1, (1-x-y)/y) for the primaries, scaled so that they add up to the white. BT.2020's primaries
+// are R (0.708, 0.292), G (0.170, 0.797), B (0.131, 0.046); BT.709's R (0.640, 0.330), G (0.300, 0.600), B (0.150, 0.060);
+// DCI-P3's R (0.680, 0.320), G (0.265, 0.690), B (0.150, 0.060). That gives BT.2020 to XYZ
+// [0.636958 0.144617 0.168881; 0.262700 0.677998 0.059302; 0 0.028073 1.060985] and DCI-P3 (D65) to XYZ
+// [0.486571 0.265668 0.198217; 0.228975 0.691739 0.079287; 0 0.045113 1.043944], so P3 to BT.2020 is
+// [0.753833 0.198597 0.047570; 0.045744 0.941777 0.012479; -0.001210 0.017602 0.983609]. BT.709's to BT.2020 is
+// [0.627404 0.329283 0.043313; 0.069097 0.919541 0.011362; 0.016391 0.088013 0.895595].
+
 // The picture for the window's buffers, of the size it is shown at (a larger one, supersampling, is scaled to it, its
 // pixels averaged): HDR10, or 8 bits clamped to white where the display has no HDR (JSRF_HDR).
+// The constants k, four float4s: k[0] the white (the HUD's) and the peak, nits, then srcMax (nits) and its PQ value;
+// k[1] maxLum, the knee, 1 for the vivid colours and 1 when the mapping is on; k[2] the half sides of the calibration
+// pattern's squares in pixels, the inner one's PQ value and 1 when the pattern is shown; k[3] the picture's middle.
 static gpu::Texture * HdrPicture(gpu::Texture * back) {
 	static gpu::Shader * hdr10, * clamped;
 	if (!hdr10) {
 		static const char head[] =
 			"Texture2D t : register(t0); SamplerState s : register(s0);\n"
-			"cbuffer K : register(b1) { float4 k; };\n"   // white, the display's peak and where the easing into it begins, nits
+			"cbuffer K : register(b1) { float4 k[4]; };\n"
 			"struct V2P { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
 			"float4 main(V2P i) : SV_Target {\n"
 			"  float3 c = max(t.Sample(s, i.uv).rgb, 0);\n";
-		static const std::string to10 = std::string(head) +
+		static const std::string to10 = std::string(
+			// the PQ curve (SMPTE ST 2084) and its inverse, and a hash of a number to 0..1 for the dither
+			"Texture2D t : register(t0); SamplerState s : register(s0);\n"
+			"cbuffer K : register(b1) { float4 k[4]; };\n"
+			"struct V2P { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
+			"float3 Pq(float3 nits) {\n"
+			"  float3 y = pow(max(nits, 0) / 10000, 0.1593017578125);\n"
+			"  return pow((0.8359375 + 18.8515625 * y) / (1 + 18.6875 * y), 78.84375); }\n"
+			"float PqInverse(float e) {\n"
+			"  float p = pow(max(e, 0), 1 / 78.84375);\n"
+			"  return 10000 * pow(max(p - 0.8359375, 0) / (18.8515625 - 18.6875 * p), 1 / 0.1593017578125); }\n"
+			"float Hash(uint x) {\n"
+			"  x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;\n"
+			"  return (x >> 8) * (1.0 / 16777216.0); }\n"
+			"float4 main(V2P i) : SV_Target {\n"
+			// the calibration pattern: raw PQ, nothing mapped or dithered
+			"  if (k[2].w > 0) {\n"
+			"    float2 d = abs(i.pos.xy - k[3].xy);\n"
+			"    float e = max(d.x, d.y);\n"
+			"    if (e < k[2].y) return float4(k[2].z, k[2].z, k[2].z, 1);\n"
+			"    if (e < k[2].x) return float4(1, 1, 1, 1);\n"
+			"  }\n"
+			"  float3 c = max(t.Sample(s, i.uv).rgb, 0);\n"
 			// the game's values to light (gamma 2.2), in nits
-			"  float3 l = pow(c, 2.2) * k.x;\n"
-			// what is brighter than the knee is eased into the display's peak, its colour kept
+			"  float3 l = pow(c, 2.2) * k[0].x;\n"
+			// the colours: BT.709's in BT.2020's, or DCI-P3's with D65's white in them (the vivid ones)
+			"  if (k[1].z > 0)\n"
+			"    l = float3(dot(l, float3(0.753833, 0.198597, 0.047570)), dot(l, float3(0.045744, 0.941777, 0.012479)),\n"
+			"               dot(l, float3(-0.001210, 0.017602, 0.983609)));\n"
+			"  else\n"
+			"    l = float3(dot(l, float3(0.627404, 0.329283, 0.043313)), dot(l, float3(0.069097, 0.919541, 0.011362)),\n"
+			"               dot(l, float3(0.016391, 0.088013, 0.895595)));\n"
+			// BT.2390: the largest part of the light, in PQ as a share of srcMax's, is kept below the knee and rolled off above
+			// it, and the colour is scaled with it
 			"  float m = max(l.r, max(l.g, l.b));\n"
-			"  if (m > k.z) l *= (k.z + (k.y - k.z) * (1 - exp((k.z - m) / (k.y - k.z)))) / m;\n"
-			// BT.709's colours in BT.2020
-			"  l = float3(dot(l, float3(0.627404, 0.329283, 0.043313)), dot(l, float3(0.069097, 0.919541, 0.011362)),\n"
-			"             dot(l, float3(0.016391, 0.088013, 0.895595)));\n"
-			// the PQ curve (SMPTE ST 2084)
-			"  float3 y = pow(l / 10000, 0.1593017578125);\n"
-			"  return float4(pow((0.8359375 + 18.8515625 * y) / (1 + 18.6875 * y), 78.84375), 1);\n}\n";
+			"  if (k[1].w > 0 && m > 0) {\n"
+			"    float e = Pq(min(m, k[0].z)).x / k[0].w;\n"
+			"    if (e > k[1].y) {\n"
+			"      float u = (e - k[1].y) / (1 - k[1].y), u2 = u * u, u3 = u2 * u;\n"
+			"      e = (2 * u3 - 3 * u2 + 1) * k[1].y + (u3 - 2 * u2 + u) * (1 - k[1].y) + (-2 * u3 + 3 * u2) * k[1].x;\n"
+			"      l *= PqInverse(e * k[0].w) / m;\n"
+			"    }\n"
+			"  }\n"
+			// to PQ, then dithered by a triangle of plus or minus one 10-bit step from the pixel's place
+			"  float3 q = Pq(l);\n"
+			"  uint2 p = uint2(i.pos.xy);\n"
+			"  uint seed = p.x * 0x9E3779B1u ^ p.y * 0x85EBCA6Bu;\n"
+			"  float3 n = float3(Hash(seed), Hash(seed + 0x68bc21ebu), Hash(seed + 0x02e5be93u))\n"
+			"           + float3(Hash(seed ^ 0x1b873593u), Hash(seed + 0x7f4a7c15u), Hash(seed ^ 0x2545f491u)) - 1;\n"
+			"  return float4(saturate(q + n / 1023), 1);\n}\n");
 		static const std::string to8 = std::string(head) + "  return float4(saturate(c), 1);\n}\n";
 		hdr10 = g_gpu->CreateShader(gpu::STAGE_PIXEL, to10, 0);
 		clamped = g_gpu->CreateShader(gpu::STAGE_PIXEL, to8, 0);
@@ -1067,13 +1198,25 @@ static gpu::Texture * HdrPicture(gpu::Texture * back) {
 		s_hdrPicture = g_gpu->CreateTexture(desc, nullptr);
 		if (!s_hdrPicture) return back;
 	}
-	// white no brighter than the display; the easing begins at half the peak, or at white where that is brighter
-	float white = std::min((float)g_options.paperWhite, s_hdrPeak);
-	static float k[4];
-	k[0] = white;
+	HdrTone tone = HdrToneFor(s_hdrPeak, HdrHighlightNits());
+	// the pattern's outer square is a tenth of the picture's area
+	float outer = sqrtf(0.1f * s_pictureWidth * s_pictureHeight) / 2;
+	static float k[16];
+	k[0] = HdrUiWhite();
 	k[1] = s_hdrPeak;
-	k[2] = std::min(std::max(white, s_hdrPeak * 0.5f), s_hdrPeak * 0.98f);
-	DrawOver(s_hdrPicture, s_pictureWidth, s_pictureHeight, back, s_hdr10 ? hdr10 : clamped, k);
+	k[2] = tone.srcMax;
+	k[3] = tone.srcPq;
+	k[4] = tone.maxLum;
+	k[5] = tone.knee;
+	k[6] = g_options.hdrColour ? 1.0f : 0.0f;
+	k[7] = tone.on ? 1.0f : 0.0f;
+	k[8] = outer;
+	k[9] = outer / 2;
+	k[10] = PqOf(s_hdrPeak);
+	k[11] = s_hdr10 && s_hdrShowing == 16 ? 1.0f : 0.0f;
+	k[12] = s_pictureWidth / 2.0f;
+	k[13] = s_pictureHeight / 2.0f;
+	DrawOver(s_hdrPicture, s_pictureWidth, s_pictureHeight, back, s_hdr10 ? hdr10 : clamped, k, false, sizeof k);
 	return s_hdrPicture;
 }
 
@@ -1082,7 +1225,10 @@ static gpu::Texture * HdrPicture(gpu::Texture * back) {
 // spread over the range above white, up to the display's peak: a colour whose largest part is below 0.7 stays as it
 // is, and from there to 1 it grows to "gain" times itself (the peak over the white, in the game's values); what is
 // already brighter than white (light added to light) is left there. The scene's own samples are multiplied, so
-// anti-aliased edges stay. The HUD and the menus keep the game's white. jsrf.ini "hdrhighlights=0" leaves it out.
+// anti-aliased edges stay. The HUD and the menus keep their own white (the HUD's, jsrf.ini "hdruiwhite", which is the
+// scene's unless set): the scene is multiplied by the share of its white over the HUD's, in the game's values, to the
+// same end. "hdrhighlights" is how many times the white's light the brightest of the scene reaches (0 leaves it out, at
+// most the display's peak).
 // The scene ends where DLAA's does: at the first 2D draw of one of the game's objects over it, or when the game says.
 static bool s_hdrSceneDrawn, s_hdrSceneEnded;
 static bool s_hdrOverlay;   // the draw prepared is the first of what is laid over the scene (as DLAA's, see Prepare)
@@ -1090,7 +1236,9 @@ static bool s_hdrOverlay;   // the draw prepared is the first of what is laid ov
 static void HdrEndScene() {
 	if (!s_hdr || !s_hdrSceneDrawn || s_hdrSceneEnded) return;
 	s_hdrSceneEnded = true;
-	if (!g_options.hdrHighlights || !s_hdr10) return;
+	// the scene's white over the HUD's, in the game's values (gamma 2.2)
+	float hud = powf((float)g_options.paperWhite / HdrUiWhite(), 1 / 2.2f);
+	if (!s_hdr10 || (!g_options.hdrHighlights && hud == 1.0f)) return;
 	static gpu::Shader * ps;
 	if (!ps) {
 		static const char pixel[] =
@@ -1101,7 +1249,7 @@ static void HdrEndScene() {
 			"  float3 c = t.Sample(s, i.uv).rgb;\n"
 			"  float m = max(c.r, max(c.g, c.b));\n"
 			"  float x = saturate((m - 0.7) / 0.3);\n"
-			"  float gain = m > 1 ? max(k.x / m, 1) : 1 + (k.x - 1) * x * x;\n"
+			"  float gain = (m > 1 ? max(k.x / m, 1) : 1 + (k.x - 1) * x * x) * k.y;\n"
 			"  return float4(gain, gain, gain, 1);\n}\n";
 		ps = g_gpu->CreateShader(gpu::STAGE_PIXEL, pixel, 0);
 	}
@@ -1116,10 +1264,11 @@ static void HdrEndScene() {
 		if (!back->copy) return;
 	}
 	g_gpu->Copy(back->copy, back->texture);
-	// the peak over the white, as a factor of the game's values (gamma 2.2); at most four times the white's light
-	float white = std::min((float)g_options.paperWhite, s_hdrPeak);
+	// k.x: the light the highlights reach over the white's, as a factor of the game's values (gamma 2.2); k.y: the HUD's
+	// factor, which everything of the scene is multiplied by
 	static float k[4];
-	k[0] = powf(std::min(s_hdrPeak / white, 4.0f), 1 / 2.2f);
+	k[0] = powf(std::max(HdrHighlightNits() / (float)g_options.paperWhite, 1.0f), 1 / 2.2f);
+	k[1] = hud;
 	DrawOver(back->texture, back->hostWidth, back->hostHeight, back->copy, ps, k, true);
 }
 
@@ -1264,6 +1413,7 @@ static void Present() {
 	ShowAtRenderScale();
 	if (!s_fast) WaitUntil(next);
 	g_gpu->Present();
+	s_hdrShowing = -1;
 	// a frame a tick of the game's logic, at the same pace the Xbox's 59.94 Hz has to 60
 	next += 1.0 / (REFRESH * g_options.logic / 60) * net::Pace();   // (a network session keeps its machines together)
 	s_swapCount = s_swapCount + 1;

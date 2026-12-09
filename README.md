@@ -34,6 +34,21 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 3. Run `launcher.exe`. Press **Play**.
 
 
+## HDR
+
+Turn on **Use HDR** in Windows' display settings, then switch **HDR** on in the launcher or in Settings (press **Y** on the pause screen). The game draws in HDR10 (BT.2020 colours, the PQ curve), with the game's white at the brightness you choose and its lights, flames, neon and sky going up into the range above it. Classic mode has no HDR. The rows below appear in Settings while HDR is on, and every change takes effect at once. The names in brackets are the keys of `jsrf.ini`.
+
+- **HDR Brightness** (`paperwhite`, 80 to 500 nits, 200 by default): how bright the game's white is, which is what sets the picture's overall brightness. About 200 to 300 suits a dim room; a bright room wants more.
+- **HDR Peak** (`hdrpeak`): the brightest your display really shows. **Auto** takes what Windows says the display reports, which is often far more than it shows (a TV can report 8600 nits and clip at 1500). Otherwise 400 to 10000 nits. Lights brighter than the peak are rolled off smoothly into it (the ITU's BT.2390 curve) instead of being cut off, with their colour kept.
+- **HDR HUD Brightness** (`hdruiwhite`): the white of the HUD and the menus, in nits. **Same as white** keeps it the same as the scene's, the default. Set it lower if the HUD glares next to a bright scene.
+- **HDR Highlights** (`hdrhighlights`): how far the scene's brightest parts go above white, as a multiple of the white's light: **Off**, or 2x to 20x, 4x by default. The nits shown are the most they reach, which never goes above the peak.
+- **HDR Colour** (`hdrcolour`): **Original** shows the game's colours as they were made. **Vivid** takes them as DCI-P3, a wider range, so they are more saturated on a wide-gamut display.
+
+**Setting the peak.** While **HDR Peak** is selected the game draws a calibration pattern over the picture: a large square at 10000 nits with a smaller square in its middle at the peak you have chosen. Where the display shows less than the peak the two squares look the same. Lower the peak with the left arrow until the inner square just shows against the outer one, then raise it one step. The pattern goes away when you leave the row. Windows' own HDR Calibration app, from the Microsoft Store, gives the same number.
+
+**A TV such as an OLED (for example Samsung's S95H).** Switch on Game Mode and HGIG in the TV's picture settings. HGIG makes the TV show the picture as sent, up to its limit, and leave the mapping to the game, so set the peak with the pattern as above. With HGIG off the TV maps the picture itself, from the peak the game reports in HDR10's metadata (which follows **HDR Peak**), so a high peak such as 4000 is a real choice there: the TV compresses the range to what it can show. Try both and keep the one you like.
+
+
 ## Custom music
 
 Put songs (`.mp3`, `.flac` or `.wav`) in a `custom/music` folder beside `jsrf.exe`. Folders inside it work too. They play on the radio in the stages and in the Garage, and the Garage's music page lists them after the game's songs. **N** or a click of the right stick skips to the next song.
