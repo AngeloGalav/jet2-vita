@@ -69,6 +69,30 @@ bool DisplayHdr(HWND window, float * peak) {
 	return hdr;
 }
 
+void SendDxgiHdrMetadata(void * swapChain, bool hdr, float maxNits, float averageNits) {
+	IDXGISwapChain4 * chain = nullptr;
+	if (FAILED(((IUnknown *)swapChain)->QueryInterface(__uuidof(IDXGISwapChain4), (void **)&chain))) return;
+	if (hdr && maxNits > 0) {
+		DXGI_HDR_METADATA_HDR10 data = {};
+		data.RedPrimary[0] = 35400;     // BT.2020's primaries and D65's white, in units of 0.00002
+		data.RedPrimary[1] = 14600;
+		data.GreenPrimary[0] = 8500;
+		data.GreenPrimary[1] = 39850;
+		data.BluePrimary[0] = 6550;
+		data.BluePrimary[1] = 2300;
+		data.WhitePoint[0] = 15635;
+		data.WhitePoint[1] = 16450;
+		data.MaxMasteringLuminance = (UINT)(maxNits + 0.5f);   // nits
+		data.MinMasteringLuminance = 1;                        // in units of 0.0001 nits
+		data.MaxContentLightLevel = (UINT16)std::min(maxNits + 0.5f, 65535.0f);
+		data.MaxFrameAverageLightLevel = (UINT16)std::min(averageNits + 0.5f, 65535.0f);
+		chain->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_HDR10, sizeof data, &data);
+	} else {
+		chain->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_NONE, 0, nullptr);
+	}
+	chain->Release();
+}
+
 namespace {
 
 void Check(HRESULT hr, const char * what) {
@@ -91,6 +115,7 @@ class D3D11 : public Device {
 	IDXGISwapChain1 * swapChain = nullptr;
 	HWND window = nullptr;
 	bool hdr = false;   // the window's buffers are HDR10 (SetHdr)
+	float metaPeak = 0, metaAverage = 0;   // SetHdrMetadata's, sent again when the buffers are made again
 	ID3D11Texture2D * swapBuffer = nullptr;
 	ID3D11RenderTargetView * swapTarget = nullptr;
 	bool tearing = false, vsync = false;
@@ -832,7 +857,13 @@ public:
 		Forget();   // the next frame's first draw sets everything again
 	}
 
-	void Present() override { swapChain->Present(vsync ? 1 : 0, !vsync && tearing ? DXGI_PRESENT_ALLOW_TEARING : 0); }
+	void Present() override {
+		HRESULT hr = swapChain->Present(vsync ? 1 : 0, !vsync && tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+		// a device the driver reset or removed (a display or GPU change while the game was behind another window) shows
+		// nothing more: said, not left frozen on its last picture as if the game had hung
+		if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
+			HostFatal("d3d11: showing a frame failed (%08lx; the device: %08lx)", (unsigned long)hr, (unsigned long)device->GetDeviceRemovedReason());
+	}
 	void SetVSync(bool on) override { vsync = on; }
 
 	// The window's buffers made again: of that size, HDR10's 10 bits or the 8 as before.
@@ -848,6 +879,7 @@ public:
 		HRESULT hr = swapChain->ResizeBuffers(0, width, height, hdr ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM,
 		                                      SwapChainFlags());
 		if (FAILED(hr)) HostLog("display: ResizeBuffers failed (%08lx)", (unsigned long)hr);
+		SendDxgiHdrMetadata(swapChain, hdr, metaPeak, metaAverage);
 		swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&swapBuffer);
 		device->CreateRenderTargetView(swapBuffer, nullptr, &swapTarget);
 	}
@@ -865,9 +897,16 @@ public:
 			hdr = can;
 			MakeBuffers(outputWidth, outputHeight);
 			chain->SetColorSpace1(hdr ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+			SendDxgiHdrMetadata(swapChain, hdr, metaPeak, metaAverage);
 		}
 		chain->Release();
 		return hdr;
+	}
+
+	void SetHdrMetadata(float maxNits, float maxAverageNits) override {
+		metaPeak = maxNits;
+		metaAverage = maxAverageNits;
+		SendDxgiHdrMetadata(swapChain, hdr, metaPeak, metaAverage);
 	}
 };
 

@@ -81,6 +81,7 @@ void  __fastcall TransformNormal(float * out, float * v);
 void  __cdecl ShowWindowMenu(UINT ActID, int kind);
 int   __cdecl MenuSelection_MAYBE(UINT textOverlayID_MAYBE);
 void setMusic(int id, UINT mode);
+void setGarageMusic(int id);   // port: the garage's music, which the custom music may take (Sound/CTrtADXStreamManagerXbox.cpp)
 UINT GetMusicState();
 UINT GetJingleState();
 void  stopAdx1();
@@ -9489,7 +9490,7 @@ void CMission::runNonblockingCmd(Cmd * calls, UINT index) {
 		WriteListenerFlags(cmd);
 		break;
 	case CMD_PLAYGARAGEMUSIC:
-		setMusic(g_SaveData.GetGarageMusic(), 0);
+		setGarageMusic((int)g_SaveData.GetGarageMusic());
 		WriteListenerFlags(cmd);
 		break;
 	case 200:

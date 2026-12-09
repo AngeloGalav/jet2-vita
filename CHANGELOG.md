@@ -1,5 +1,53 @@
 # Changelog
 
+## v0.8.3 (2026-12-08)
+
+- **Logs are kept:** each start moves the last `jsrf.log` into a `logs` folder (the newest 50 are kept).
+
+## v0.8.2 (2026-12-08)
+
+- **HDR Peak** setting with a calibration screen: lower it until the small square in the middle just shows, then raise it one step.
+- **HDR Highlights:** 2x to 20x, or Off.
+- **HDR HUD Brightness:** a separate brightness for the HUD and menus.
+- **HDR Colour:** Vivid uses a wider colour range.
+- Bright lights roll off smoothly instead of clipping, and dark gradients band less.
+
+## v0.8.1 (2026-12-08)
+
+- **Names over players:** online, each player's name floats over their head, seen through walls and fading with distance, so you can find each other.
+- **Everyone shows up in a crowd:** the game has room for about 16 other skaters as full players. Everyone past that used to be invisible; now they are drawn skating, jumping and grinding as they do, and pass through you. The nearest players get the full, solid places first.
+- **Fixed:** with a crowd online the game could crash, often when you went to another stage.
+
+## v0.8.0 (2026-12-08)
+
+- **Custom music:** put your own songs (`.mp3`, `.flac`, `.wav`) in a `custom/music` folder beside the game and they play on the radio. They are also listed on the Garage's music page. **Custom Music** in Settings and the launcher is Off, Mixed (the default, your songs join the game's) or Only (your songs alone). The first start converts them, and they are kept in `custom/music/.cache`.
+- **Next song:** press **N** or click the right stick to skip to the next song on the radio.
+- **Every graffiti online:** in the online world every graffiti is yours to choose in the Garage.
+- **Longer chat:** a line of chat can be 160 characters.
+- **Fixed:** the line you are typing no longer jumps between one row and two as its cursor blinks.
+- **Fixed:** the graffiti menu's prompt sometimes showed an empty frame in place of the graffiti picked.
+- **Fixed:** Windows Defender could take the launcher for a trojan. The launcher now downloads updates another way and carries a version, as other programs do.
+
+## v0.7.2 (2026-12-08)
+
+- **Chat wraps:** a long line of chat, and the line you are typing, wraps at its words instead of running across the screen.
+
+## v0.7.1 (2026-12-08)
+
+- **Fixed:** the game crashed in the graffiti menu when it loaded a graffiti's picture, online or off.
+- **Fixed:** choosing Graffiti or another character in the Garage took you off the server. You now stay online through the Garage's menus.
+
+## v0.7.0 (2026-12-08)
+
+- **Online is one world on a dedicated server:** nobody hosts and there are no lobby codes. Choose **Online** on the title screen, type a name the first time, pick a character, and you are in with everyone else. Up to 64 players.
+- **You begin where the players are:** the stage with the most players in it, or the Garage when nobody is on. You see the players of the stage you are in.
+- **Players are solid:** you bump into each other, a boost knocks a player down, and a boost locks on to players, as in the game's versus mode. Nobody loses health.
+- **Graffiti lasts:** what you spray is shown to everyone as the graffiti you chose, your own drawings included, and the server keeps it after you leave until someone sprays over it.
+- **It reconnects by itself:** if the connection drops you keep skating and are put back when it returns.
+- **Two copies on one PC:** the game ignores the controller while its window is not in front.
+- **Gone:** Host, Join, lobby codes and the list of public games.
+- **Update to play online:** older versions cannot connect. The launcher offers the update when you start it.
+
 ## v0.6.3 (2026-12-07)
 
 - **Online is one shared world:** no more New Game or Load Game. **Host**, **Start**, and everyone plays in the same finished-story game with every stage and all 24 characters open. Your own saves are not used or touched.

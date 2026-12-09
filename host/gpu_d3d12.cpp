@@ -165,6 +165,7 @@ class D3D12 : public Device {
 	ID3D12InfoQueue * messages = nullptr;   // JSRF_D3DDEBUG=1: what the debug layer says goes to the log
 	bool tearing = false, vsync = false;
 	bool hdr = false;   // the window's buffers are HDR10 (SetHdr)
+	float metaPeak = 0, metaAverage = 0;   // SetHdrMetadata's, sent again when the buffers are made again
 	HWND window = nullptr;
 	UINT outputWidth = 0, outputHeight = 0;
 
@@ -1464,6 +1465,7 @@ public:
 		outputHeight = height;
 		HRESULT hr = swapChain->ResizeBuffers(0, width, height, hdr ? HDR10_FORMAT : COLOUR_FORMAT, SwapChainFlags());
 		if (FAILED(hr)) HostLog("display: ResizeBuffers failed (%08lx)", (unsigned long)hr);
+		SendDxgiHdrMetadata(swapChain, hdr, metaPeak, metaAverage);
 		GetSwapBuffers();
 		Begin();
 	}
@@ -1477,8 +1479,15 @@ public:
 			hdr = can;
 			Resize(outputWidth, outputHeight);
 			swapChain->SetColorSpace1(hdr ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+			SendDxgiHdrMetadata(swapChain, hdr, metaPeak, metaAverage);
 		}
 		return hdr;
+	}
+
+	void SetHdrMetadata(float maxNits, float maxAverageNits) override {
+		metaPeak = maxNits;
+		metaAverage = maxAverageNits;
+		SendDxgiHdrMetadata(swapChain, hdr, metaPeak, metaAverage);
 	}
 };
 

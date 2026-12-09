@@ -284,6 +284,16 @@ def x64_rewrite(rel, text, edits, fixes={}):
     return text
 
 
+def online_defines():
+    """The defines of the online world's server (host/online.cpp), from .local/online.txt's server= and serverkey=
+    lines; none without the file."""
+    path = PORT / '.local' / 'online.txt'
+    if not path.exists():
+        return []
+    lines = dict(l.strip().split('=', 1) for l in path.read_text().splitlines() if '=' in l)
+    return [f'/DMOTHER_SERVER="{lines.get("server", "")}"', f'/DMOTHER_KEY="{lines.get("serverkey", "")}"']
+
+
 def sync_shadow():
     """build/src: Jet2's src with src/ over it. Returns the overlaid paths, relative."""
     if not (JET2 / 'src').is_dir():
@@ -902,6 +912,7 @@ def main():
     parser.add_argument('--based', action='store_true', help="with clang, the game's 32-bit pointers as offsets from the host's bases (tools/p32pass)")
     parser.add_argument('--target', choices=sorted(SYSROOTS), help='build for another system, with clang and the pointers as offsets')
     parser.add_argument('--wide', action='store_true', help='64-bit Windows with no __ptr32 marking: native pointers everywhere, the game above 4 GB (jsrf_wide.exe, build/wide)')
+    parser.add_argument('--exe', help='link the game to this name in the repository root (jsrf_music.exe) and build nothing else: a test build beside a jsrf.exe that is running')
     args = parser.parse_args()
     if args.wide:
         if args.clang or args.based:
@@ -911,10 +922,12 @@ def main():
         WIDE, OUT, EXE, XDK64 = True, BUILD / 'wide', 'jsrf_wide.exe', BUILD / 'wide/xdk64'
         args.no_x86 = True
         OUT.mkdir(parents=True, exist_ok=True)
+    if args.exe:
+        EXE = args.exe
     args.based |= bool(args.target) and not args.wide
     args.clang |= args.based or (args.wide and bool(args.target))
     based = args.based
-    build_x86_too = not args.no_x86
+    build_x86_too = not args.no_x86 and not args.exe
     if args.xdk:
         setup_xdk(args.xdk)
     if args.masm:
@@ -932,9 +945,9 @@ def main():
     if args.target:
         return link_posix(env, args.target, objs)
     hosts = []
-    headers = max((p.stat().st_mtime for p in HOST.glob('*.h')), default=0)
+    headers = max([p.stat().st_mtime for p in HOST.glob('*.h')] + [(PORT / 'VERSION').stat().st_mtime])   # (the version is compiled in)
     host_includes = [f'/I{VULKAN_HEADERS}', f'/I{DXC / "inc"}', f'/I{DLSS / "include"}',
-                     f'/DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"']
+                     f'/DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *online_defines()]
     host_out = BUILD / ('host-based' if args.based else 'host-clang') if args.clang else OUT
     host_out.mkdir(exist_ok=True)
     p32pass = build_p32pass(env) if based else None
@@ -1025,11 +1038,24 @@ def main():
         print('\n'.join(r.stdout.splitlines()[-40:]))
         sys.exit(1)
     print(f'linked, {len(missing)} stubbed')
-    if WIDE:
-        return   # (no launcher, no x86 build: the normal build's)
-    r = run(env, ['cl', '/nologo', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20', '/DUNICODE', f'/DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', f'/Fo{BUILD / "launcher.obj"}',
-                  f'/Fe{PORT / "launcher.exe"}', str(PORT / 'launcher/launcher.cpp'), '/link', '/subsystem:windows',
+    if WIDE or EXE != 'jsrf.exe':
+        return   # (no launcher, server, DLLs or x86 build: the normal build's)
+    version = (PORT / 'VERSION').read_text().strip()
+    numbers = (re.findall(r'\d+', version) + ['0', '0', '0'])[:3]
+    r = run(env, ['rc', '/nologo', *[f'/dV{i + 1}={n}' for i, n in enumerate(numbers)], f'/dVS="{version}"',
+                  f'/fo{BUILD / "launcher.res"}', str(PORT / 'launcher/launcher.rc')])
+    if r.returncode:
+        sys.exit(r.stdout[-3000:])
+    r = run(env, ['cl', '/nologo', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20', '/DUNICODE', f'/DJET2_VERSION="{version}"', f'/Fo{BUILD / "launcher.obj"}',
+                  f'/Fe{PORT / "launcher.exe"}', str(PORT / 'launcher/launcher.cpp'), str(BUILD / 'launcher.res'), '/link', '/subsystem:windows',
                   '/manifest:embed', 'user32.lib', 'gdi32.lib', 'wininet.lib'])
+    if r.returncode:
+        sys.exit(r.stdout[-3000:])
+    # jet2-server.exe: the online world's server (server/server.cpp), here to test with (tools/nettest.py --roam); on
+    # Linux, server/setup.sh builds it from the same files
+    (BUILD / 'server').mkdir(exist_ok=True)
+    r = run(env, ['cl', '/nologo', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20', f'/Fo{BUILD / "server"}\\', f'/Fe{PORT / "jet2-server.exe"}',
+                  str(PORT / 'server/server.cpp'), str(HOST / 'monocypher.cpp')])
     if r.returncode:
         sys.exit(r.stdout[-3000:])
     # Vulkan's runtime HLSL compiler (Microsoft's DXC, HLSL to SPIR-V), loaded beside jsrf.exe

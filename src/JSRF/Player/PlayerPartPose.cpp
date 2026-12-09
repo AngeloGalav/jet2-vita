@@ -30,11 +30,16 @@ static ClothHeld * ClothHeldOf(const CClothGrid_MAYBE * cloth) {
 }
 
 // CClothGrid_MAYBE::StepNodes for a tick that is a part of a 60 Hz frame (the player's cloth and hair). The step is
-// the same in the same order; what it moves by takes the tick's share. A node's velocity stays the move of a whole
-// frame (the move since the last tick over the step), so the wobble and the winds, which go by the speed, are as
-// strong as at 60 Hz. The velocity kept from step to step (velocityScale a frame) is the share that compounds to it,
-// with the gravity that gives the same speed of fall; the anchor's pull is its share that compounds. The links,
-// the rows' spacing and the spheres are put right every tick, as they are every frame at 60 Hz.
+// the same in the same order. A node's velocity stays the move of a whole frame (the move since the last tick over
+// the step), so the wobble and the winds, which go by the speed, are as strong as at 60 Hz. The velocity kept from
+// step to step (velocityScale a frame) is the share that compounds to it. Every push on a node (the gravity, the
+// wobble, the anchor's pull, the winds) becomes velocity at the next tick, where it is kept again, so a push of a
+// tick is its frame's push times push: the share that, kept tick after tick, adds up over a frame to the velocity
+// one push of the frame gave. That is (1 - kept per tick) / (1 - kept per frame) of the frame's velocity, put on in
+// step's share of a frame: at 240 Hz, with velocityScale 0.6, 0.3 of the push in a quarter of a frame. Pushed by
+// the tick's share alone (0.25), the cloth took 1 / 0.3 times the velocity a frame, and the wobble, which grows
+// with the square of the speed, flung a scarf about. The links, the rows' spacing and the spheres are put right
+// every tick, as they are every frame at 60 Hz.
 static void StepClothTick(CClothGrid_MAYBE * cloth) {
 	D3DVECTOR4 winds[2];
 	MGLROTATE rotation;
@@ -63,12 +68,14 @@ static void StepClothTick(CClothGrid_MAYBE * cloth) {
 	if ((cloth->flags & 1) == 0) {
 		float kept = cloth->velocityScale;
 		float gravity = cloth->gravity * step;
+		float push = step;
 		if (kept > 0.0f && kept < 1.0f) {
 			float keptTick = (float)pow((double)kept, (double)step);
+			push = step * (1.0f - keptTick) / (1.0f - kept);
 			gravity = cloth->gravity * (kept / (1.0f - kept)) * (1.0f - keptTick) / keptTick;
 			kept = keptTick;
 		}
-		float pull = PlayerApproach(cloth->anchorPull);
+		float pull = cloth->anchorPull * push;
 		node = cloth->nodes;
 		node->position = node->anchor;
 		node++;
@@ -91,7 +98,7 @@ static void StepClothTick(CClothGrid_MAYBE * cloth) {
 					*wobble = Sin(phase);
 				}
 				float swing = (float)column * *wobble;
-				float amount = (float)(swing * cloth->wobbleStrength) * speed * speed * step;
+				float amount = (float)(swing * cloth->wobbleStrength) * speed * speed * push;
 				if (cloth->rows > 1) {
 					TransformNormal(&side.x, &node->normal.x);
 				} else {
@@ -126,9 +133,9 @@ static void StepClothTick(CClothGrid_MAYBE * cloth) {
 				vDiff((D3DVECTOR *)&delta, &node->anchor, &node->position);
 				vAddProd(&node->position, (D3DVECTOR *)&delta, pull);
 				if (row == 0) {
-					vAddProd(&node->position, (D3DVECTOR *)&winds[0], speed * cloth->windStrength * step);
+					vAddProd(&node->position, (D3DVECTOR *)&winds[0], speed * cloth->windStrength * push);
 				} else if (row == cloth->rows - 1) {
-					vAddProd(&node->position, (D3DVECTOR *)&winds[1], speed * cloth->windStrength * step);
+					vAddProd(&node->position, (D3DVECTOR *)&winds[1], speed * cloth->windStrength * push);
 				}
 				node++;
 			}

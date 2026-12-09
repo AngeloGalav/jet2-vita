@@ -14,6 +14,11 @@ by its constructor), so it is in PauseScreen.cpp. See that file.
 #include "../Files/Files.hpp"
 #include "../Sound/TrtSoundXbox.hpp"
 
+// port: the custom music (host/music.cpp): the garage's music list holds its songs after the game's, or alone
+extern "C" int HostCustomMusicMode(void);
+extern "C" int HostCustomMusicCount(void);
+static int s_gameSongs = 30;   // how many of the list's first items are the game's songs (0x1E on), the rest custom (0x100 on)
+
 BOOL IsTitleSettingsShortcutActive();
 BOOL ConsumeTitleSettingsOpenInput();
 
@@ -40,8 +45,12 @@ CRoboyMenuFull::CRoboyMenuFull(CActBase * lpParent, eACTID ActID, eACTFLAG ActFl
 	this->FillFlagItems();
 	this->items[13] = (RoboyMenuItem *)operator new(6 * sizeof(RoboyMenuItem));
 	this->FillOptionItems();
-	this->count = 30;
-	this->pages[5].count = 30;
+	// port: the garage's music list: the game's 30 songs, then the custom music (Mixed), or it alone (Only); see s_gameSongs
+	int customMode = HostCustomMusicMode();
+	s_gameSongs = customMode == 2 ? 0 : 30;
+	this->count = s_gameSongs + (customMode != 0 ? HostCustomMusicCount() : 0);
+	if (this->count > 400) this->count = 400;
+	this->pages[5].count = this->count;
 	this->items[5] = (RoboyMenuItem *)operator new(this->count * sizeof(RoboyMenuItem));
 	this->FillMusicItems();
 	this->items[6] = (RoboyMenuItem *)operator new(4 * sizeof(RoboyMenuItem));
@@ -368,7 +377,7 @@ void CRoboyMenuFull::FillMusicItems() {
 			this->items[5][i].page = 0;
 			this->items[5][i].enabled = TRUE;
 			this->items[5][i].value = 0;
-			this->items[5][i].value = i + 0x1E;
+			this->items[5][i].value = i < (UINT)s_gameSongs ? i + 0x1E : 0x100 + (i - s_gameSongs);
 			this->items[5][i].enabled = TRUE;
 			if (this->items[5][i].enabled) {
 				this->items[0][4].enabled = TRUE;

@@ -1425,6 +1425,8 @@ void CPlayer::UpdateTalkTrigger(int talkFlag_MAYBE) {
 	}
 }
 
+void NetGhostBody(CPlayer * player, int kind);   // NetGhost.cpp
+
 // Address: 0x0008A530
 // Status: matching
 // Sets up the player's sphere query: the id of each part (player, controller
@@ -1481,6 +1483,7 @@ void CPlayer::SetupSphereQuery() {
 	}
 	g_collisionManager.addColliderSphereQuery(&this->sphereQuery);
 	PopMatrix();
+	NetGhostBody(this, (int)(id >> 8 & 3));   // the other players of a network game meet this body too
 }
 
 // Address: 0x0008A730

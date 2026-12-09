@@ -74,31 +74,65 @@ static void SkipPromptText() {
 	HostForceHudSide(0);
 }
 
-// port: the chat of a network game (host/net.cpp), up the left edge of the picture from above the bottom: the line
+// port: the chat of the online world (host/online.cpp), up the left edge of the picture from above the bottom: the line
 // being typed, then the lines said, newest lowest
 extern "C" int HostNetChatLine(int line, char * text, int size, float * alpha);
 extern "C" int HostNetCode(char * text, int size);
+static const float NET_CHAT_WIDTH = 250.0f;   // of the 640 the picture is wide
 static void NetChatText() {
-	char text[128];
+	char text[256];
 	float alpha, y = 404.0f;
-	// the code of the game hosted, on the pause screen: for a friend who asks for it then. In the middle of the
-	// picture at any shape (drawn before the chat's side is forced: the chat keeps to the window's left edge)
+	// the world's name and how many are in it, on the pause screen. In the middle of the picture at any shape (drawn
+	// before the chat's side is forced: the chat keeps to the window's left edge)
 	if (g_lpActMan->GetAction((eACTID)0x1167) != NULL && HostNetCode(text, sizeof text)) {
-		static char label[] = "LOBBY CODE:";
+		static char label[] = "ONLINE:";
 		float labelWidth = TextStringWidth(0.5f, label), gap = 8.0f;
 		float x = 320.0f - (labelWidth + gap + TextStringWidth(0.5f, text)) * 0.5f;
 		drawText(x, 452.0f, 1.1f, 0xFFFFFFFF, 0.5f, 0.5f, label);
 		drawText(x + labelWidth + gap, 452.0f, 1.1f, 0xFFFFA000, 0.5f, 0.5f, text);
 	}
 	HostForceHudSide(-1);
-	for (int line = 0; line < 8; line++) {
-		if (!HostNetChatLine(line, text, sizeof text, &alpha)) {
+	for (int line = 0; line < 8 && y > 200.0f; line++) {
+		int got = HostNetChatLine(line, text, sizeof text, &alpha);
+		if (!got) {
 			if (line == 0) continue;
 			break;
 		}
 		DWORD colour = ((DWORD)(alpha * 255.0f) << 24) | (line == 0 ? 0xFFA000 : 0xFFFFFF);
-		drawText(24.0f, y, 1.1f, colour, 0.5f, 0.5f, text);
-		y -= 17.0f;
+		// a long line is wrapped at its spaces to the chat's width (a word wider than that is cut): its rows are
+		// found from the top, and drawn from the last up, as the lines are
+		char rows[8][256];
+		int count = 0;
+		char * rest = text;
+		while (*rest != 0 && count < 8) {
+			int length = (int)strlen(rest), fit = length;
+			char held = 0;
+			for (;;) {
+				held = rest[fit];
+				rest[fit] = 0;
+				float width = TextStringWidth(0.5f, rest);
+				rest[fit] = held;
+				if (width <= NET_CHAT_WIDTH || fit <= 1) break;
+				int space = fit - 1;
+				while (space > 0 && rest[space] != ' ') space--;
+				fit = space > 0 ? space : fit - 1;
+			}
+			memcpy(rows[count], rest, fit);
+			rows[count][fit] = 0;
+			count++;
+			rest += fit;
+			while (*rest == ' ') rest++;
+		}
+		// the typed line's cursor, its last character, is wrapped with the line whether it is shown or not (2: not
+		// shown), so the rows do not change as it blinks
+		if (got == 2 && count > 0) {
+			size_t last = strlen(rows[count - 1]);
+			if (last > 0) rows[count - 1][last - 1] = 0;
+		}
+		for (int row = count - 1; row >= 0; row--) {
+			drawText(24.0f, y, 1.1f, colour, 0.5f, 0.5f, rows[row]);
+			y -= 17.0f;
+		}
 	}
 	HostForceHudSide(0);
 }
@@ -1039,6 +1073,7 @@ void CActMan::draw() {
 extern "C" int HostSkipDraw(void);   // host/device.cpp
 extern "C" void HostNetTick(void);   // host/input.cpp: a network session waits here for every player's pad of the tick
 void NetGhostsTick();                // Player/NetGhost.cpp: the other players of a network game
+void NetGraffitiTick();              // Graffiti/NetGraffiti.cpp: and what they sprayed
 
 // Address: 0x00013A80
 // Status: matching
@@ -1070,6 +1105,7 @@ void CActMan::IdleSub() {
 
 	HostNetTick();
 	NetGhostsTick();
+	NetGraffitiTick();
 	readInput();
 	TickRateInputRead();
 	// above the frame rate the GPU keeps up with, ticks are run without drawing them, so the game keeps its speed

@@ -13,6 +13,11 @@ Tag, the graffiti tags of a stage, and the functions that spawn them.
 #include "../Core/KeyframeAnimation.hpp"
 #include "../Core/TickRate.hpp"
 
+// port: the graffiti of an online game (Graffiti/NetGraffiti.cpp)
+int  NetGraffitiKey(UINT stageID, UINT tagIndex);
+BOOL NetGraffitiPaint(int key, UINT mark, BOOL large, UINT * textureKey, UINT * part);
+BOOL NetGraffitiShared();
+
 // Address: 0x0003E690
 // Status: matching
 CSysTagManager::CSysTagManager() {
@@ -506,8 +511,13 @@ void Tag::Exec0Default() {
 		UINT i;
 		CSysTagManagerChild * other;
 		if (g_frame) {
+			// port: in an online game a mark another player sprayed is there to spray over, as an empty one is
+			BOOL shared = NetGraffitiShared();
 			for (i = 0; i < total; i++) {
 				if ((tag->frontTagState & (7 << i * 3)) == (7 << i * 3)) {
+					break;
+				}
+				if (shared && (tag->frontTagState & (7 << i * 3)) != 0) {
 					break;
 				}
 			}
@@ -716,12 +726,26 @@ void Tag::DrawPaint(UINT phase) {
 	CSysTagManagerChild * tag = g_lpTagManager.FindTag(this->managerTagId);
 	if (tag != NULL) {
 		if ((tag->frontTagState != -1 || tag->backTagState != -1) && this->mssnDatData2 != NULL && this->mssnDatData1 != NULL) {
+			// port: the marks other players of an online game sprayed are drawn from the textures that hold those
+			// players' graffiti (Graffiti/NetGraffiti.cpp), each texture's marks in a draw of their own with the
+			// others' paint hidden as an empty mark's is. The game's own texture is drawn first, with the paint
+			// underneath (the back state).
+			UINT ownKey = this->texture.key;
+			UINT otherKey[11];
+			UINT otherPart[11];
+			UINT others = 0;
+			int key = NetGraffitiKey(this->stageID, this->tagID_MAYBE);
 			for (UINT i = 0; i < tag->GMarkCnt; i++) {
 				float level;
 				UINT state = (tag->frontTagState >> i * 3) & 7;
+				otherKey[i] = 0;
 				if (state == 7) {
 					this->mssnDatData2->pos[i][1] = 0.0f;
 					this->mssnDatData2->pos2[i][1] = 1.75f;
+				} else if (this->mssnDatData1->type < 5 && NetGraffitiPaint(key, i, this->mssnDatData1->type == 4, &otherKey[i], &otherPart[i])) {
+					this->mssnDatData2->pos[i][1] = 0.0f;
+					this->mssnDatData2->pos2[i][1] = 1.75f;
+					others++;
 				} else {
 					this->mssnDatData2->pos[i][1] = tag->marks[i].paintFade;
 					level = (float)state * 0.25f;
@@ -740,6 +764,25 @@ void Tag::DrawPaint(UINT phase) {
 			PushMatrix();
 			MultiMatrix(this->mssnDatData1->matrix);
 			this->mssnDatData2->DrawBatch();
+			while (others > 0) {
+				UINT drawn = 0;
+				for (UINT i = 0; i < tag->GMarkCnt; i++) {
+					this->mssnDatData2->pos[i][0] = 0.0f;
+					this->mssnDatData2->pos2[i][0] = 1.75f;
+					this->mssnDatData2->pos[i][1] = 0.0f;
+					this->mssnDatData2->pos2[i][1] = 1.75f;
+					if (otherKey[i] != 0 && (drawn == 0 || otherKey[i] == drawn)) {
+						drawn = otherKey[i];
+						otherKey[i] = 0;
+						others--;
+						this->mssnDatData2->pos[i][1] = tag->marks[i].paintFade;
+						this->mssnDatData2->pos2[i][1] = (float)otherPart[i] * 0.25f;
+					}
+				}
+				this->texture.key = drawn;
+				this->mssnDatData2->DrawBatch();
+			}
+			this->texture.key = ownKey;
 			PopMatrix();
 		}
 	}

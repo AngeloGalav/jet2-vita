@@ -126,6 +126,11 @@ public:
 	// colours), or as before. True when they are HDR10 now: EndFrame's picture is then a FORMAT_HDR10 one. False
 	// where the display (DisplayHdr) or the card has no HDR.
 	virtual bool SetHdr(bool on) { return false; }
+	// The mastering information sent with HDR10 pictures, which the display's own tone mapping reads: the brightest
+	// the picture goes (also the brightest of any one scene), and the average of a frame at its brightest, in nits. The
+	// colours are BT.2020's, the darkest 0.0001 nits. Kept and sent again whenever the window's buffers are made
+	// again or HDR is switched on; none is sent while HDR is off.
+	virtual void SetHdrMetadata(float maxNits, float maxAverageNits) {}
 	// The end of a frame: back's picture, width by height (scaled to that when it is larger: supersampling), in the
 	// middle of the window's (black around it), sent to the GPU; Present then shows it.
 	virtual void EndFrame(Texture * back, UINT width, UINT height) = 0;
@@ -140,6 +145,10 @@ Device * CreateVulkan(HWND window, UINT width, UINT height);   // null when Vulk
 
 // Whether the display the window is on shows HDR now (Windows' "Use HDR" is on), and the brightest it shows, in nits.
 bool DisplayHdr(HWND window, float * peak);
+// HDR10's static metadata on a DXGI swap chain (D3D11's and D3D12's): with hdr, BT.2020's primaries, the white D65, the
+// darkest 0.0001 nits and the brightest maxNits (also the brightest of any one frame) with the frame average
+// averageNits; without it (or with no brightest yet, 0) none. Not an error where the system has no such call.
+void SendDxgiHdrMetadata(void * swapChain, bool hdr, float maxNits, float averageNits);
 // The pixels of a FORMAT_FLOAT16 picture (rows of rowPitch bytes) as BGRA, for Read.
 void FloatToBgra(const void * data, UINT rowPitch, UINT width, UINT height, std::vector<uint8_t> & pixels);
 

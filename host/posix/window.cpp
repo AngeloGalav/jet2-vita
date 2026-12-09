@@ -16,7 +16,6 @@
 #include "gpu.h"
 #include "host.h"
 #include "titleicon.h"
-#include "portmap.h"
 
 std::wstring HostDataFolder();                                        // host/files.cpp
 extern "C" int HostNetKey(unsigned message, unsigned long long key);  // host/net.cpp: the chat's keys
@@ -290,7 +289,6 @@ void HostResizeWindow() {
 }
 
 [[noreturn]] static void Close() {
-	PortMapClose(true);   // a host's port in its router is closed before the game is gone
 	ExitProcess(0);
 }
 

@@ -28,6 +28,7 @@ FIXES = {
         ('\tthis->animations = (Motion **)file->animation;',
          '\tthis->animations = (Motion * __ptr32 *)file->animation;'),
     ],
+    # (JSRF/Graffiti/GraffitiMenuPictures.cpp's markTex file is x64/wide.py's MarkTexView, for every 64-bit build)
     'JSRF/Effect/CMotionTrail.cpp': [
         ('\tCMotionTrailStrip * * slot = this->strips;',
          '\tCMotionTrailStrip * __ptr32 * slot = this->strips;'),

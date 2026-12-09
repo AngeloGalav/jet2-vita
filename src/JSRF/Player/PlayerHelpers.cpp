@@ -30,6 +30,9 @@ expand them, and the object still holds each one for its callers elsewhere.
 extern "C" int HostFreeLook(void);   // host/window.cpp
 BOOL NetGhostIs(const CPlayer * player);   // NetGhost.cpp: another player of a network game, shown by this one
 void NetGhostPose(CPlayer * player);
+void NetGhostMeet(CPlayer * player);
+void NetGhostNameplate(CPlayer * player);
+void NetGhostPlainModels(CPlayer * player);
 
 #define ABS(x) ((x) < 0 ? -(x) : (x))
 
@@ -418,7 +421,10 @@ void CPlayer::Exec0Default() {
 	PlayerCamera * cam;
 	int i;
 	UINT n;
-	if (NetGhostIs(this)) return;
+	if (NetGhostIs(this)) {
+		NetGhostMeet(this);
+		return;
+	}
 	// The bookkeeping counts in 60 Hz frames: the boost, the portals and regions (over the frame's whole move), the
 	// stick history and the timers. The state itself runs every tick, whatever the state.
 	if (g_tick60) {
@@ -1343,7 +1349,9 @@ void CPlayer::DrawPlayer(unsigned phase) {
 void CPlayer::DrawListDefault(unsigned phase) {
 	if (this->movementState != MOVESTATE_EVENT || NetGhostIs(this)) {
 		this->DrawPlayer(phase);
+		if (phase == 5 && NetGhostIs(this)) NetGhostNameplate(this);   // port: the other player's name over them
 	}
+	if (phase == 5) NetGhostPlainModels(this);   // port: the other players shown as plain models
 }
 
 // Address: 0x00082790

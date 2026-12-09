@@ -58,6 +58,7 @@ namespace gpu {
 
 #define VK_DECLARE(name) static PFN_##name name;
 static PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr;
+static PFN_vkSetHdrMetadataEXT vkSetHdrMetadataEXT;   // VK_EXT_hdr_metadata's, null where the device has none
 VK_GLOBAL(VK_DECLARE)
 VK_INSTANCE(VK_DECLARE)
 VK_DEVICE(VK_DECLARE)
@@ -169,12 +170,14 @@ class Vulkan : public Device {
 	VkFormat swapFormat = COLOUR_FORMAT;
 	VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
 	uint32_t swapIndex = 0;
+	bool needSwapchain = false;   // an acquire or present failed some other way than out of date: the swapchain is made again
 	bool acquired = false;   // a swapchain image is taken for this frame (EndFrame), for Present
 	bool vsync = false;
 	bool wireframe = false, anisotropy = false;
 	bool surfaceCapabilities2 = false, fullScreenExclusive = false;
 	bool colourSpaces = false;            // the instance has VK_EXT_swapchain_colorspace: HDR10 can be asked for
 	bool hdrWanted = false, hdr = false;  // SetHdr: asked for, and what the swapchain is
+	float metaPeak = 0, metaAverage = 0;  // SetHdrMetadata's, sent again when the swapchain is made again
 	UINT outputWidth = 0, outputHeight = 0;
 	bool windowSized = false;   // the surface has no size of its own: the swapchain's is the window's (CreateSwapchain)
 	HWND window = nullptr;
@@ -424,6 +427,8 @@ class Vulkan : public Device {
 #ifdef _WIN32
 		if (fullScreenExclusive) extensions.push_back(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME);
 #endif
+		bool hdrMetadata = HasExtension(physical, VK_EXT_HDR_METADATA_EXTENSION_NAME);
+		if (hdrMetadata) extensions.push_back(VK_EXT_HDR_METADATA_EXTENSION_NAME);
 		VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &features13 };
 		di.queueCreateInfoCount = 1;
 		di.pQueueCreateInfos = &qi;
@@ -434,6 +439,7 @@ class Vulkan : public Device {
 		if (r != VK_SUCCESS) return Fail("vkCreateDevice", r);
 #define VK_LOAD_DEVICE(name) name = (PFN_##name)vkGetDeviceProcAddr(device, #name);
 		VK_DEVICE(VK_LOAD_DEVICE)
+		vkSetHdrMetadataEXT = hdrMetadata ? (PFN_vkSetHdrMetadataEXT)vkGetDeviceProcAddr(device, "vkSetHdrMetadataEXT") : nullptr;
 		vkGetDeviceQueue(device, family, 0, &queue);
 		VkFormatProperties fp;
 		vkGetPhysicalDeviceFormatProperties(physical, VK_FORMAT_D24_UNORM_S8_UINT, &fp);
@@ -442,6 +448,22 @@ class Vulkan : public Device {
 		        VK_API_VERSION_MINOR(properties.apiVersion));
 		if (fullScreenExclusive) HostLog("vulkan: exclusive fullscreen disabled");
 		return true;
+	}
+
+	// HDR10's static metadata (SetHdrMetadata) for the swapchain: BT.2020's primaries, the white D65, the darkest 0.0001
+	// nits. Nothing is sent while the swapchain is not HDR10, or where the device has no VK_EXT_hdr_metadata.
+	void SendHdrMetadata() {
+		if (!vkSetHdrMetadataEXT || !hdr || !swapchain || metaPeak <= 0) return;
+		VkHdrMetadataEXT data = { VK_STRUCTURE_TYPE_HDR_METADATA_EXT };
+		data.displayPrimaryRed = { 0.708f, 0.292f };
+		data.displayPrimaryGreen = { 0.170f, 0.797f };
+		data.displayPrimaryBlue = { 0.131f, 0.046f };
+		data.whitePoint = { 0.3127f, 0.3290f };
+		data.maxLuminance = metaPeak;
+		data.minLuminance = 0.0001f;
+		data.maxContentLightLevel = metaPeak;
+		data.maxFrameAverageLightLevel = metaAverage;
+		vkSetHdrMetadataEXT(device, 1, &swapchain, &data);
 	}
 
 	bool CreateSwapchain() {
@@ -524,6 +546,7 @@ class Vulkan : public Device {
 		}
 		swapchain = created;
 		swapExtent = extent;
+		SendHdrMetadata();
 		vkGetSwapchainImagesKHR(device, swapchain, &count, nullptr);
 		swapImages.resize(count);
 		vkGetSwapchainImagesKHR(device, swapchain, &count, swapImages.data());
@@ -1608,6 +1631,9 @@ public:
 				if (swapchain) r = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, frame().acquired, VK_NULL_HANDLE, &swapIndex);
 			}
 			acquired = swapchain && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR);
+			// (any other failure, the surface lost with the window's state changed away from the game, would otherwise
+			// leave the last picture up for good: Present only made the swapchain again when there was none)
+			if (swapchain && !acquired) needSwapchain = true;
 		}
 		if (!acquired) {
 			SubmitCommands(VK_NULL_HANDLE, VK_NULL_HANDLE);
@@ -1665,12 +1691,14 @@ public:
 			info.pImageIndices = &swapIndex;
 			VkResult r = vkQueuePresentKHR(queue, &info);
 			acquired = false;
-			if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
+			if (r != VK_SUCCESS) {
 				vkDeviceWaitIdle(device);
 				CreateSwapchain();
 			}
-		} else if (!swapchain) {
-			CreateSwapchain();   // after the window was minimised
+		} else if (!swapchain || needSwapchain) {
+			needSwapchain = false;
+			if (swapchain) vkDeviceWaitIdle(device);
+			CreateSwapchain();   // after the window was minimised, or an acquire failed
 		}
 #ifndef _WIN32
 		// the window's size changed under a swapchain that has it (CreateSwapchain)
@@ -1708,6 +1736,12 @@ public:
 		vkDeviceWaitIdle(device);
 		CreateSwapchain();
 		Restart(false);
+	}
+
+	void SetHdrMetadata(float maxNits, float maxAverageNits) override {
+		metaPeak = maxNits;
+		metaAverage = maxAverageNits;
+		SendHdrMetadata();
 	}
 
 	bool SetHdr(bool on) override {

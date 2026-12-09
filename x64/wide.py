@@ -237,7 +237,9 @@ WIDE = {
         ('StartAlertableThread(void * extra, AlertCallback callback, DWORD param, DWORD flags, IUnknown * * out, IUnknown * outer);', 'StartAlertableThread(void * extra, AlertCallback callback, void * param, DWORD flags, IUnknown * * out, IUnknown * outer);'),
     ],
     'JSRF/Graffiti/GraffitiMenuPictures.cpp': [
-        ('void CGraffitiMenu::CopyFilePicture(int index) {\n\tDWORD ** file = (DWORD **)FileGet(eFILETYPE_MARKTEX, 0, 0, 0);', '// FileManager::markTexFile, the file whose address getMarkTex returns\nstruct MarkTexView { void * file; };\nvoid CGraffitiMenu::CopyFilePicture(int index) {\n\tMarkTexView * file = (MarkTexView *)FileGet(eFILETYPE_MARKTEX, 0, 0, 0);'),
+        # (one line each: src/'s copy of this file has Windows' line ends, Jet2's has not)
+        ('void CGraffitiMenu::CopyFilePicture(int index) {', '// FileManager::markTexFile, the file whose address getMarkTex returns\nstruct MarkTexView { void * file; };\nvoid CGraffitiMenu::CopyFilePicture(int index) {'),
+        ('\tDWORD ** file = (DWORD **)FileGet(eFILETYPE_MARKTEX, 0, 0, 0);', '\tMarkTexView * file = (MarkTexView *)FileGet(eFILETYPE_MARKTEX, 0, 0, 0);'),
         ('(BYTE *)*file + 0x12', '(BYTE *)file->file + 0x12'),
     ],
     'JSRF/Mission/CProgressObject.hpp': [

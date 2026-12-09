@@ -15,13 +15,14 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 ## Features
 
 - **480 Hz.** Game logic at 480 ticks a second. No interpolation, no frame generation.
-- **Online multiplayer.** 8 players, free roam, text chat.
+- **Online.** One shared Tokyo-to on a dedicated server: 64 players, free roam, lasting graffiti, text chat.
 - **The Xbox sound chip, emulated.** The game's own DSP effects program runs on a DSP56300 interpreter.
 - **HDR**
 - **DLAA** (DLSS 4), 8x MSAA, 200% supersampling
 - **DirectX 11, DirectX 12, Vulkan**
 - **4x draw distance**, any resolution, widescreen
 - **HD font, HUD and menus**, redrawn from the original pixels
+- **Custom music.** Your own songs play on the radio.
 - **Classic mode.** The original code, built with the Xbox's 2002 compiler.
 - **Every disc.** USA, Europe, Japan, both Sega GT 2002 double packs.
 
@@ -33,10 +34,44 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 3. Run `launcher.exe`. Press **Play**.
 
 
+## HDR
+
+Turn on **Use HDR** in Windows' display settings, then switch **HDR** on in the launcher or in Settings (press **Y** on the pause screen). The game draws in HDR10 (BT.2020 colours, the PQ curve), with the game's white at the brightness you choose and its lights, flames, neon and sky going up into the range above it. Classic mode has no HDR. The rows below appear in Settings while HDR is on, and every change takes effect at once. The names in brackets are the keys of `jsrf.ini`.
+
+- **HDR Brightness** (`paperwhite`, 80 to 500 nits, 200 by default): how bright the game's white is, which is what sets the picture's overall brightness. About 200 to 300 suits a dim room; a bright room wants more.
+- **HDR Peak** (`hdrpeak`): the brightest your display really shows. **Auto** takes what Windows says the display reports, which is often far more than it shows (a TV can report 8600 nits and clip at 1500). Otherwise 400 to 10000 nits. Lights brighter than the peak are rolled off smoothly into it (the ITU's BT.2390 curve) instead of being cut off, with their colour kept.
+- **HDR HUD Brightness** (`hdruiwhite`): the white of the HUD and the menus, in nits. **Same as white** keeps it the same as the scene's, the default. Set it lower if the HUD glares next to a bright scene.
+- **HDR Highlights** (`hdrhighlights`): how far the scene's brightest parts go above white, as a multiple of the white's light: **Off**, or 2x to 20x, 4x by default. The nits shown are the most they reach, which never goes above the peak.
+- **HDR Colour** (`hdrcolour`): **Original** shows the game's colours as they were made. **Vivid** takes them as DCI-P3, a wider range, so they are more saturated on a wide-gamut display.
+
+**Setting the peak.** While **HDR Peak** is selected the game draws a calibration pattern over the picture: a large square at 10000 nits with a smaller square in its middle at the peak you have chosen. Where the display shows less than the peak the two squares look the same. Lower the peak with the left arrow until the inner square just shows against the outer one, then raise it one step. The pattern goes away when you leave the row. Windows' own HDR Calibration app, from the Microsoft Store, gives the same number.
+
+**A TV such as an OLED (for example Samsung's S95H).** Switch on Game Mode and HGIG in the TV's picture settings. HGIG makes the TV show the picture as sent, up to its limit, and leave the mapping to the game, so set the peak with the pattern as above. With HGIG off the TV maps the picture itself, from the peak the game reports in HDR10's metadata (which follows **HDR Peak**), so a high peak such as 4000 is a real choice there: the TV compresses the range to what it can show. Try both and keep the one you like.
+
+
+## Camera
+
+Settings and the launcher's Game page have three more camera options beside Freelook, Camera Mode and Mouse Sensitivity.
+
+- **Camera Recentering** (`camerarecenter`): **On** (the default) gives the camera back to the game half a second after you last turned it, and it swings behind you again over a second. **Off** leaves it where you put it while you skate. Rails and walls, cutscenes and other places where the game takes the camera still move it.
+- **Stick Sensitivity** (`sticksens`): how fast the right stick turns the camera, 10% to 400%, 100% by default.
+- **Stick Dead Zone** (`stickdead`): how far the right stick must tilt before it turns the camera, 0% to 60%, 20% by default.
+
+## Custom music
+
+Put songs (`.mp3`, `.flac` or `.wav`) in a `custom/music` folder beside `jsrf.exe`. Folders inside it work too. They play on the radio in the stages and in the Garage, and the Garage's music page lists them after the game's songs. **N** or a click of the right stick skips to the next song.
+
+**Custom Music** in Settings or the launcher has three values: **Off** (the game's songs only), **Mixed** (your songs join the game's in the shuffle, the default) and **Only** (your songs only). A change takes effect from the next song. Classic mode always plays the game's songs.
+
+The first start converts each song to the game's own sound format and keeps the result in `custom/music/.cache`, so it takes a little while for a large folder, and each song plays once it is done. Later starts reuse the cache. A file that cannot be read is skipped and named in `jsrf.log`.
+
+
 ## Multiplayer
 
-**Host:** **Online** on the title screen, **Host**, **Start**. Send your three-word lobby code. Everyone plays in one shared world with every stage and character open.
+**Online** on the title screen. Type a name the first time, pick a character, and you are in: one world for everyone, up to 64 players, every stage and character open. You begin where the most players are.
 
-**Join:** **Online**, **Join**, type the code.
+Each player's name floats over them, seen through walls, so you can find each other. In a big crowd the nearest players are solid, the rest are drawn as they skate but pass through you.
+
+Graffiti you spray stays yours on the server after you leave, until someone sprays over it.
 
 **Chat:** **T**.
