@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.8.5 (2026-12-09)
+
+- **Freelook** choices are now **Off**, **On** (recenters, the default) and **On (No Recentering)**.
+- **Fixed:** with HDR on, lowering HDR HUD Brightness darkened the whole picture behind the pause menu.
+
 ## v0.8.4 (2026-12-09)
 
 - **Freelook** is one setting: Off, On, or On w/ Recentering (the default). On keeps the camera where you point it, on rails and walls too. Recentering waits half a second, then swings back behind you in half a second. Camera Mode is gone.
