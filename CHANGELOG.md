@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.8.7 (2026-12-09)
+
+- **Clearer sound effects:** they're panned straight to your speakers or headphones, left to right, instead of going through the Xbox's filters that muffled everything. The HRTF setting is gone.
+- Your character's voice and trick sounds move with you instead of staying behind.
+- The echo in the sewers dies away as it should instead of ringing on for seconds.
+- Classic mode is removed.
+
 ## v0.8.6 (2026-12-09)
 
 - **Custom music:** fixed a buzz on songs that aren't 44.1 kHz, and songs are now converted without loss, so they sound like the original. The launcher converts new songs as soon as it opens, with the progress shown on the Play button.
