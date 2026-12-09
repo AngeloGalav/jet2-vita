@@ -172,7 +172,7 @@ struct Resampler {
 // ---- encoding ADX
 
 // Part of every cache file's name: a changed encoder changes it, and the songs are encoded again
-const unsigned long long ENCODER_VERSION = 2 * 0xA24BAED4963EE407ull;
+const unsigned long long ENCODER_VERSION = 3 * 0xA24BAED4963EE407ull;
 
 // CRI's predictor, from the highpass cutoff as the decoder computes it (ADX_GetCoefficient)
 void Coefficients(int cutoff, int rate, int * c1, int * c2) {
@@ -289,6 +289,7 @@ bool Encode(const fs::path & path, const fs::path & dest) {
 	for (;;) {
 		size_t got = source.Read(frames.data(), CHUNK);
 		if (got == 0) break;
+		Sleep(1);   // gives the CPU up between pieces
 		if (!resample) {
 			enc.Add(frames.data(), got);
 			continue;
@@ -334,6 +335,9 @@ unsigned long long Hash(const std::wstring & s) {
 }
 
 unsigned __stdcall Scan(void *) {
+	// background mode: the lowest CPU priority and also the lowest I/O and memory priority, so the encoding of songs while
+	// the game plays never competes with its streams or its audio
+	SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
 	fs::path folder = MusicFolder();
 	std::error_code ec;
 	if (!fs::is_directory(folder, ec)) return 0;
