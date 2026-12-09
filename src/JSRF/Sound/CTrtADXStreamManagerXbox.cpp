@@ -43,6 +43,8 @@ static MusicShuffleBag s_customGarageBag;
 static const int CUSTOM_SONG = 0x100;     // the music number of custom song 0
 static const int CUSTOM_LIMIT = 400;      // the most custom songs a bag holds
 static const int GARAGE_RADIO = 0x6F;     // the request for the garage's own music (setGarageMusic)
+static const int NO_SONG = -2;            // a draw of the custom music set to Only with no custom song: no music
+static int s_silentRequest = -1;          // the setMusic number that drew NO_SONG, drawn again if the setting changes
 
 static int MusicShuffleMode() {
 	return g_SaveData.GetMusicShuffle();
@@ -97,7 +99,7 @@ static int PickCustomSong(MusicShuffleBag * bag, const int * songs, int count) {
 	int custom = mode != 0 ? HostCustomMusicCount() : 0;
 	if (custom > CUSTOM_LIMIT) custom = CUSTOM_LIMIT;
 	for (int i = 0; i < custom; i++) all[n++] = CUSTOM_SONG + i;
-	if (n == 0) return count > 0 ? songs[0] : 0x1E;
+	if (n == 0) return mode == 2 ? NO_SONG : count > 0 ? songs[0] : 0x1E;
 	return DrawShuffledSong(bag, all, n);
 }
 
@@ -453,6 +455,7 @@ void FadeOutMusic(UINT seconds) {
 	if (mgr != NULL) {
 		mgr->currentSongId = -1;
 		mgr->musicState = 0;
+		s_silentRequest = -1;   // port: the music was stopped, so a change of the setting later does not start any
 		if ((float)seconds > 0.0f) {
 			startStreamFade(mgr, 0, 0.0f);
 			mgr->fadeEnd = 1;
@@ -747,6 +750,15 @@ void CTrtADXStreamManagerXbox::UpdateStreamStates() {
 			}
 		}
 	}
+	// port: silent for the custom music set to Only with no song encoded: the request is drawn again once the setting is
+	// no longer Only (the pause screen's Settings)
+	if (s_silentRequest >= 0 && this->otherMusicStarting == 0 && (HostCustomMusicMode() != 2 || HostCustomMusicCount() > 0)) {
+		int id = s_silentRequest;
+		s_silentRequest = -1;
+		this->sameSongAllowed_MAYBE = 1;
+		setMusic(id, 0);
+		return;
+	}
 	Sint32 stat = ADXT_GetStat(this->handles[this->musicAdxType]);
 	// port: Next song (N, the right stick's click: HostMusicSkip, host/input.cpp) ends a shuffled song now, as if it had
 	// played out; a song that is not a shuffle's draw (the title's, one picked in the garage) plays on
@@ -928,7 +940,7 @@ void setMusic(int id, UINT mode) {
 			} else {
 				song = g_stageSongs[stage].normal;
 			}
-			if (song < 0) {
+			if (song < 0 && song != NO_SONG) {
 				song = g_stageSongs[id - 100].normal;
 			}
 			if (mgr->sameSongAllowed_MAYBE == 0 && song == mgr->currentSongId) {
@@ -962,6 +974,16 @@ void setMusic(int id, UINT mode) {
 				song = g_randomSongChoices[choice].songs[pick];
 			}
 		}
+		if (song == NO_SONG) {
+			// port: the custom music only, and no song encoded: no music, and UpdateStreamStates draws again for this
+			// request if the setting changes
+			s_shuffleSong = s_shuffleRequest = -1;
+			mgr->otherMusicStarting = 0;
+			FadeOutMusic(0);
+			s_silentRequest = id;
+			return;
+		}
+		s_silentRequest = -1;
 		s_shuffleSong = shuffled ? song : -1;
 		s_shuffleRequest = shuffled ? id : -1;
 		mgr->musicState = 1;

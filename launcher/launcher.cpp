@@ -1,7 +1,10 @@
 // launcher.exe: the game's settings in a window that looks like the game's own Settings screen (pages of them), written to
 // jsrf.ini, and Play, which starts jsrf.exe beside it (or jsrf_x86.exe, the Classic mode), at the title or straight in
 // a stage (JSRF_START, see host/start.cpp). The first time, it unpacks the player's disc image into the game folder
-// beside it, which host/files.cpp reads as the disc.
+// beside it, which host/files.cpp reads as the disc. From its start it encodes, in the background, the songs of
+// custom/music the cache does not have yet (host/musiccache.h), the Play button filling as it goes; Play pressed before
+// they are done starts the game when they are. The game itself encodes nothing: it plays what is encoded.
+#define NOMINMAX
 #include <windows.h>
 #include <commctrl.h>
 #include <commdlg.h>
@@ -16,6 +19,10 @@
 #include <vector>
 #include "../host/titleicon.h"
 #include "../host/pads.h"
+#define MUSICCACHE_ENCODER
+#include "../host/musiccache.h"
+#include <thread>
+namespace fs = std::filesystem;
 
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' " \
                         "processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -29,6 +36,8 @@
 
 // from the unpacking thread: progress in tenths of a percent, then the end with an error message or none
 enum { WM_UNPACK_PROGRESS = WM_APP, WM_UNPACK_DONE };
+// from the custom music's encoding: progress in tenths of a percent, then the end
+enum { WM_MUSIC_PROGRESS = WM_APP + 2, WM_MUSIC_DONE };
 
 // Where to start: the intros (the whole boot, as the Xbox's), the title screen, or the first mission (chapter, mission)
 // set in each stage, the stages in the order of the game's own table of their names; mission N of chapter C is
@@ -687,6 +696,9 @@ static bool s_dragging;
 static float s_rowY[16];       // where each row was last drawn: where its list opens
 static bool s_haveGame, s_forceSetup, s_unpacking, s_playWhenUnpacked;
 static int s_progress;         // of the unpacking, in tenths of a percent
+static bool s_encoding, s_playWhenEncoded;   // the custom music is being encoded; Play was pressed meanwhile
+static int s_musicProgress;                  // its progress, in tenths of a percent
+static std::vector<std::wstring> s_musicFailed;   // songs that could not be encoded, not tried again
 static std::wstring s_disc;    // the disc image found beside the launcher
 // What the mouse can press, as last drawn, the later over the earlier; from s_modal on while a list is open
 enum { A_NONE, A_TAB, A_PLAY, A_ROW, A_PREV, A_NEXT, A_ROW_END, A_PICK, A_CLOSE, A_SCROLL, A_CELL, A_SETUP };
@@ -1152,12 +1164,15 @@ static void DrawSetup() {
 
 // The black bar at the bottom: Play
 static void DrawPlay() {
-	const wchar_t * play = s_unpacking ? L"Wait" : s_haveGame ? L"Play" : s_disc.empty() ? L"Add Disc" : L"Unpack";
+	bool busy = s_unpacking || s_playWhenEncoded;
+	const wchar_t * play = busy ? L"Wait" : s_haveGame ? L"Play" : s_disc.empty() ? L"Add Disc" : L"Unpack";
 	const float x = W - MARGIN - 240, y = BOX_Y + BOX_H + PLAY_GAP;
-	bool hot = Hit(x, y, 240, PLAY_H, A_PLAY) && !s_unpacking;
+	bool hot = Hit(x, y, 240, PLAY_H, A_PLAY) && !busy;
 	Fill(x, y, 240, PLAY_H, BLACK);
-	Text(play, x + 120, y + 2, 40, s_unpacking ? GREY : hot ? YELLOW : WHITE, 1, 1);
-	if (*JET2_VERSION) Text(L"Jet2  v" JET2_WVERSION, MARGIN, y + PLAY_H - 17, 15, BLACK, 0.55f);
+	if (s_encoding) Fill(x, y, 240 * s_musicProgress / 1000.f, PLAY_H, TEAL);   // the custom music's encoding fills the button
+	Text(play, x + 120, y + 2, 40, busy ? GREY : hot ? YELLOW : WHITE, 1, 1);
+	if (s_encoding) Text(Number(L"Getting your music ready  %d%%", s_musicProgress / 10), MARGIN, y + PLAY_H - 17, 15, BLACK, 0.55f);
+	else if (*JET2_VERSION) Text(L"Jet2  v" JET2_WVERSION, MARGIN, y + PLAY_H - 17, 15, BLACK, 0.55f);
 }
 
 // The open list of a row's values, in a box of its own over the other; a click outside closes it
@@ -1524,8 +1539,65 @@ static void StartUnpack(HWND window, const std::wstring & disc, bool play) {
 	Redraw();
 }
 
+// The custom music's encoding: every song the cache lacks, as many at once as the processor has threads (the game is
+// not running yet), the progress posted ten times a second.
+struct MusicJob { std::vector<musiccache::SongFile> songs; HWND window; };
+
+static DWORD WINAPI MusicThread(void * parameter) {
+	MusicJob * job = (MusicJob *)parameter;
+	unsigned long long total = 0;
+	for (auto & song : job->songs) total += musiccache::Length(song);
+	std::atomic<long long> done = 0;
+	std::atomic<size_t> next = 0;
+	std::vector<std::thread> workers;
+	size_t count = (std::min)(job->songs.size(), (size_t)(std::max)(1u, std::thread::hardware_concurrency()));
+	std::atomic<size_t> running = count;
+	std::vector<char> failed(job->songs.size());
+	for (size_t i = 0; i < count; i++)
+		workers.emplace_back([&] {
+			for (size_t n; (n = next++) < job->songs.size();) failed[n] = !musiccache::Prepare(job->songs[n], &done);
+			running--;
+		});
+	while (running > 0) {
+		Sleep(100);
+		if (total) PostMessageW(job->window, WM_MUSIC_PROGRESS, (WPARAM)(std::min)(999ull, done * 1000ull / total), 0);
+	}
+	for (auto & worker : workers) worker.join();
+	auto * gone = new std::vector<std::wstring>;
+	for (size_t n = 0; n < job->songs.size(); n++)
+		if (failed[n]) gone->push_back(job->songs[n].source.wstring());
+	PostMessageW(job->window, WM_MUSIC_DONE, 0, (LPARAM)gone);
+	delete job;
+	return 0;
+}
+
+// Starts the encoding of the songs the cache lacks; false when it has them all (and is tidied), or it is already going
+static bool StartMusic(HWND window) {
+	if (s_encoding) return true;
+	fs::path folder = musiccache::Folder(fs::path(s_folder));
+	bool listed;
+	std::vector<musiccache::SongFile> songs = musiccache::List(folder, &listed), missing;
+	for (auto & song : songs)
+		if (!musiccache::Ready(song) && std::find(s_musicFailed.begin(), s_musicFailed.end(), song.source.wstring()) == s_musicFailed.end())
+			missing.push_back(song);
+	if (missing.empty()) {
+		musiccache::Clean(folder, songs, listed);
+		return false;
+	}
+	s_encoding = true;
+	s_musicProgress = 0;
+	HANDLE thread = CreateThread(nullptr, 0, MusicThread, new MusicJob{ missing, window }, 0, nullptr);
+	if (!thread) {
+		s_encoding = false;
+		return false;
+	}
+	CloseHandle(thread);
+	Redraw();
+	return true;
+}
+
 static void Play(HWND window) {
-	if (s_unpacking) return;
+	if (s_unpacking || s_playWhenEncoded) return;
 	if (!HaveGame()) {
 		std::wstring disc = FindDisc();
 		if (disc.empty()) disc = ChooseDisc(window);
@@ -1545,6 +1617,12 @@ static void Play(HWND window) {
 		SetEnvironmentVariableW(L"JSRF_START", value);
 	} else {
 		SetEnvironmentVariableW(L"JSRF_START", start == START_TITLE ? L"title" : nullptr);
+	}
+	// the custom music first (Classic has none): what is left to encode, or a song added since the launcher started
+	if (!o.authentic && o.customMusic && StartMusic(window)) {
+		s_playWhenEncoded = true;
+		Redraw();
+		return;
 	}
 	std::wstring name = o.authentic ? L"jsrf_x86.exe" : L"jsrf.exe";
 	std::wstring exe = s_folder + name;
@@ -1644,6 +1722,22 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 		DragFinish((HDROP)wparam);
 		return 0;
 	}
+	case WM_MUSIC_PROGRESS:
+		s_musicProgress = (int)wparam;
+		Redraw();
+		return 0;
+	case WM_MUSIC_DONE: {
+		auto * failed = (std::vector<std::wstring> *)lparam;
+		s_musicFailed.insert(s_musicFailed.end(), failed->begin(), failed->end());
+		delete failed;
+		s_encoding = false;
+		Redraw();
+		if (s_playWhenEncoded) {
+			s_playWhenEncoded = false;
+			Play(window);
+		}
+		return 0;
+	}
 	case WM_UNPACK_PROGRESS:
 		s_progress = (int)wparam;
 		Redraw();
@@ -1679,7 +1773,8 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 
 // For looking at the window without opening it (as tools/test.py does the game): with JSRF_LAUNCHER_SHOT=file.png the
 // launcher draws itself into that file and ends. JSRF_LAUNCHER_VIEW="page list classic setup x y" picks what is drawn:
-// the page, the row whose list is open (-1 none), Classic, the no-disc screen (2: unpacking, 3: no disc image found),
+// the page, the row whose list is open (-1 none), Classic, the no-disc screen (2: unpacking, 3: no disc image found;
+// 4: the pages, with the custom music being encoded),
 // and where the mouse is. JSRF_LAUNCHER_SCALE is the display's scale to draw at, in percent.
 static bool Shoot(HBITMAP bitmap) {
 	wchar_t path[MAX_PATH], view[64];
@@ -1689,8 +1784,9 @@ static bool Shoot(HBITMAP bitmap) {
 	s_set.classic = classic;
 	BuildPages();
 	ShowPage(page);
-	s_forceSetup = setup != 0;
+	s_forceSetup = setup != 0 && setup != 4;
 	if (setup == 2) s_unpacking = true, s_progress = 420;
+	if (setup == 4) s_encoding = true, s_musicProgress = 420;
 	if (setup == 3) s_disc.clear(), s_haveGame = false;
 	s_mouseX = (float)x, s_mouseY = (float)y;
 	Fit();
@@ -1774,6 +1870,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *, int show) {
 	GiveIcons(window);
 	pads::Start();
 	SetTimer(window, 1, 33, nullptr);
+	StartMusic(window);   // the custom music's songs the cache lacks, from now, whatever the setting (one turned on later finds them done)
 
 	ShowWindow(window, show);
 	MSG message;
