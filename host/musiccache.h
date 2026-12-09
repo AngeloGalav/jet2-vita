@@ -1,7 +1,9 @@
 // The custom music's cache, shared by the launcher (launcher/launcher.cpp), which encodes the songs, and the game
 // (host/music.cpp), which plays what is encoded: each song in custom/music (.mp3, .flac, .wav, in folders too) is
-// decoded, brought to 44.1 kHz stereo and encoded as ADX, the standard format of the game's own songs, into
-// custom/music/.cache. A cache file's name is a hash of the song's path, size and time and of the encoder's version, so
+// decoded, brought to 44.1 kHz stereo and written as a 16-bit WAV into custom/music/.cache, which the game's ADX
+// player plays as it does its ADX songs (CRI's library reads WAV: ADXB_DecodeHeaderWav, src/CRI/adx_bwav.c). Not ADX:
+// its 4-bit ADPCM, at the level of a modern master with a strong low end, leaves a buzz of noise under the bass hardly
+// below the music's treble. A cache file's name is a hash of the song's path, size and time and of the encoder's version, so
 // a changed song or encoder makes a new one. The encoder and the decoders' code are compiled only where
 // MUSICCACHE_ENCODER is defined (the launcher), in the one unit that includes this.
 #pragma once
@@ -32,7 +34,7 @@ namespace musiccache {
 namespace fs = std::filesystem;
 
 // Part of every cache file's name: a changed encoder changes it, and the songs are encoded again
-const unsigned long long ENCODER_VERSION = 3 * 0xA24BAED4963EE407ull;
+const unsigned long long ENCODER_VERSION = 5 * 0xA24BAED4963EE407ull;
 
 #ifdef MUSICCACHE_ENCODER
 
@@ -120,9 +122,14 @@ struct Resampler {
 					double r = x / HALF;
 					w = Bessel0(beta * sqrt(1 - r * r)) / norm;
 				}
-				double s = fabs(x) < 1e-9 ? 1.0 : sin(3.14159265358979 * x * cut) / (3.14159265358979 * x);
+				double s = fabs(x) < 1e-9 ? cut : sin(3.14159265358979 * x * cut) / (3.14159265358979 * x);
 				table[p * 2 * HALF + k] = (float)(s * w);
 			}
+			// each phase passes a constant as it is: a phase that summed to more than one made the output louder by
+			// where it fell between the input's samples
+			double sum = 0;
+			for (int k = 0; k < 2 * HALF; k++) sum += table[p * 2 * HALF + k];
+			for (int k = 0; k < 2 * HALF; k++) table[p * 2 * HALF + k] = (float)(table[p * 2 * HALF + k] / sum);
 		}
 	}
 	void Feed(const float * frames, size_t n) {
@@ -165,150 +172,101 @@ struct Resampler {
 	}
 };
 
-// ---- encoding ADX
+// ---- writing the WAV
 
-// CRI's predictor, from the highpass cutoff as the decoder computes it (ADX_GetCoefficient)
-void Coefficients(int cutoff, int rate, int * c1, int * c2) {
-	double a = sqrt(2.0);
-	double b = a - cos(cutoff * 6.28318530717958 / rate);
-	double c = a - 1.0;
-	double d = (b - sqrt((b + c) * (b - c))) / c;
-	*c1 = (short)(d * 8192.0);
-	*c2 = (short)(d * d * -4096.0);
-}
-
-struct Encoder {
+// 16-bit stereo PCM at 44.1 kHz, from floats, with triangular dither (a source of more bits keeps its quiet detail as
+// noise rather than as distortion); the dither's generator is fixed, so a song's file is the same every time
+struct Writer {
+	static constexpr float CEILING = 32766.0f / 32768.0f;   // the highest peak, with room for the dither
 	FILE * file = nullptr;
-	int c1, c2;
-	int h0[2] = {}, h1[2] = {};   // each channel's last two samples as the decoder has them
-	float pending[2][32];
-	int pendingCount = 0;
 	long long total = 0;
+	float gain = 1.0f;
+	unsigned int seed = 0x9E3779B9u;
+	std::vector<short> out;
 
-	// 32 samples of one channel, as 18 bytes
-	void Block(int ch, const float * x, unsigned char * out) {
-		int sample[32];
-		for (int i = 0; i < 32; i++) {
-			float v = x[i] * 32768.0f;
-			sample[i] = v >= 32767 ? 32767 : v <= -32768 ? -32768 : (int)floorf(v + 0.5f);
-		}
-		// the scale: from the residuals against the samples themselves gives where nothing clips; the noise is the square of
-		// the step, so a smaller step that clips a peak or two, or a larger one, can leave less error in all. Each of a few
-		// scales around it is run closed loop and the one with the least squared error against the samples is kept.
-		int a0 = h0[ch], a1 = h1[ch], maxres = 0;
-		for (int i = 0; i < 32; i++) {
-			int pred = (c1 * a0 + c2 * a1) >> 12;
-			maxres = std::max(maxres, abs(sample[i] - pred));
-			a1 = a0;
-			a0 = sample[i];
-		}
-		const int base = std::max(1, (maxres + 6) / 7);
-		static const float FACTORS[] = { 0.75f, 0.87f, 1.0f, 1.15f, 1.35f };
-		int scale = base, q[32], r0 = 0, r1 = 0;
-		long long least = -1;
-		int last = 0;
-		for (float factor : FACTORS) {
-			int s = std::min(8192, std::max(1, (int)(base * factor + 0.5f)));
-			if (s == last) continue;
-			last = s;
-			int t[32], e0 = h0[ch], e1 = h1[ch];
-			long long error = 0;
-			for (int i = 0; i < 32; i++) {
-				int pred = (c1 * e0 + c2 * e1) >> 12;
-				int n = std::clamp((int)floorf((float)(sample[i] - pred) / s + 0.5f), -8, 7);
-				t[i] = n;
-				int v = std::clamp(pred + n * s, -32768, 32767);
-				error += (long long)(v - sample[i]) * (v - sample[i]);
-				e1 = e0;
-				e0 = v;
-			}
-			if (least < 0 || error < least) {
-				least = error;
-				scale = s;
-				memcpy(q, t, sizeof q);
-				r0 = e0;
-				r1 = e1;
-			}
-		}
-		h0[ch] = r0;
-		h1[ch] = r1;
-		out[0] = (unsigned char)((scale - 1) >> 8);
-		out[1] = (unsigned char)(scale - 1);
-		for (int i = 0; i < 16; i++) out[2 + i] = (unsigned char)(((q[2 * i] & 15) << 4) | (q[2 * i + 1] & 15));
-	}
-	void Flush() {
-		for (int i = pendingCount; i < 32; i++) pending[0][i] = pending[1][i] = 0;
-		unsigned char out[36];
-		Block(0, pending[0], out);
-		Block(1, pending[1], out + 18);
-		fwrite(out, 1, 36, file);
-		pendingCount = 0;
+	float Random() {
+		seed = seed * 1664525u + 1013904223u;
+		return (float)(seed >> 8) / 16777216.0f;
 	}
 	void Add(const float * frames, size_t n) {
-		for (size_t i = 0; i < n; i++) {
-			pending[0][pendingCount] = frames[2 * i];
-			pending[1][pendingCount] = frames[2 * i + 1];
-			total++;
-			if (++pendingCount == 32) Flush();
+		out.resize(n * 2);
+		for (size_t i = 0; i < n * 2; i++) {
+			float v = frames[i] * gain * 32768.0f + (Random() - Random());
+			out[i] = (short)(v >= 32767.0f ? 32767 : v <= -32768.0f ? -32768 : (int)floorf(v + 0.5f));
 		}
+		fwrite(out.data(), sizeof(short), n * 2, file);
+		total += (long long)n;
 	}
 	void Header() {
-		unsigned char h[0x24] = { 0x80, 0, 0, 0x20, 3, 18, 4, 2, 0, 0, 0xAC, 0x44 };
-		h[12] = (unsigned char)(total >> 24); h[13] = (unsigned char)(total >> 16); h[14] = (unsigned char)(total >> 8); h[15] = (unsigned char)total;
-		h[16] = 0x01; h[17] = 0xF4;   // the highpass, 500 Hz
-		h[18] = 3;                    // version 3, no loop
-		memcpy(h + 0x1E, "(c)CRI", 6);
+		unsigned int bytes = (unsigned int)(total * 4);
+		unsigned char h[44] = { 'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0,
+		                        1, 0, 2, 0, 0x44, 0xAC, 0, 0, 0x10, 0xB1, 2, 0, 4, 0, 16, 0, 'd', 'a', 't', 'a' };
+		unsigned int riff = bytes + 36;
+		memcpy(h + 4, &riff, 4);
+		memcpy(h + 40, &bytes, 4);
 		fwrite(h, 1, sizeof h, file);
 	}
 };
 
-// Writes the ADX of a source to dest; false when it can't be read or is empty. Progress, when given, is added the
+// Writes the WAV of a source to dest; false when it can't be read or is empty. Progress, when given, is added the
 // source's frames as they are read.
 bool Encode(const fs::path & path, const fs::path & dest, std::atomic<long long> * progress = nullptr) {
-	Source source;
-	if (!source.Open(path)) return false;
-	Resampler resampler;
-	bool resample = source.rate != 44100;
-	if (resample) resampler.Init(source.rate);
-	Encoder enc;
-	Coefficients(500, 44100, &enc.c1, &enc.c2);
-	enc.file = _wfopen(dest.c_str(), L"wb");
-	if (!enc.file) {
-		source.Close();
-		return false;
-	}
-	enc.Header();
-	const size_t CHUNK = 16384;
-	std::vector<float> frames(CHUNK * 2), made(CHUNK * 4 + 16384);
-	for (;;) {
-		size_t got = source.Read(frames.data(), CHUNK);
-		if (got == 0) break;
-		if (progress) *progress += (long long)got;
-		if (!resample) {
-			enc.Add(frames.data(), got);
-			continue;
+	// The song is read twice: first for its highest peak at 44.1 kHz, then written turned down by as much as keeps that
+	// peak within 16 bits. A master at full scale has peaks between its samples that a change of rate brings out, a
+	// percent or two over; cut off, they buzz along with the bass.
+	float peak = 0;
+	long long total = 0;
+	FILE * file = nullptr;
+	Writer enc;
+	for (int pass = 0; pass < 2; pass++) {
+		Source source;
+		if (!source.Open(path)) return false;
+		Resampler resampler;
+		bool resample = source.rate != 44100;
+		if (resample) resampler.Init(source.rate);
+		if (pass == 1) {
+			file = enc.file = _wfopen(dest.c_str(), L"wb");
+			if (!file) {
+				source.Close();
+				return false;
+			}
+			enc.gain = peak > enc.CEILING ? enc.CEILING / peak : 1.0f;
+			enc.Header();
 		}
-		resampler.Feed(frames.data(), got);
-		for (size_t n; (n = resampler.Make(made.data(), made.size() / 2)) > 0;) enc.Add(made.data(), n);
+		auto take = [&](const float * f, size_t n) {
+			if (pass == 1) {
+				enc.Add(f, n);
+				return;
+			}
+			for (size_t i = 0; i < n * 2; i++) peak = std::max(peak, fabsf(f[i]));
+			total += (long long)n;
+		};
+		const size_t CHUNK = 16384;
+		std::vector<float> frames(CHUNK * 2), made(CHUNK * 4 + 16384);
+		long long read = 0;
+		for (;;) {
+			size_t got = source.Read(frames.data(), CHUNK);
+			if (got == 0) break;
+			if (progress) *progress += (long long)((read + (long long)got) / 2 - read / 2) ;   // half the length a pass
+			read += (long long)got;
+			if (!resample) {
+				take(frames.data(), got);
+				continue;
+			}
+			resampler.Feed(frames.data(), got);
+			for (size_t n; (n = resampler.Make(made.data(), made.size() / 2)) > 0;) take(made.data(), n);
+		}
+		if (resample) {
+			resampler.ended = true;
+			for (size_t n; (n = resampler.Make(made.data(), made.size() / 2)) > 0;) take(made.data(), n);
+		}
+		source.Close();
+		if (pass == 0 && total < 44100 / 4) return false;   // less than a quarter of a second is not a song
 	}
-	if (resample) {
-		resampler.ended = true;
-		for (size_t n; (n = resampler.Make(made.data(), made.size() / 2)) > 0;) enc.Add(made.data(), n);
-	}
-	source.Close();
-	long long total = enc.total;
-	if (enc.pendingCount) enc.Flush();
-	unsigned char footer[18] = { 0x80, 0x01, 0x00, 0x0E };
-	fwrite(footer, 1, sizeof footer, enc.file);
-	// the sample count, now known
-	enc.total = total;
-	fseek(enc.file, 0, SEEK_SET);
+	// the length, now known
+	fseek(file, 0, SEEK_SET);
 	enc.Header();
-	fclose(enc.file);
-	if (total < 44100 / 4) {   // less than a quarter of a second is not a song
-		_wunlink(dest.c_str());
-		return false;
-	}
+	fclose(file);
 	return true;
 }
 
@@ -344,7 +302,7 @@ fs::path Folder(const fs::path & beside) {
 }
 
 struct SongFile {
-	fs::path source, adx;   // the song, and its file in the cache
+	fs::path source, cached;   // the song, and its file in the cache
 	std::string title;      // the song's name without its extension
 };
 
@@ -373,7 +331,7 @@ std::vector<SongFile> List(const fs::path & folder, bool * listed) {
 		auto size = fs::file_size(path, e);
 		auto time = fs::last_write_time(path, e).time_since_epoch().count();
 		wchar_t key[64];
-		swprintf(key, 64, L"%016llx.adx", ENCODER_VERSION ^ Hash(Lower(path.wstring())) ^ ((unsigned long long)size * 0x9E3779B97F4A7C15ull) ^ ((unsigned long long)time * 0xC2B2AE3D27D4EB4Full));
+		swprintf(key, 64, L"%016llx.wav", ENCODER_VERSION ^ Hash(Lower(path.wstring())) ^ ((unsigned long long)size * 0x9E3779B97F4A7C15ull) ^ ((unsigned long long)time * 0xC2B2AE3D27D4EB4Full));
 		songs.push_back({ path, cache / key, Title(path) });
 	}
 	return songs;
@@ -382,7 +340,7 @@ std::vector<SongFile> List(const fs::path & folder, bool * listed) {
 // Whether a song's cache file is there
 bool Ready(const SongFile & song) {
 	std::error_code e;
-	return fs::exists(song.adx, e);
+	return fs::exists(song.cached, e);
 }
 
 #ifdef MUSICCACHE_ENCODER
@@ -390,15 +348,15 @@ bool Ready(const SongFile & song) {
 // at once do not write into one file.
 bool Prepare(const SongFile & song, std::atomic<long long> * progress = nullptr) {
 	std::error_code e;
-	fs::create_directories(song.adx.parent_path(), e);
-	SetFileAttributesW(song.adx.parent_path().c_str(), FILE_ATTRIBUTE_HIDDEN);
-	fs::path temp = song.adx;
+	fs::create_directories(song.cached.parent_path(), e);
+	SetFileAttributesW(song.cached.parent_path().c_str(), FILE_ATTRIBUTE_HIDDEN);
+	fs::path temp = song.cached;
 	temp += L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
 	if (!Encode(song.source, temp, progress)) {
 		fs::remove(temp, e);
 		return false;
 	}
-	fs::rename(temp, song.adx, e);
+	fs::rename(temp, song.cached, e);
 	if (e) fs::remove(temp, e);   // another launcher's file got there first (and may be playing)
 	return true;
 }
@@ -422,7 +380,7 @@ void Clean(const fs::path & folder, const std::vector<SongFile> & songs, bool li
 	for (fs::directory_iterator it(folder / L".cache", ec), end; !ec && it != end; it.increment(ec)) {
 		std::error_code e;
 		bool kept = false;
-		for (const SongFile & song : songs) kept = kept || song.adx.filename() == it->path().filename();
+		for (const SongFile & song : songs) kept = kept || song.cached.filename() == it->path().filename();
 		if (kept) continue;
 		std::wstring name = it->path().filename().wstring();
 		if (name.size() > 4 && name.compare(name.size() - 4, 4, L".tmp") == 0) {

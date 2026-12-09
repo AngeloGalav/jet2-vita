@@ -68,7 +68,7 @@ Put songs (`.mp3`, `.flac` or `.wav`) in a `custom/music` folder beside `jsrf.ex
 
 **Custom Music** in Settings or the launcher has three values: **Off** (the game's songs only), **Mixed** (your songs join the game's in the shuffle, the default) and **Only** (your songs only). A change takes effect from the next song. Classic mode always plays the game's songs.
 
-The first start converts each song to the game's own sound format and keeps the result in `custom/music/.cache`, so it takes a little while for a large folder, and each song plays once it is done. Later starts reuse the cache. A file that cannot be read is skipped and named in `jsrf.log`.
+The launcher converts new songs as soon as it opens, filling the Play button as it goes, and keeps them in `custom/music/.cache` (about 10 MB a minute of music). Pressing Play before it finishes starts the game when it does. Later starts reuse the cache. A song the launcher has not converted, such as one added while the game is running, does not play until the next start through the launcher. A file that cannot be read is skipped.
 
 
 ## Multiplayer

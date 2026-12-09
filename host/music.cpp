@@ -1,6 +1,6 @@
 // Custom music: the songs a player puts in custom/music beside the executable (.mp3, .flac, .wav, in folders too) play
-// as radio songs. The game plays CRI ADX files, and the launcher encodes each song as one into custom/music/.cache
-// (host/musiccache.h) before the game starts. The game plays the songs that are encoded and nothing else: a song the
+// as radio songs. The launcher writes each as a WAV, which the game's CRI player plays as it does an ADX, into
+// custom/music/.cache (host/musiccache.h) before the game starts. The game plays the songs that are encoded and nothing else: a song the
 // launcher has not encoded (the game started without it) is not listed. The game asks for a song's path
 // (D:\$custom\N.adx), and host/files.cpp opens the cache file of song N (HostCustomMusicFile).
 #include <windows.h>
@@ -15,7 +15,7 @@ namespace {
 namespace fs = std::filesystem;
 
 struct Song {
-	std::wstring file;   // the ADX in the cache
+	std::wstring file;   // the WAV in the cache
 	std::string title;   // the source's name without its extension
 };
 std::vector<Song> s_songs;
@@ -30,7 +30,7 @@ void Start() {
 	bool listed;
 	int missing = 0;
 	for (const musiccache::SongFile & song : musiccache::List(musiccache::Folder(fs::path(exe).parent_path()), &listed)) {
-		if (musiccache::Ready(song)) s_songs.push_back({ song.adx.wstring(), song.title });
+		if (musiccache::Ready(song)) s_songs.push_back({ song.cached.wstring(), song.title });
 		else missing++;
 	}
 	HostLog("custom music: %d songs ready%s", (int)s_songs.size(), missing ? ", some not encoded (the launcher encodes them)" : "");
