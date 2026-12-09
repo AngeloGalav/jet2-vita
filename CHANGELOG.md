@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.8.4 (2026-12-09)
+
+- **Freelook** is one setting: Off, On, or On w/ Recentering (the default). On keeps the camera where you point it, on rails and walls too. Recentering waits half a second, then swings back behind you in half a second. Camera Mode is gone.
+- **Stick Sensitivity** and **Stick Dead Zone** settings. The dead zone is round and covers both sticks.
+- The settings menu is grouped into Controls, Audio, Display and Graphics and uses the whole screen. Only Display and Graphics settings show the game behind the menu.
+- **HDR Brightness** goes from 50 to 500 in steps of 10 (default 200). **HDR Peak** is Auto or 400 to 10000 nits in steps of 100. Its test square sits at the right edge and shows for 4 seconds after a change. HDR Highlights and HDR Colour are removed.
+- Custom music sounds cleaner, and converting songs no longer slows the game. Your songs are converted again on the first start.
+- Steadier sound when the PC is busy or the game is behind another window.
+- **Fixed:** a light line over the black bars in cutscenes.
+- **Fixed:** the game could stay frozen after alt-tabbing.
+- **Crash reports:** a crash leaves a `-crashed` log and a crash dump in the `logs` folder, and no log is written over. Each run also records your input there (`.jsrfinput`), so a bug can be played back. If the game crashes, please send all three.
+
 ## v0.8.3 (2026-12-08)
 
 - **Logs are kept:** each start moves the last `jsrf.log` into a `logs` folder (the newest 50 are kept).
