@@ -15,6 +15,10 @@ WIDE = {
     'MUSASHI/InputEntryPoints.cpp': [
         ('CreateInputWrapperManager(DWORD instance, DWORD version,',
          'CreateInputWrapperManager(void * instance, DWORD version,'),
+        # the pads' data format says its own size, 0x18 with a 32-bit rgodf: with a whole pointer the struct is 0x20,
+        # and CGamepad::StoreDataFormat refused the 0x18 (E_INVALIDARG), so the pad was never made and no input came
+        ('const DIDataFormat g_joystickDataFormat = { 0x18,',
+         'const DIDataFormat g_joystickDataFormat = { sizeof(DIDataFormat),'),
     ],
     'MUSASHI/CManagerFactory.hpp': [
         ('CreateInputWrapperManager(DWORD instance, DWORD version,',
@@ -2070,6 +2074,10 @@ WIDE = {
         ('void  SetModelColour(struct ModelNode * node,', 'void  SetModelColour(struct ProgressMesh * node,'),
         ('\tvoid *    commonSfxFileID;', '\tUINT      commonSfxFileID;'),
         ('\tvoid *    playerSfxFileID;', '\tUINT      playerSfxFileID;'),
+        # GetHead is Language::Get's body on the Xbox (JSRF/aliases.asm), which reads 4 bytes: the head is a whole
+        # pointer here, and the pause map's soul markers crashed on the half of it (CPauseMap::DrawSoulMarkers)
+        ("GraffitiSoulNode * GetHead(); // the body is Language::Get's, folded with it",
+         "GraffitiSoulNode * GetHead() { return this->head; }   // its own body: Language::Get's (the alias) reads 4 bytes"),
     ],
     # the model files read through their Disc layouts, the nodes made as the game's records (WideFiles.cpp ModelNodes)
     'JSRF/Files/PeopleFiles.cpp': [
