@@ -1,14 +1,16 @@
 # Changelog
 
+## v0.8.3 (2026-12-08)
+
+- **Logs are kept:** each start moves the last `jsrf.log` into a `logs` folder (the newest 50 are kept).
+
 ## v0.8.2 (2026-12-08)
 
-- **HDR Peak:** set the brightest your display really shows, from 400 to 10000 nits, in Settings (**Auto** takes what Windows reports, which is often too much). While the row is selected a calibration pattern is drawn: lower the peak until the small square in the middle just shows, then raise it one step. Lights brighter than the peak are now rolled off smoothly with BT.2390's curve, so they keep their colour instead of being cut.
-- **HDR Highlights:** how far the scene's bright parts go above white, 2x to 20x, or Off. It was a switch for 4x.
-- **HDR HUD Brightness:** the HUD and the menus can have a white of their own, apart from the scene's.
-- **HDR Colour:** Vivid shows the game's colours as DCI-P3, wider than the original's.
-- **HDR10 metadata:** the picture now tells the display its peak, which a TV with HGIG off uses for its own tone mapping (D3D11, D3D12 and Vulkan).
-- **Smoother HDR:** the picture is dithered, so dark gradients show less banding.
-- HDR's rows in Settings are left out while HDR is off, and the page's spacing is tighter to fit them.
+- **HDR Peak** setting with a calibration screen: lower it until the small square in the middle just shows, then raise it one step.
+- **HDR Highlights:** 2x to 20x, or Off.
+- **HDR HUD Brightness:** a separate brightness for the HUD and menus.
+- **HDR Colour:** Vivid uses a wider colour range.
+- Bright lights roll off smoothly instead of clipping, and dark gradients band less.
 
 ## v0.8.1 (2026-12-08)
 

@@ -3,6 +3,8 @@
 #include <tlhelp32.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
 #include "host.h"
 
 // The last lines logged, for a report (F12): RECENT of them, the oldest overwritten first.
@@ -20,8 +22,39 @@ void HostRecentLog(FILE * out) {
 	ReleaseSRWLockExclusive(&s_recentLock);
 }
 
+// jsrf.log is this run's; the last run's is moved first to logs\jsrf-<when it was last written>.log, and the oldest
+// there past KEPT are deleted
+static FILE * OpenLog() {
+	const int KEPT = 50;
+	WIN32_FILE_ATTRIBUTE_DATA data;
+	if (GetFileAttributesExA("jsrf.log", GetFileExInfoStandard, &data)) {
+		CreateDirectoryA("logs", nullptr);
+		FILETIME local;
+		SYSTEMTIME t;
+		FileTimeToLocalFileTime(&data.ftLastWriteTime, &local);
+		FileTimeToSystemTime(&local, &t);
+		char name[MAX_PATH];
+		snprintf(name, sizeof name, "logs\\jsrf-%04d-%02d-%02d_%02d-%02d-%02d.log", t.wYear, t.wMonth, t.wDay, t.wHour,
+		         t.wMinute, t.wSecond);
+		MoveFileExA("jsrf.log", name, MOVEFILE_REPLACE_EXISTING);
+		// the names sort by time: the first ones are the oldest
+		static char found[512][MAX_PATH];
+		int count = 0;
+		WIN32_FIND_DATAA entry;
+		HANDLE find = FindFirstFileA("logs\\jsrf-*.log", &entry);
+		if (find != INVALID_HANDLE_VALUE) {
+			do snprintf(found[count++], MAX_PATH, "logs\\%s", entry.cFileName);
+			while (count < 512 && FindNextFileA(find, &entry));
+			FindClose(find);
+		}
+		qsort(found, count, MAX_PATH, [](const void * a, const void * b) { return strcmp((const char *)a, (const char *)b); });
+		for (int i = 0; i < count - KEPT; i++) DeleteFileA(found[i]);
+	}
+	return fopen("jsrf.log", "w");
+}
+
 static void Print(const char * format, va_list args) {
-	static FILE * file = fopen("jsrf.log", "w");
+	static FILE * file = OpenLog();
 	char line[2048];
 	vsnprintf(line, sizeof line, format, args);
 	AcquireSRWLockExclusive(&s_recentLock);
