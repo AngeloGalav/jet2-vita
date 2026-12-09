@@ -483,12 +483,12 @@ void HostSetTickRate(int rate);   // host/device.cpp
 int HostPendingTickRate();
 
 // The Freelook setting, the one row the settings show for two of jsrf.ini's values: 0 Off (freelook=0: the Xbox's
-// camera), 1 On (the right stick and the mouse turn the camera, and it stays where it was put: camerarecenter=0), 2 On
-// with recentring (the game takes it back when it is left alone)
-static const char * const CAMERA_NAMES[3] = { "Off", "On", "On w/ Recentering" };
+// camera), 1 On (the right stick and the mouse turn the camera, and the game takes it back when it is left alone), 2 On
+// without recentering (it stays where it was put: camerarecenter=0)
+static const char * const CAMERA_NAMES[3] = { "Off", "On", "On (No Recentering)" };
 static int CameraChoice() {
 	if (!g_options.freeLook) return 0;
-	return g_options.cameraRecenter ? 2 : 1;
+	return g_options.cameraRecenter ? 1 : 2;
 }
 
 extern "C" void HostGraphicsChange(int item, int direction) {
@@ -558,7 +558,7 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 	case 11: {   // freelook: jsrf.ini's freelook and camerarecenter together (CameraChoice)
 		int camera = (CameraChoice() + direction + 3) % 3;
 		g_options.freeLook = camera != 0;
-		g_options.cameraRecenter = camera != 1;
+		g_options.cameraRecenter = camera != 2;
 		SetIniValue("freelook", g_options.freeLook);
 		SetIniValue("camerarecenter", g_options.cameraRecenter);
 		break;

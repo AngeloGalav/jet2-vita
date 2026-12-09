@@ -52,8 +52,8 @@ Turn on **Use HDR** in Windows' display settings, then switch **HDR** on in the 
 **Freelook** in Settings and on the launcher's Game page picks how the camera works:
 
 - **Off**: the Xbox's camera. It follows behind you; the right stick looks around in first person while you stand still.
-- **On**: the right stick and the mouse turn the camera around you, and it stays where you put it, rails and walls included, until you turn it again.
-- **On w/ Recentering** (the default): the same, but half a second after you let go the camera swings back behind you, taking another half second, on the ground, rails and walls alike.
+- **On** (the default): the right stick and the mouse turn the camera around you. Half a second after you let go it swings back behind you, taking another half second, on the ground, rails and walls alike.
+- **On (No Recentering)**: the same, but the camera stays where you put it, rails and walls included, until you turn it again.
 
 Either way cutscenes and other places where the game takes the camera still move it. In `jsrf.ini` this is `freelook` and `camerarecenter`. With freelook on, these also apply:
 

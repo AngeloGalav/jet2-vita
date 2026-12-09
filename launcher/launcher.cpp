@@ -711,9 +711,10 @@ static std::wstring ResolutionText(int i) {
 static std::wstring LogicText(int i) { return Number(s_logics[i] == 60 ? L"%d Hz  (original)" : L"%d Hz", s_logics[i]); }
 static std::wstring MsaaText(int i) { return i == DLAA ? L"DLAA" : i == 0 ? L"Off" : Number(L"%dx MSAA", s_samples[i]); }
 // Freelook, jsrf.ini's freelook and camerarecenter in one: Off (the Xbox's camera, freelook=0), On (the right stick
-// and the mouse turn it, and it stays where it was put: camerarecenter=0), or On with the game taking it back
+// and the mouse turn it, and the game takes it back when it is left alone), or On (No Recentering), where it stays
+// where it was put (camerarecenter=0)
 static std::wstring CameraText(int i) {
-	static const wchar_t * const names[3] = { L"Off", L"On", L"On w/ Recentering" };
+	static const wchar_t * const names[3] = { L"Off", L"On", L"On (No Recentering)" };
 	return names[i < 0 ? 0 : i > 2 ? 2 : i];
 }
 static std::wstring MouseSensText(int i) { return Number(L"%d%%", i + 1); }
@@ -1428,7 +1429,7 @@ static void LoadSettings(const Options & o) {
 	s.fog = !o.noFog;
 	s.renderer = o.renderer;
 	s.visibility = !o.visibilityList;
-	s.camera = !o.freeLook ? 0 : o.cameraRecenter ? 2 : 1;
+	s.camera = !o.freeLook ? 0 : o.cameraRecenter ? 1 : 2;
 	s.mouseSens = (o.mouseSens < 1 ? 1 : o.mouseSens > SENS_MOST ? SENS_MOST : o.mouseSens) - 1;
 	s.stickSens = (o.stickSens < 10 ? 10 : o.stickSens > 400 ? 400 : o.stickSens) / 5 - 2;
 	s.stickDead = o.stickDead < 0 ? 0 : o.stickDead > 60 ? 60 : o.stickDead;
@@ -1471,7 +1472,7 @@ static bool Save(Options & o, int & start) {
 	o.draw = s_draws[s.draw];
 	o.objects = s_objects[s.objects];
 	o.freeLook = s.camera != 0;
-	o.cameraRecenter = s.camera != 1;
+	o.cameraRecenter = s.camera != 2;
 	o.mouseSens = s.mouseSens + 1;
 	o.stickSens = 10 + s.stickSens * 5;
 	o.stickDead = s.stickDead;
