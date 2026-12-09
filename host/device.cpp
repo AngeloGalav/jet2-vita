@@ -823,6 +823,7 @@ static void StateHash(unsigned long ticks) {
 }
 
 void InputLogFrame();
+void HostLogWhere();   // host/start.cpp
 extern "C" int HostPlayerCans(int n);
 extern "C" int HostPlayerPlace(const float * at, int angleY);
 extern "C" void HostGraphicsChange(int item, int direction);   // host/window.cpp
@@ -1459,6 +1460,7 @@ static void Present() {
 	s_ticked = false;
 	TestFrame();
 	InputLogFrame();   // host/inputlog.cpp
+	HostLogWhere();    // host/start.cpp: where the player is, when it changes
 	HostPumpMessages();
 	ApplyDisplaySettings();
 	// a frame that took longer than two refreshes, and what it spent its time on

@@ -168,6 +168,38 @@ int HostFlowState() {
 	return method * 2 + (HostPlaying() ? 1 : 0);
 }
 
+// The main sequence's steps by number, eSEQUENCE's names (Jet2Decomp/src/JSRF/Event/ActSequence.hpp), for the log
+static const char * const SEQUENCE_STEPS[] = {
+	"Init", "LoadSprNorm", "WaitLoadSprNorm", "StartBuildCache", "WaitDestructAct0x1", "SwitchOnGlobal0x5", "LoadLogos",
+	"StartLogos", "WaitDestructLogos", "FreeLogos", "PrepareTitle", "SetNextMethod", "WaitEndTitle",
+	"SwitchOnGlobal0xd", "PrepareHandleTitleMenuSelection", "PrepareLoadGameMenu", "WaitEndLoadGameMenu",
+	"LoadTags_MAYBE", "WaitLoadTags_MAYBE", "StartHandleTitleMenuSelection", "LoadFullRoboyMenu", "StartFullRoboyMenu",
+	"WaitEndFullRoboyMenu", "ReturnFromFullRoboyMenu", "nop0x18", "nop0x19", "nop0x1a", "nop0x1b",
+	"PrepareStoryOrVsMission", "NopStoryOrVsMission", "WaitEndStoryOrVsMission", "ReturnFromStoryOrVsMission",
+	"PrepareTutorial", "NopTutorial", "WaitEndTutorial", "ReturnFromTutorial", "PrepareTestRun", "NopTestRun",
+	"WaitEndTestRun", "ReturnFromTestRun", "PrepareUnused", "NopUnused", "WaitEndUnused", "ReturnFromUnused",
+	"PrepareGraffitiMenu", "WaitLoadGraffitiMenu", "WaitEndGraffitiMenu", "ReturnFromGraffitiMenu", "NopStinger",
+	"PrepareStinger", "WaitEndStinger", "ReturnFromStinger", "PrepareEnding", "WaitLoadEnding", "WaitEndEnding",
+	"ReturnFromEnding", "PrepareVsMenu", "WaitLoadVsMenu", "WaitEndVsMenu", "ReturnFromVsMenu", "PrepareEndingSaveMenu",
+	"StartEndingSaveMenu", "WaitEndEndingSaveMenu", "ReturnFromEndingSaveMenu"
+};
+
+bool HostPlaying();
+// Once a frame (host/device.cpp): a line in the log each time the game's flow changes (the main sequence's step, play
+// up or a menu over it) or the stage, mission or character does, so that a log says where the player was all along
+void HostLogWhere() {
+	static int lastFlow = -2, lastChapter = -1, lastMission = -1, lastCharacter = -1;
+	int flow = HostFlowState();
+	int chapter = 0, mission = 0, character = 0;
+	HostWhere(&chapter, &mission, &character);
+	if (flow == lastFlow && chapter == lastChapter && mission == lastMission && character == lastCharacter) return;
+	lastFlow = flow, lastChapter = chapter, lastMission = mission, lastCharacter = character;
+	int step = flow < 0 ? -1 : flow / 2;
+	const char * name = step >= 0 && step < (int)(sizeof SEQUENCE_STEPS / sizeof *SEQUENCE_STEPS) ? SEQUENCE_STEPS[step] : "?";
+	HostLog("where: %s (step %d), %s; chapter %d mission %d character %d", name, step, flow >= 0 && flow % 2 ? "playing" : "no play",
+	        chapter, mission, character);
+}
+
 // Whether a menu of the game is up: the garage menu, character select, the save menu, the graffiti and VS menus, the
 // pause screen or the title.
 static bool MenuShowing() {

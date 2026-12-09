@@ -5,6 +5,7 @@ void HostDumpOtherThreads();
 void HostLog(const char * format, ...);
 void HostLogEnded(const char * why);   // the log's last line when the game closes as it should (host/log.cpp)
 void HostKeepCrashFilter();           // the crash report's filter set again, in case another took its place
+void HostEvent(const char * format, ...);   // a line of the flight recorder, written to the log at a crash (host/log.cpp)
 void HostRecentLog(FILE * out);   // the last lines logged, oldest first
 [[noreturn]] void HostFatal(const char * format, ...);
 

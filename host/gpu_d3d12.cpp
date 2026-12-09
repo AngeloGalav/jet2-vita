@@ -715,7 +715,14 @@ class D3D12 : public Device {
 		if (adapter) {
 			DXGI_ADAPTER_DESC1 desc;
 			adapter->GetDesc1(&desc);
-			if (SUCCEEDED(hr)) HostLog("d3d12: %ls", desc.Description);
+			if (SUCCEEDED(hr)) {
+				// the driver's version (the user-mode driver's, as Windows shows it) and the card's memory
+				LARGE_INTEGER umd = {};
+				adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd);
+				HostLog("d3d12: %ls, driver %u.%u.%u.%u, %llu MB of video memory, vendor %04x device %04x", desc.Description,
+				        HIWORD(umd.HighPart), LOWORD(umd.HighPart), HIWORD(umd.LowPart), LOWORD(umd.LowPart),
+				        (unsigned long long)desc.DedicatedVideoMemory >> 20, desc.VendorId, desc.DeviceId);
+			}
 			adapter->Release();
 		}
 		if (FAILED(hr)) return Fail("no device", hr);

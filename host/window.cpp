@@ -573,8 +573,7 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		g_options.stickSens = std::clamp(g_options.stickSens + direction * 5, 10, 400);
 		SetIniValue("sticksens", g_options.stickSens);
 		break;
-	case 22:
-		if (!g_options.freeLook) break;
+	case 22:   // both sticks', so with free look off too
 		g_options.stickDead = std::clamp(g_options.stickDead + direction, 0, 60);
 		SetIniValue("stickdead", g_options.stickDead);
 		break;

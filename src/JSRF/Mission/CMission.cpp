@@ -120,6 +120,11 @@ void  CreateUncoveredPause(CActBase * lpParent);
 BOOL  IsReadPending();
 BOOL  FileCheck(enum eFILETYPE fileType, UINT id);
 BOOL  FileQueue(enum eFILETYPE fileType, UINT id);
+// port: the mission's file in use, so that its release while the mission runs is logged with who released it
+// (host/watch.cpp), and the mission's end in the log
+extern "C" void HostMissionFile(void * mission, void * file, unsigned id);
+extern "C" void HostMissionEnded(void * mission);
+extern void HostLog(const char * format, ...);
 void  __cdecl SetPlayerOverlayFlag(CmdArg * args, int flag);
 void  __cdecl ScriptFade(CmdArg * args, int flag);
 void  EndWindow(int kind);
@@ -1217,6 +1222,8 @@ void CMission::WaitUncoveredPauseClosed() {
 // the objects that hang off it, then frees the stage and mission resources
 // unless the next mission (when there is one) needs them.
 CMission::~CMission() {
+	HostLog("mission %x ends; the next %x", missionId, nextMission() ? nextMission()->missionId : 0xFFFFFFFF);
+	HostMissionEnded(this);   // port: its own file may go from here on; another running mission's may not
 	if (hasPendingLoaderCmd != 0) {
 		freeCurrentFile();
 	}
@@ -1268,6 +1275,7 @@ UINT CMission::setupFromBin(BOOL loadBin) {
 	static UINT g_profKModeSettings[13][4] = { { 0, 0, 0, 0 }, { 0x200, 0x3ff, 0, 0 }, { 0, 0xe0, 0, 0 }, { 0xa9, 0xe0, 0, 0 }, { 0x148, 0xe0, 0, 0 }, { 0xe, 0xe0, 0, 0 }, { 0x10, 0xe0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0x3908 }, { 0, 0, 0, 0x489 }, { 0, 0, 0, 0x268 }, { 0, 0, 0, 0x18 }, { 0, 0, 0, 0xe } };
 	if (loadBin != 0) {
 		layout = (MissionBin *)FileGet(eFILETYPE_MISSIONBIN, missionId, 0, 0);
+		HostMissionFile(this, layout, missionId);
 		stageId = layout->stageId;
 		stageFile = FileGet(eFILETYPE_STAGE1, layout->stageId, 0, 0);
 		resources = (Resource *)operator new((layout->resources.count + 9) * sizeof(Resource));
@@ -1498,6 +1506,7 @@ void CMission::WaitMssnBin() {
 	if (FileCheck(eFILETYPE_MISSIONBIN, missionId)) {
 		g_ResourceManager.CreateResource((eRESTYPE)0, missionId);
 		layout = (MissionBin *)FileGet(eFILETYPE_MISSIONBIN, missionId, 0, 0);
+		HostMissionFile(this, layout, missionId);
 		stageId = layout->stageId;
 		setupProgress = 1;
 		nextSwitcherFunction = (someCtorArg != 0) ? 2 : 3;

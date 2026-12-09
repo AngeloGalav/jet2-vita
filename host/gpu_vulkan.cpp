@@ -389,8 +389,16 @@ class Vulkan : public Device {
 		VkFormatProperties fp;
 		vkGetPhysicalDeviceFormatProperties(physical, VK_FORMAT_D24_UNORM_S8_UINT, &fp);
 		if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) depthFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
-		HostLog("vulkan: %s, driver %u.%u", properties.deviceName, VK_API_VERSION_MAJOR(properties.apiVersion),
-		        VK_API_VERSION_MINOR(properties.apiVersion));
+		// the driver's version is the vendor's own packing: NVIDIA's 10.8.8.6 bits, Intel's on Windows 18.14, the
+		// others Vulkan's own
+		uint32_t v = properties.driverVersion;
+		char driver[32];
+		if (properties.vendorID == 0x10DE) snprintf(driver, sizeof driver, "%u.%u", v >> 22, (v >> 14) & 0xFF);
+		else if (properties.vendorID == 0x8086) snprintf(driver, sizeof driver, "%u.%u", v >> 14, v & 0x3FFF);
+		else snprintf(driver, sizeof driver, "%u.%u.%u", VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v), VK_API_VERSION_PATCH(v));
+		HostLog("vulkan: %s, driver %s, Vulkan %u.%u, vendor %04x device %04x", properties.deviceName, driver,
+		        VK_API_VERSION_MAJOR(properties.apiVersion), VK_API_VERSION_MINOR(properties.apiVersion), properties.vendorID,
+		        properties.deviceID);
 		if (fullScreenExclusive) HostLog("vulkan: exclusive fullscreen disabled");
 		return true;
 	}

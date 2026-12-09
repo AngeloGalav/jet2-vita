@@ -466,8 +466,28 @@ static void StickDeadZone(SHORT & x, SHORT & y, float from) {
 
 // The pad of a port as this machine has it: its pad, with the settings' buttons, and on the first the keyboard and a
 // test's presses
+// A port's pad coming or going, in the log: what it is (the game reads the four ports every tick)
+static void LogPadChange(DWORD port) {
+	static LONG seen[4] = { -2, -2, -2, -2 };
+	LONG what = pads::detail::portOf[port];
+	if (what == seen[port]) return;
+	seen[port] = what;
+	if (what < 0) {
+		HostLog("pad %lu: none", port + 1);
+		return;
+	}
+	if (what < 4) {
+		HostLog("pad %lu: an XInput pad (an Xbox pad or one that acts as one), XInput slot %ld", port + 1, what);
+		return;
+	}
+	static const char * const kinds[] = { "a HID gamepad", "a DualShock 4", "a DualSense", "a Switch Pro Controller" };
+	const pads::detail::Device * d = pads::detail::devices[what - 4];
+	HostLog("pad %lu: %s%s", port + 1, d ? kinds[d->kind] : "a HID gamepad", d && d->bluetooth ? " over Bluetooth" : "");
+}
+
 static XPad LocalPad(DWORD port) {
 	XPad pad = {};
+	if (port < 4) LogPadChange(port);
 	pads::State p = InputReplaying() ? pads::State() : pads::Read((int)port);
 	// (a pad is this window's while the window is the one in front, as the keyboard is: two copies of the game on one
 	// machine are then played one at a time, and a pad does nothing to a game behind another program)

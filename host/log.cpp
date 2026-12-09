@@ -15,6 +15,31 @@ static char s_recent[RECENT][256];
 static int s_recentNext;
 static SRWLOCK s_recentLock = SRWLOCK_INIT;
 
+// The flight recorder: the last EVENTS of the small things the game does, too many for the log (each file opened,
+// each large block of memory taken and given back, each kind of sound buffer, the missions' files), kept in memory
+// with the game's clock and the thread, and written into the log only when the game crashes (Report) and into F12's
+// report. A line is a few hundred nanoseconds; nothing goes to the disk.
+static const LONG EVENTS = 2048;   // a power of 2
+static char s_events[EVENTS][128];
+static volatile LONG s_eventNext;
+double HostGameSeconds();   // host/device.cpp
+
+void HostEvent(const char * format, ...) {
+	char * line = s_events[(InterlockedIncrement(&s_eventNext) - 1) & (EVENTS - 1)];
+	int n = snprintf(line, sizeof s_events[0], "%9.3f %5lu ", HostGameSeconds(), GetCurrentThreadId());
+	va_list args;
+	va_start(args, format);
+	vsnprintf(line + n, sizeof s_events[0] - n, format, args);
+	va_end(args);
+}
+
+// The events, the oldest first, each line given to put (a crash's report logs them; F12's writes them to its file)
+template <class Put> static void Events(Put put) {
+	LONG next = s_eventNext;
+	for (LONG i = next > EVENTS ? next - EVENTS : 0; i < next; i++)
+		if (s_events[i & (EVENTS - 1)][0]) put(s_events[i & (EVENTS - 1)]);
+}
+
 void HostRecentLog(FILE * out) {
 	AcquireSRWLockExclusive(&s_recentLock);
 	for (int i = 0; i < RECENT; i++) {
@@ -22,6 +47,8 @@ void HostRecentLog(FILE * out) {
 		if (*line) fprintf(out, "%s\n", line);
 	}
 	ReleaseSRWLockExclusive(&s_recentLock);
+	fprintf(out, "\nthe last events (game seconds, thread):\n");
+	Events([out](const char * line) { fprintf(out, "%s\n", line); });
 }
 
 // The line a run's log ends with when the game closed as it should (HostLogEnded). A log without it was cut short: a
@@ -60,8 +87,86 @@ static void Prune(const char * pattern, const char * skip, int kept) {
 	for (int i = 0; i < count - kept; i++) DeleteFileA(found[i]);
 }
 
+#ifndef JET2_VERSION
+#define JET2_VERSION "?"
+#endif
+
+// A value of the registry under HKEY_LOCAL_MACHINE, its 64-bit view (the 32-bit game would read the 32-bit one, which
+// can name another edition of Windows): "" or 0 when missing
+static void RegistryText(const char * key, const char * value, char * out, DWORD size) {
+	out[0] = 0;
+	if (RegGetValueA(HKEY_LOCAL_MACHINE, key, value, RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, out, &size) != ERROR_SUCCESS) out[0] = 0;
+}
+static DWORD RegistryNumber(const char * key, const char * value) {
+	DWORD number = 0, size = sizeof number;
+	RegGetValueA(HKEY_LOCAL_MACHINE, key, value, RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, nullptr, &number, &size);
+	return number;
+}
+
+const char * HostIniPath();   // host/window.cpp
+
+// The first lines of every log, what is needed to read the rest: the game's version and build, the machine (Windows,
+// the processor, the memory, the display) and the settings as jsrf.ini has them (the server's key left out). The
+// card and its driver follow when the renderer starts, the pads as they are found.
+static void Header(FILE * file) {
+	SYSTEMTIME now;
+	GetLocalTime(&now);
+	char exe[MAX_PATH];
+	GetModuleFileNameA(nullptr, exe, MAX_PATH);
+	const char * exeName = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
+	fprintf(file, "Jet2 %s, %s (%d-bit), built %s, started %04d-%02d-%02d %02d:%02d:%02d\n", JET2_VERSION, exeName,
+	        (int)sizeof(void *) * 8, __DATE__, now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+	fprintf(file, "folder %.*s\n", (int)(exeName - exe), exe);
+	// Windows: its name says 10 on 11 too, so 11 is told by the build
+	const char * nt = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+	char product[128], display[64], build[32];
+	RegistryText(nt, "ProductName", product, sizeof product);
+	RegistryText(nt, "DisplayVersion", display, sizeof display);
+	RegistryText(nt, "CurrentBuildNumber", build, sizeof build);
+	if (atoi(build) >= 22000 && !strncmp(product, "Windows 10", 10)) memcpy(product + 8, "11", 2);
+	fprintf(file, "%s %s, build %s.%lu%s\n", product, display, build, RegistryNumber(nt, "UBR"),
+	        GetModuleHandleA("ntdll.dll") && GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") ? " (Wine)" : "");
+	char cpu[128];
+	RegistryText("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString", cpu, sizeof cpu);
+	for (size_t n = strlen(cpu); n && cpu[n - 1] == ' '; n--) cpu[n - 1] = 0;   // (some pad it with spaces)
+	MEMORYSTATUSEX memory = { sizeof memory };
+	GlobalMemoryStatusEx(&memory);
+	fprintf(file, "%s, %lu threads; memory %.1f GB, %.1f GB free\n", cpu, GetActiveProcessorCount(ALL_PROCESSOR_GROUPS),
+	        memory.ullTotalPhys / 1073741824.0, memory.ullAvailPhys / 1073741824.0);
+	DEVMODEA mode = { };
+	mode.dmSize = sizeof mode;
+	if (EnumDisplaySettingsA(nullptr, ENUM_CURRENT_SETTINGS, &mode))
+		fprintf(file, "the main display: %lux%lu at %lu Hz, %d monitors\n", mode.dmPelsWidth, mode.dmPelsHeight,
+		        mode.dmDisplayFrequency, GetSystemMetrics(SM_CMONITORS));
+	if (FILE * ini = fopen(HostIniPath(), "r")) {
+		char line[512], all[4096] = "";
+		size_t used = 0;
+		while (fgets(line, sizeof line, ini)) {
+			line[strcspn(line, "\r\n")] = 0;
+			if (!line[0] || !strncmp(line, "serverkey=", 10)) continue;
+			used += snprintf(all + used, used < sizeof all ? sizeof all - used : 0, "%s%s", used ? " " : "", line);
+			if (used >= sizeof all) break;
+		}
+		fclose(ini);
+		fprintf(file, "settings: %s\n", all);
+	} else {
+		fprintf(file, "settings: no jsrf.ini, the defaults\n");
+	}
+	for (const char * name : { "JSRF_DATA", "JSRF_START", "JSRF_SAVE", "JSRF_INI", "JSRF_REPLAY" })
+		if (const char * value = getenv(name)) fprintf(file, "%s=%s\n", name, value);
+}
+
 // What OpenLog found of the last run, said in this run's log once it is open
 static char s_lastRun[MAX_PATH + 64];
+
+// The log just opened: its header, and what was found of the last run
+static FILE * Started(FILE * file) {
+	if (file) {
+		Header(file);
+		if (s_lastRun[0]) fprintf(file, "%s\n", s_lastRun);
+	}
+	return file;
+}
 
 // jsrf.log is this run's. The last run's is moved first to logs\jsrf-<when it was last written>.log, with "-crashed"
 // before the .log when it did not end as it should (no ENDED line: a player sends that one, not the new jsrf.log), and
@@ -92,7 +197,7 @@ static FILE * OpenLog() {
 			snprintf(name, sizeof name, "logs\\jsrf-%04d-%02d-%02d_%02d-%02d-%02d-%lu.log", now.wYear, now.wMonth, now.wDay,
 			         now.wHour, now.wMinute, now.wSecond, GetCurrentProcessId());
 			snprintf(s_lastRun, sizeof s_lastRun, "jsrf.log is another game's, running: this one's log is %s", name);
-			return fopen(name, "w");
+			return Started(fopen(name, "w"));
 		}
 		if (!ended)
 			snprintf(s_lastRun, sizeof s_lastRun, "the last run did not end as it should (%s): its log is %s",
@@ -100,7 +205,7 @@ static FILE * OpenLog() {
 		Prune("logs\\jsrf-*.log", "-crashed", KEPT);
 		Prune("logs\\jsrf-*-crashed*.log", nullptr, KEPT_CRASHED);
 	}
-	return fopen("jsrf.log", "w");
+	return Started(fopen("jsrf.log", "w"));
 }
 
 static void Print(const char * format, va_list args) {
@@ -114,9 +219,6 @@ static void Print(const char * format, va_list args) {
 	printf("%s\n", line);
 	fflush(stdout);
 	if (file) {
-		static bool said;
-		if (!said && s_lastRun[0]) fprintf(file, "%s\n", s_lastRun);
-		said = true;
 		fprintf(file, "%s\n", line);
 		fflush(file);
 	}
@@ -325,6 +427,8 @@ static void Report(EXCEPTION_POINTERS * info, const char * how) {
 	        context.Ebx, context.Ecx, context.Edx, context.Esi, context.Edi, context.Ebp, context.Esp);
 #endif
 	Walk(context);
+	HostLog("the last events before it (game seconds, thread):");
+	Events([](const char * line) { HostLog("  %s", line); });
 	WriteDump(info);
 }
 

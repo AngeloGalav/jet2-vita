@@ -109,12 +109,52 @@ extern "C" bool HostWatchFree(void * base) {
 
 // The game's VirtualAlloc: what it reserves is watched; a commit inside it, and everything else, is as asked.
 extern "C" void * __stdcall HostVirtualAlloc(void * address, SIZE_T bytes, DWORD type, DWORD protect) {
-	if (!address && (type & MEM_RESERVE) && (type & MEM_COMMIT) && protect == PAGE_READWRITE)
-		if (void * base = HostWatchAlloc(bytes)) return base;
-	return HostLowAlloc(address, bytes, type, protect);
+	void * base = nullptr;
+	if (!address && (type & MEM_RESERVE) && (type & MEM_COMMIT) && protect == PAGE_READWRITE) base = HostWatchAlloc(bytes);
+	if (!base) base = HostLowAlloc(address, bytes, type, protect);
+	HostEvent("VirtualAlloc %p, %zu bytes, type %lx: %p", address, bytes, type, base);
+	return base;
+}
+
+// The mission files in use (CMission::WaitMssnBin and setupFromBin take one, the mission's end lets it go): one
+// released while its mission still runs is a bug, and the log gets who released it, the frames of the caller. An online
+// map change crashed in CMission::InitStage1 reading a mission file already released.
+extern "C" void HostLogStack(const char * why);   // host/log.cpp
+struct MissionFile { void * mission, * file; };
+static MissionFile s_missionFiles[4];
+static SRWLOCK s_missionLock = SRWLOCK_INIT;
+
+extern "C" void HostMissionFile(void * mission, void * file, unsigned id) {
+	HostLog("mission %x takes its file %p", id, file);
+	AcquireSRWLockExclusive(&s_missionLock);
+	MissionFile * slot = nullptr;
+	for (MissionFile & m : s_missionFiles)
+		if (m.mission == mission || (!slot && !m.mission)) slot = &m;
+	if (slot) *slot = { mission, file };
+	ReleaseSRWLockExclusive(&s_missionLock);
+}
+
+extern "C" void HostMissionEnded(void * mission) {
+	AcquireSRWLockExclusive(&s_missionLock);
+	for (MissionFile & m : s_missionFiles)
+		if (m.mission == mission) m = {};
+	ReleaseSRWLockExclusive(&s_missionLock);
 }
 
 extern "C" int __stdcall HostVirtualFree(void * address, SIZE_T bytes, DWORD type) {
+	HostEvent("VirtualFree %p, %zu bytes, type %lx", address, bytes, type);
+	if (type == MEM_RELEASE && address) {
+		AcquireSRWLockExclusive(&s_missionLock);
+		bool inUse = false;
+		for (MissionFile & m : s_missionFiles)
+			if (m.file == address) inUse = true, m = {};
+		ReleaseSRWLockExclusive(&s_missionLock);
+		if (inUse) {
+			char line[96];
+			snprintf(line, sizeof line, "ERROR: a running mission's file %p is released, by:", address);
+			HostLogStack(line);
+		}
+	}
 	if (type == MEM_RELEASE && HostWatchFree(address)) return TRUE;
 	return VirtualFree(address, bytes, type);
 }
@@ -123,7 +163,10 @@ extern "C" int __stdcall HostVirtualFree(void * address, SIZE_T bytes, DWORD typ
 static const SIZE_T LARGE = 64 * 1024;
 extern "C" void * __stdcall HostHeapAlloc(HANDLE heap, DWORD flags, SIZE_T bytes) {
 	if (bytes >= LARGE)
-		if (void * base = HostWatchAlloc(bytes)) return base;
+		if (void * base = HostWatchAlloc(bytes)) {
+			HostEvent("HeapAlloc %zu bytes: %p", bytes, base);
+			return base;
+		}
 #ifdef _WIN64
 	return malloc(bytes);   // below 2 GB (host/lowmem.cpp), zeroed
 #else
@@ -132,7 +175,10 @@ extern "C" void * __stdcall HostHeapAlloc(HANDLE heap, DWORD flags, SIZE_T bytes
 }
 
 extern "C" int __stdcall HostHeapFree(HANDLE heap, DWORD flags, void * p) {
-	if (p && HostWatchFree(p)) return TRUE;
+	if (p && HostWatchFree(p)) {
+		HostEvent("HeapFree %p", p);
+		return TRUE;
+	}
 #ifdef _WIN64
 	free(p);
 	return TRUE;

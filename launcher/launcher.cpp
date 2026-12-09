@@ -100,7 +100,6 @@ struct Options {
 	int renderer = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") ? 2 : 1;   // 0 D3D11, 1 D3D12, 2 Vulkan
 	bool dlaa = false;        // anti-aliasing by DLAA (NVIDIA's DLSS; the D3D12 renderer, an RTX card) in place of MSAA
 	int logic = 240, start = START_INTROS, character = 0, draw = 22000, objects = 5000, anisotropy = 16;
-	bool inputLog = false;    // logs\*.jsrfinput: the session's input, to play it again (host/inputlog.cpp)
 	bool authentic = false;   // Classic, the game as the Xbox ran it: jsrf_x86.exe, 640x480, 4:3, 60 Hz (host/video.h)
 	int msaa = 4, scale = 100, language = 1, mouseSens = 100;
 	bool vsync = false, hdr = false;
@@ -171,7 +170,6 @@ static Options Read() {
 			while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
 			(line[0] == 'p' ? o.pad : o.keys) = text;
 		}
-		else if (!strcmp(line, "inputlog")) o.inputLog = value != 0;
 		else if (!strcmp(line, "renderer")) o.renderer = !strncmp(equals + 1, "vulkan", 6) ? 2 : !strncmp(equals + 1, "d3d12", 5) ? 1 : 0;
 		else if (!strcmp(line, "dlaa")) o.dlaa = value != 0;
 		else {
@@ -198,10 +196,10 @@ static bool Write(const Options & o) {
 	FILE * file = _wfopen((s_folder + L"jsrf.ini").c_str(), L"w");
 	if (!file) return false;
 	fprintf(file, "width=%d\nheight=%d\nfullscreen=%d\nlogic=%d\nfarplane=%d\nobjectdistance=%d\nvisibilitylist=%d\nstart=%d\n"
-	              "character=%d\nfreelook=%d\nnofog=%d\nanisotropy=%d\nclassic=%d\nrenderer=%s\ninputlog=%d\n"
+	              "character=%d\nfreelook=%d\nnofog=%d\nanisotropy=%d\nclassic=%d\nrenderer=%s\n"
 	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\nmouselook=%d\nmousesens=%d\nhrtf=%d\ncustommusic=%d\ncamerarecenter=%d\nsticksens=%d\nstickdead=%d\n", o.width, o.height, o.fullscreen,
 	        o.logic, o.draw, o.objects, o.visibilityList, o.start, o.character, o.freeLook, o.noFog, o.anisotropy, o.authentic,
-	        o.renderer == 2 ? "vulkan" : o.renderer == 1 ? "d3d12" : "d3d11", o.inputLog, o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens, o.hrtf, o.customMusic, o.cameraRecenter, o.stickSens, o.stickDead);
+	        o.renderer == 2 ? "vulkan" : o.renderer == 1 ? "d3d12" : "d3d11", o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens, o.hrtf, o.customMusic, o.cameraRecenter, o.stickSens, o.stickDead);
 	if (o.missionChapter >= 0) fprintf(file, "mission=%d,%d\n", o.missionChapter, o.missionNumber);
 	if (!o.pad.empty()) fprintf(file, "pad=%s\n", o.pad.c_str());
 	if (!o.keys.empty()) fprintf(file, "keys=%s\n", o.keys.c_str());
@@ -656,7 +654,7 @@ static const float PLAY_GAP = 10, PLAY_H = 44;   // the Play bar under the box
 // What the window shows, each an index into its list (s_modes, s_logics, ...) or 0 and 1
 static struct Settings {
 	int classic, resolution, fullscreen, logic, vsync, hdr, msaa, scale, anisotropy, draw, objects, fog, renderer, visibility,
-	    inputLog, camera, mouseSens, stickSens, stickDead, start, character, language, hrtf, customMusic;
+	    camera, mouseSens, stickSens, stickDead, start, character, language, hrtf, customMusic;
 } s_set;
 static const int DLAA = (int)std::size(s_samples);   // the anti-aliasing list's last entry, after the MSAA ones
 
@@ -750,7 +748,6 @@ static void BuildPages() {
 		{ L"Stick Sensitivity", &s_set.stickSens, 79, StickSensText, 18, IT_LOOK },
 		{ L"HRTF", &s_set.hrtf, 2, OnOff, 1, 0, 12 },
 		{ L"Custom Music", &s_set.customMusic, 3, CustomMusicText, 0 },   // the songs in custom/music, beside the game
-		{ L"Input Logging", &s_set.inputLog, 2, OnOff, ANY },
 	};
 	s_pages[PAGE_GRAPHICS] = {
 		{ L"Fullscreen", &s_set.fullscreen, 2, OnOff, ANY },
@@ -1431,7 +1428,6 @@ static void LoadSettings(const Options & o) {
 	s.fog = !o.noFog;
 	s.renderer = o.renderer;
 	s.visibility = !o.visibilityList;
-	s.inputLog = o.inputLog;
 	s.camera = !o.freeLook ? 0 : o.cameraRecenter ? 2 : 1;
 	s.mouseSens = (o.mouseSens < 1 ? 1 : o.mouseSens > SENS_MOST ? SENS_MOST : o.mouseSens) - 1;
 	s.stickSens = (o.stickSens < 10 ? 10 : o.stickSens > 400 ? 400 : o.stickSens) / 5 - 2;
@@ -1493,7 +1489,6 @@ static bool Save(Options & o, int & start) {
 	o.renderer = s.renderer;
 	if (o.dlaa && !o.authentic) o.renderer = 1;
 	o.fullscreen = s.fullscreen != 0;
-	o.inputLog = s.inputLog != 0;
 	o.character = s.character;
 	start = s.start;
 	if (start < 0 || start >= STARTS + (int)s_missions.size() || (o.authentic && start >= STARTS)) start = 0;

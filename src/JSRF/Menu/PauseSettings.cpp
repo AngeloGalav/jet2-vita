@@ -24,6 +24,7 @@ extern "C" int HostGraphicsLocked(int item);   // drawn faint: it can't be chang
 extern "C" int HostGraphicsHidden(int item);   // left out of the list (host/window.cpp)
 extern "C" void HostGraphicsShowing(int item);   // the selected item, every frame the settings are drawn (host/device.cpp)
 extern "C" unsigned long HostFrameNumber(void);   // host/device.cpp
+void HostLog(const char * format, ...);   // host/log.cpp
 
 // The settings by number: vibration, music volume, effect volume, music shuffle, resolution, fullscreen, then the
 // launcher's graphics settings (GRAPHICS on, host/window.cpp's numbers after it): update rate, draw distance, object
@@ -112,6 +113,19 @@ static void Change(int direction) {
 		break;
 	}
 	playSound(eSFXFILE_SYS, 1, NULL);
+	// the change, in the log: the setting and what it is now
+	char value[64];
+	g_SaveData.GetVolumeSettings(&music, &effects);
+	switch (item) {
+	case 0: sprintf(value, "%s", g_SaveData.GetRumbleEnabled() ? "On" : "Off"); break;
+	case 1: sprintf(value, "%d%%", (int)(music * 100.0f + 0.5f)); break;
+	case 2: sprintf(value, "%d%%", (int)(effects * 100.0f + 0.5f)); break;
+	case 3: sprintf(value, "%s", s_shuffleNames[g_SaveData.GetMusicShuffle() <= 2 ? g_SaveData.GetMusicShuffle() : 0]); break;
+	case 4: sprintf(value, "%d x %d", HostDisplayWidth(), HostDisplayHeight()); break;
+	case 5: sprintf(value, "%s", HostIsFullscreen() ? "On" : "Off"); break;
+	default: HostGraphicsText(item - GRAPHICS, value, sizeof value); break;
+	}
+	HostLog("setting: %s = %s", item < GRAPHICS ? g_optionsPageNames[1][item]   /* English */ : s_graphicsNames[item - GRAPHICS], value);
 }
 
 // Reads the pad while the settings are open; FALSE when they are not, and the pause menu reads it.
