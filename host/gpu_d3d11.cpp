@@ -897,7 +897,13 @@ public:
 		Forget();   // the next frame's first draw sets everything again
 	}
 
-	void Present() override { swapChain->Present(vsync ? 1 : 0, !vsync && tearing ? DXGI_PRESENT_ALLOW_TEARING : 0); }
+	void Present() override {
+		HRESULT hr = swapChain->Present(vsync ? 1 : 0, !vsync && tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+		// a device the driver reset or removed (a display or GPU change while the game was behind another window) shows
+		// nothing more: said, not left frozen on its last picture as if the game had hung
+		if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
+			HostFatal("d3d11: showing a frame failed (%08lx; the device: %08lx)", (unsigned long)hr, (unsigned long)device->GetDeviceRemovedReason());
+	}
 	void SetVSync(bool on) override { vsync = on; }
 
 	// The window's buffers made again: of that size, HDR10's 10 bits or the 8 as before.

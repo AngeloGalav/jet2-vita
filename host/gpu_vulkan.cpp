@@ -154,6 +154,7 @@ class Vulkan : public Device {
 	VkFormat swapFormat = COLOUR_FORMAT;
 	VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
 	uint32_t swapIndex = 0;
+	bool needSwapchain = false;   // an acquire or present failed some other way than out of date: the swapchain is made again
 	bool acquired = false;   // a swapchain image is taken for this frame (EndFrame), for Present
 	bool vsync = false;
 	bool wireframe = false, anisotropy = false;
@@ -1565,6 +1566,9 @@ public:
 				if (swapchain) r = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, frame().acquired, VK_NULL_HANDLE, &swapIndex);
 			}
 			acquired = swapchain && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR);
+			// (any other failure, the surface lost with the window's state changed away from the game, would otherwise
+			// leave the last picture up for good: Present only made the swapchain again when there was none)
+			if (swapchain && !acquired) needSwapchain = true;
 		}
 		if (!acquired) {
 			SubmitCommands(VK_NULL_HANDLE, VK_NULL_HANDLE);
@@ -1622,12 +1626,14 @@ public:
 			info.pImageIndices = &swapIndex;
 			VkResult r = vkQueuePresentKHR(queue, &info);
 			acquired = false;
-			if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
+			if (r != VK_SUCCESS) {
 				vkDeviceWaitIdle(device);
 				CreateSwapchain();
 			}
-		} else if (!swapchain) {
-			CreateSwapchain();   // after the window was minimised
+		} else if (!swapchain || needSwapchain) {
+			needSwapchain = false;
+			if (swapchain) vkDeviceWaitIdle(device);
+			CreateSwapchain();   // after the window was minimised, or an acquire failed
 		}
 		// pipelines made this frame kept for the next run, at most every ten seconds
 		if (newPipelines && HostSeconds() - cacheSaved > 10) {

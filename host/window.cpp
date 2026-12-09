@@ -304,6 +304,14 @@ extern "C" int HostStickDead(void) {
 
 void HostCreateWindow() {
 	SetProcessDPIAware();
+	// Windows 11 puts a process whose window is behind others or minimised in its efficiency mode (slow cores, low
+	// clocks, a coarse timer): the game's sound and frames fell behind after an Alt+Tab. It is told not to.
+	{
+		struct { ULONG version, controlMask, stateMask; } throttling = { 1, 5, 0 };   // execution speed and timer resolution: off
+		typedef BOOL (WINAPI * SetInfo)(HANDLE, int, void *, DWORD);
+		if (auto set = (SetInfo)GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetProcessInformation"))
+			set(GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &throttling, sizeof throttling);
+	}
 	ReadOptions();
 	FitWindowedResolution();
 	WNDCLASSA wc = {};

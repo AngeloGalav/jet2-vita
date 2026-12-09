@@ -25,7 +25,9 @@
 
 namespace {
 
-constexpr int RATE = 48000, FRAME = 32, FRAMES_A_BLOCK = 15, BLOCK = FRAME * FRAMES_A_BLOCK, BLOCKS = 4;
+constexpr int RATE = 48000, FRAME = 32, FRAMES_A_BLOCK = 15, BLOCK = FRAME * FRAMES_A_BLOCK, BLOCKS = 16, FIRST_DEPTH = 6;
+// (BLOCKS blocks of 10 ms are made ready, of which the first FIRST_DEPTH are in use: a run dry of the device (a mix that
+// took longer than the blocks queued, on a slow or busy processor) deepens the queue by two blocks, to all of them.)
 constexpr WORD XBOX_ADPCM = 0x0069;
 constexpr DWORD CTRL3D = 0x10, SUBMIX = 0x00082000;
 constexpr int BINS = 32, BIN_I3DL2 = 10, BIN_SUBMIX = 31;
@@ -1328,6 +1330,13 @@ void Mix(float * out) {
 }
 
 unsigned __stdcall MixerThread(void *) {
+	// the multimedia scheduler's Pro Audio class keeps this thread running on time when other work is heavy, and
+	// Windows 11 does not throttle it with the window in the background
+	if (HMODULE avrt = LoadLibraryA("avrt.dll")) {
+		auto set = (HANDLE (WINAPI *)(LPCSTR, LPDWORD))GetProcAddress(avrt, "AvSetMmThreadCharacteristicsA");
+		DWORD task = 0;
+		if (set) set("Pro Audio", &task);
+	}
 	HANDLE done = CreateEventA(nullptr, FALSE, FALSE, nullptr);
 	// 32-bit float to the device: the 24 bits of the console's mix are kept whole
 	WAVEFORMATEX format = { 3 /* WAVE_FORMAT_IEEE_FLOAT */, 2, RATE, RATE * 8, 8, 32, 0 };
@@ -1355,6 +1364,7 @@ unsigned __stdcall MixerThread(void *) {
 	QueryPerformanceFrequency(&frequency);
 	QueryPerformanceCounter(&last);
 	double owed = 0;
+	int depth = FIRST_DEPTH;
 	for (;;) {
 		if (silent) {
 			// without a device the cursors still have to move, at the device's pace
@@ -1366,7 +1376,31 @@ unsigned __stdcall MixerThread(void *) {
 			for (; owed >= BLOCK; owed -= BLOCK) Mix(samples[0]);
 			continue;
 		}
-		for (int i = 0; i < BLOCKS; i++)
+		// the device ran dry when every block was done before this wake: a hole in the sound
+		{
+			int done = 0;
+			for (int i = 0; i < depth; i++) done += (headers[i].dwFlags & WHDR_DONE) != 0;
+			static int starved, wakes, worstDone;
+			static LARGE_INTEGER reported;
+			wakes++;
+			worstDone = std::max(worstDone, done);
+			if (done == depth && wakes > BLOCKS + 2) {
+				starved++;
+				if (depth < BLOCKS) {
+					depth += 2;
+					HostLog("sound underrun: the device ran dry, the queue is %d ms now", depth * 10);
+				}
+			}
+			LARGE_INTEGER now;
+			QueryPerformanceCounter(&now);
+			if (!reported.QuadPart) reported = now;
+			if ((now.QuadPart - reported.QuadPart) / (double)frequency.QuadPart >= 5) {
+				if (starved) HostLog("sound underrun: the device ran dry %d times in 5 s (%d wakes, at most %d of %d blocks waiting)", starved, wakes, worstDone, depth);
+				starved = wakes = worstDone = 0;
+				reported = now;
+			}
+		}
+		for (int i = 0; i < depth; i++)
 			if (headers[i].dwFlags & WHDR_DONE) {
 				headers[i].dwFlags &= ~WHDR_DONE;
 				Mix(samples[i]);
