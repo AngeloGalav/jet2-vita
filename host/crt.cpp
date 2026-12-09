@@ -79,13 +79,8 @@ void * __cdecl malloc(size_t bytes) {
 			return p;
 		}
 	}
-#ifdef _WIN64
 	void * heap = nullptr;
 	char * raw = (char *)HostLowHeapAlloc(bytes + sizeof(Header) + 16, &heap);
-#else
-	void * heap = GetProcessHeap();
-	char * raw = (char *)HeapAlloc(heap, 8 /* zeroed */, bytes + sizeof(Header) + 16);
-#endif
 	if (!raw) return nullptr;
 	char * p = (char *)(((size_t)raw + sizeof(Header) + 15) & ~(size_t)15);
 	((Header *)p)[-1] = { heap, raw, bytes, MARK };

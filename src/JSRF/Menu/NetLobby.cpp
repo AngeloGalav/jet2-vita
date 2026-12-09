@@ -16,7 +16,7 @@ every stage and character is open (HostNetWorld). The players who are in the sam
 #include "../Files/SaveData.hpp"
 
 extern "C" {
-int  HostNetOnlineAvailable(void);           // host/online.cpp: not in Classic, and there is a server
+int  HostNetOnlineAvailable(void);           // host/online.cpp: there is a server
 void HostNetConnect(void);
 void HostNetCancel(void);
 int  HostNetLobby(char * text, int size);    // 0 closed, 2 connecting, 3 connected, 5 failed

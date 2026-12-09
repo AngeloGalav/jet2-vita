@@ -1,5 +1,5 @@
 // launcher.exe: the game's settings in a window that looks like the game's own Settings screen (pages of them), written to
-// jsrf.ini, and Play, which starts jsrf.exe beside it (or jsrf_x86.exe, the Classic mode), at the title or straight in
+// jsrf.ini, and Play, which starts jsrf.exe beside it, at the title or straight in
 // a stage (JSRF_START, see host/start.cpp). The first time, it unpacks the player's disc image into the game folder
 // beside it, which host/files.cpp reads as the disc. From its start it encodes, in the background, the songs of
 // custom/music the cache does not have yet (host/musiccache.h), the Play button filling as it goes; Play pressed before
@@ -64,7 +64,7 @@ static const Start s_starts[] = {
 	{ L"The skyscraper district and Pharaoh Park", 4, 70 },
 };
 static const int STARTS = (int)(sizeof s_starts / sizeof *s_starts);
-// The stages by the number a mission's file begins with, for the list of every mission (Modern)
+// The stages by the number a mission's file begins with, for the list of every mission
 static const struct { unsigned id; const wchar_t * name; } s_stages[] = {
 	{ 0x00000, L"Garage" }, { 0x10000, L"Shibuya Terminal" }, { 0x10001, L"Chuo Street" }, { 0x10002, L"Dogenzaka Hill" },
 	{ 0x10003, L"Hikage Street" }, { 0x20000, L"Rokkaku-dai Heights" }, { 0x20001, L"Sewage Facility" },
@@ -109,13 +109,12 @@ struct Options {
 	int renderer = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") ? 2 : 1;   // 0 D3D11, 1 D3D12, 2 Vulkan
 	bool dlaa = false;        // anti-aliasing by DLAA (NVIDIA's DLSS; the D3D12 renderer, an RTX card) in place of MSAA
 	int logic = 240, start = START_INTROS, character = 0, draw = 22000, objects = 5000, anisotropy = 16;
-	bool authentic = false;   // Classic, the game as the Xbox ran it: jsrf_x86.exe, 640x480, 4:3, 60 Hz (host/video.h)
 	int msaa = 4, scale = 100, language = 1, mouseSens = 100;
 	bool vsync = false, hdr = false;
 	bool cameraRecenter = true;   // freelook gives the camera back to the game once the view is left alone (PlayerCameraModes)
 	int stickSens = 100, stickDead = 20;   // the right stick's turn rate and both sticks' dead zone, percent
-	bool hrtf = false;        // 3D sounds through the Xbox's HRTF filters (host/sound.cpp): off, on in Classic
-	int customMusic = 1;      // the songs in custom/music (host/music.cpp): 0 off, 1 mixed with the game's, 2 only them; off in Classic
+	bool hrtf = false;        // 3D sounds through the Xbox's HRTF filters (host/sound.cpp): off by default
+	int customMusic = 1;      // the songs in custom/music (host/music.cpp): 0 off, 1 mixed with the game's, 2 only them
 	int missionChapter = -1, missionNumber = 0;   // start: the mission chosen from the list of them all (start = STARTS)
 	std::string pad, keys;    // the Controls window's (host/input.cpp), empty the usual ones
 	std::vector<std::string> others;   // the lines of jsrf.ini the launcher does not set (freelook, ...), kept as they are
@@ -165,7 +164,6 @@ static Options Read() {
 		else if (!strcmp(line, "stickdead")) o.stickDead = value < 0 ? 0 : value > 60 ? 60 : value;
 		else if (!strcmp(line, "nofog")) o.noFog = value != 0;
 		else if (!strcmp(line, "anisotropy")) o.anisotropy = value;
-		else if (!strcmp(line, "authentic") || !strcmp(line, "classic")) o.authentic = value != 0;
 		else if (!strcmp(line, "msaa")) o.msaa = value;
 		else if (!strcmp(line, "renderscale")) o.scale = value;
 		else if (!strcmp(line, "vsync")) o.vsync = value != 0;
@@ -205,9 +203,9 @@ static bool Write(const Options & o) {
 	FILE * file = _wfopen((s_folder + L"jsrf.ini").c_str(), L"w");
 	if (!file) return false;
 	fprintf(file, "width=%d\nheight=%d\nfullscreen=%d\nlogic=%d\nfarplane=%d\nobjectdistance=%d\nvisibilitylist=%d\nstart=%d\n"
-	              "character=%d\nfreelook=%d\nnofog=%d\nanisotropy=%d\nclassic=%d\nrenderer=%s\n"
+	              "character=%d\nfreelook=%d\nnofog=%d\nanisotropy=%d\nrenderer=%s\n"
 	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\nmouselook=%d\nmousesens=%d\nhrtf=%d\ncustommusic=%d\ncamerarecenter=%d\nsticksens=%d\nstickdead=%d\n", o.width, o.height, o.fullscreen,
-	        o.logic, o.draw, o.objects, o.visibilityList, o.start, o.character, o.freeLook, o.noFog, o.anisotropy, o.authentic,
+	        o.logic, o.draw, o.objects, o.visibilityList, o.start, o.character, o.freeLook, o.noFog, o.anisotropy,
 	        o.renderer == 2 ? "vulkan" : o.renderer == 1 ? "d3d12" : "d3d11", o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens, o.hrtf, o.customMusic, o.cameraRecenter, o.stickSens, o.stickDead);
 	if (o.missionChapter >= 0) fprintf(file, "mission=%d,%d\n", o.missionChapter, o.missionNumber);
 	if (!o.pad.empty()) fprintf(file, "pad=%s\n", o.pad.c_str());
@@ -224,7 +222,7 @@ static void FindModes() {
 		if (mode.dmPelsWidth >= 640 && mode.dmPelsHeight >= 480)
 			s_modes.push_back({ (int)mode.dmPelsWidth, (int)mode.dmPelsHeight });
 	s_modes.push_back({ GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) });
-	s_modes.push_back({ 640, 480 });   // Classic's
+	s_modes.push_back({ 640, 480 });   // the Xbox's
 	std::sort(s_modes.begin(), s_modes.end());
 	s_modes.erase(std::unique(s_modes.begin(), s_modes.end()), s_modes.end());
 }
@@ -604,8 +602,7 @@ static bool Update() {
 	}
 	if (url.empty()) return false;
 	// the game holds its exes open while it runs
-	for (const wchar_t * exe : { L"jsrf.exe", L"jsrf_x86.exe" })
-		if (!Writable(s_folder + exe)) return false;
+	if (!Writable(s_folder + L"jsrf.exe")) return false;
 
 	std::wstring wtag(tag.begin(), tag.end());
 	if (MessageBoxW(nullptr, (L"Jet2 " + wtag + L" is out (you have v" JET2_WVERSION L").\n\nInstall it now? Your saves and settings are kept.").c_str(),
@@ -662,23 +659,21 @@ static const float PLAY_GAP = 10, PLAY_H = 44;   // the Play bar under the box
 
 // What the window shows, each an index into its list (s_modes, s_logics, ...) or 0 and 1
 static struct Settings {
-	int classic, resolution, fullscreen, logic, vsync, hdr, msaa, scale, anisotropy, draw, objects, fog, renderer, visibility,
+	int resolution, fullscreen, logic, vsync, hdr, msaa, scale, anisotropy, draw, objects, fog, renderer, visibility,
 	    camera, mouseSens, stickSens, stickDead, start, character, language, hrtf, customMusic;
 } s_set;
 static const int DLAA = (int)std::size(s_samples);   // the anti-aliasing list's last entry, after the MSAA ones
 
 enum { PAGE_GAME, PAGE_GRAPHICS, PAGE_CONTROLS, PAGES };
 static const wchar_t * s_pageNames[PAGES] = { L"Game", L"Display", L"Controls" };
-enum { IT_MODE = 1, IT_START, IT_CHARACTER, IT_MSAA, IT_RENDERER, IT_RESET, IT_LOOK, IT_SENS };
-// A row: a value of a list of them, or (no value) something to press. original: what Classic fixes it at (shown
-// faint while Classic is chosen), -1 fixed at its own value, ANY not fixed. gap: space above it, between groups.
-enum { ANY = -2 };
+enum { IT_START = 1, IT_CHARACTER, IT_MSAA, IT_RENDERER, IT_RESET, IT_LOOK, IT_SENS };
+// A row: a value of a list of them, or (no value) something to press. gap: space above it, between groups.
 struct Item {
-	const wchar_t * name; int * value; int count; std::wstring (*text)(int); int original, id; float gap;
+	const wchar_t * name; int * value; int count; std::wstring (*text)(int); int id; float gap;
 };
 static std::vector<Item> s_pages[PAGES];
 
-// The Controls page (Modern): the keys of each of the game's controls, two at most, and which of the pad's buttons is
+// The Controls page: the keys of each of the game's controls, two at most, and which of the pad's buttons is
 // each of the game's (host/input.cpp). A box is clicked, then the key, the mouse's button or the pad's button pressed.
 static int s_controlKeys[pads::CONTROLS][2], s_controlPad[pads::BUTTONS];
 static int s_waitRow = -1, s_waitColumn;   // the box waiting: columns 0 and 1 a key, 2 a button of the pad
@@ -713,7 +708,6 @@ static std::wstring Number(const wchar_t * format, int a, int b = 0) {
 	swprintf(text, 64, format, a, b);
 	return text;
 }
-static std::wstring ModeText(int i) { return i ? L"Classic" : L"Modern"; }
 static std::wstring OnOff(int i) { return i ? L"On" : L"Off"; }
 static std::wstring CustomMusicText(int i) { return i == 2 ? L"Only" : i == 1 ? L"Mixed" : L"Off"; }
 static std::wstring ResolutionText(int i) {
@@ -745,56 +739,52 @@ static std::wstring StartText(int i) { return i < STARTS ? s_starts[i].name : s_
 static std::wstring CharacterText(int i) { return s_characters[i]; }
 static std::wstring LanguageText(int i) { return s_languages[s_languagesHere[i]].name; }
 
-// The pages' rows, as the mode and the disc have them: every mission is Modern's (Classic's list ends with the stages)
+// The pages' rows, as the disc has them
 static void BuildPages() {
-	int vga = 0, english = 0;
-	for (size_t i = 0; i < s_modes.size(); i++) if (s_modes[i].first == 640 && s_modes[i].second == 480) vga = (int)i;
-	for (size_t i = 0; i < s_languagesHere.size(); i++) if (s_languagesHere[i] == 1) english = (int)i;
 	s_pages[PAGE_GAME] = {
-		{ L"Mode", &s_set.classic, 2, ModeText, ANY, IT_MODE },
-		{ L"Start In", &s_set.start, STARTS + (s_set.classic ? 0 : (int)s_missions.size()), StartText, ANY, IT_START, 12 },
-		{ L"Character", &s_set.character, (int)std::size(s_characters), CharacterText, ANY, IT_CHARACTER },
-		{ L"Language", &s_set.language, (int)s_languagesHere.size(), LanguageText, english },
-		{ L"Stick Dead Zone", &s_set.stickDead, 61, StickDeadText, 20 },   // both sticks'
-		{ L"Freelook", &s_set.camera, 3, CameraText, 0, 0, 12 },
-		{ L"Mouse Sensitivity", &s_set.mouseSens, SENS_MOST, MouseSensText, 99, IT_SENS },
-		{ L"Stick Sensitivity", &s_set.stickSens, 79, StickSensText, 18, IT_LOOK },
-		{ L"HRTF", &s_set.hrtf, 2, OnOff, 1, 0, 12 },
-		{ L"Custom Music", &s_set.customMusic, 3, CustomMusicText, 0 },   // the songs in custom/music, beside the game
+		{ L"Start In", &s_set.start, STARTS + (int)s_missions.size(), StartText, IT_START, 12 },
+		{ L"Character", &s_set.character, (int)std::size(s_characters), CharacterText, IT_CHARACTER },
+		{ L"Language", &s_set.language, (int)s_languagesHere.size(), LanguageText },
+		{ L"Stick Dead Zone", &s_set.stickDead, 61, StickDeadText },   // both sticks'
+		{ L"Freelook", &s_set.camera, 3, CameraText, 0, 12 },
+		{ L"Mouse Sensitivity", &s_set.mouseSens, SENS_MOST, MouseSensText, IT_SENS },
+		{ L"Stick Sensitivity", &s_set.stickSens, 79, StickSensText, IT_LOOK },
+		{ L"HRTF", &s_set.hrtf, 2, OnOff, 0, 12 },
+		{ L"Custom Music", &s_set.customMusic, 3, CustomMusicText },   // the songs in custom/music, beside the game
 	};
 	s_pages[PAGE_GRAPHICS] = {
-		{ L"Fullscreen", &s_set.fullscreen, 2, OnOff, ANY },
-		{ L"Screen Resolution", &s_set.resolution, (int)s_modes.size(), ResolutionText, vga },
-		{ L"Render Scale", &s_set.scale, (int)std::size(s_scales), ScaleText, 2 },
-		{ L"Update Rate", &s_set.logic, (int)std::size(s_logics), LogicText, 0 },
-		{ L"VSync", &s_set.vsync, 2, OnOff, 0 },
-		{ L"HDR", &s_set.hdr, 2, OnOff, 0 },
-		{ L"Renderer", &s_set.renderer, 3, RendererText, -1, IT_RENDERER },
-		{ L"Anti-aliasing", &s_set.msaa, DLAA + 1, MsaaText, 0, IT_MSAA, 12 },
-		{ L"Anisotropic Filtering", &s_set.anisotropy, ANISOTROPIES, AnisotropyText, 0 },
-		{ L"Draw Distance", &s_set.draw, DRAWS, DrawTimes, 0 },
-		{ L"Object Draw Distance", &s_set.objects, OBJECTS, ObjectTimes, 0 },
-		{ L"Draw Whole Stage", &s_set.visibility, 2, OnOff, 0 },   // on: every region of the stage is drawn, the visibility list not used
-		{ L"Fog", &s_set.fog, 2, OnOff, 1 },
+		{ L"Fullscreen", &s_set.fullscreen, 2, OnOff },
+		{ L"Screen Resolution", &s_set.resolution, (int)s_modes.size(), ResolutionText },
+		{ L"Render Scale", &s_set.scale, (int)std::size(s_scales), ScaleText },
+		{ L"Update Rate", &s_set.logic, (int)std::size(s_logics), LogicText },
+		{ L"VSync", &s_set.vsync, 2, OnOff },
+		{ L"HDR", &s_set.hdr, 2, OnOff },
+		{ L"Renderer", &s_set.renderer, 3, RendererText, IT_RENDERER },
+		{ L"Anti-aliasing", &s_set.msaa, DLAA + 1, MsaaText, IT_MSAA, 12 },
+		{ L"Anisotropic Filtering", &s_set.anisotropy, ANISOTROPIES, AnisotropyText },
+		{ L"Draw Distance", &s_set.draw, DRAWS, DrawTimes },
+		{ L"Object Draw Distance", &s_set.objects, OBJECTS, ObjectTimes },
+		{ L"Draw Whole Stage", &s_set.visibility, 2, OnOff },   // on: every region of the stage is drawn, the visibility list not used
+		{ L"Fog", &s_set.fog, 2, OnOff },
 	};
 	s_pages[PAGE_CONTROLS] = {
-		{ L"Reset Controls", nullptr, 0, nullptr, -1, IT_RESET },
+		{ L"Reset Controls", nullptr, 0, nullptr, IT_RESET },
 	};
 }
 
 static std::vector<Item> & Items() { return s_pages[s_page]; }
 
-// Whether a row can't be changed now: Classic fixes it, or it is the character with no stage to start in
+// Whether a row can't be changed now: the mouse's and the stick's settings with freelook off, or the character with no
+// stage to start in
 static bool Locked(const Item & item) {
-	if (s_set.classic && item.original != ANY) return true;
 	if ((item.id == IT_LOOK || item.id == IT_SENS) && s_set.camera == 0) return true;   // the mouse's and the stick's settings are freelook's
-	return item.id == IT_CHARACTER && (s_set.start < START_STAGES || (s_set.classic && s_set.start >= STARTS));
+	return item.id == IT_CHARACTER && s_set.start < START_STAGES;
 }
 
-// What a row shows: its value, or the original's while Classic fixes it
+// What a row shows: its value
 static int Shown(const Item & item) {
 	if (!item.value) return 0;
-	int value = s_set.classic && item.original >= 0 ? item.original : *item.value;
+	int value = *item.value;
 	return value >= 0 && value < item.count ? value : 0;
 }
 
@@ -834,7 +824,7 @@ static void Set(struct Item & item, int value);
 static void CommitTyped();
 
 static void DefaultControls() {
-	memcpy(s_controlKeys, pads::MODERN_KEYS, sizeof s_controlKeys);
+	memcpy(s_controlKeys, pads::DEFAULT_KEYS, sizeof s_controlKeys);
 	for (int i = 0; i < pads::BUTTONS; i++) s_controlPad[i] = i;
 }
 
@@ -843,18 +833,13 @@ static void CloseDrop() {
 	s_dragging = false;
 }
 
-// A row's new value. The mode's rebuilds the rows (the item is not to be used after).
+// A row's new value.
 static void Set(Item & item, int value) {
 	if (Locked(item) || !item.value || value < 0 || value >= item.count) return;
 	*item.value = value;
 	// DLAA is the D3D12 renderer's: choosing it chooses D3D12, and another renderer leaves it
 	if (item.id == IT_MSAA && value == DLAA) s_set.renderer = 1;
 	if (item.id == IT_RENDERER && value != 1 && s_set.msaa == DLAA) s_set.msaa = 0;
-	if (item.id == IT_MODE) {
-		CloseDrop();
-		s_waitRow = -1;
-		BuildPages();
-	}
 }
 
 static void CommitTyped() {
@@ -1106,9 +1091,8 @@ static void DrawCell(float x, float y, float width, int row, int column, const s
 	Text(waiting ? L"Press..." : text, x, y, 18, waiting ? YELLOW : hot ? WHITE : BLACK, locked || (text == L"-" && !waiting && !hot) ? 0.4f : 1, 0, width - 6);
 }
 
-// The Controls page (Modern): one list, a row an action: what it does, the controller's button that does it (set by
-// pressing one; the sticks are the sticks), and its two keys (a key, or a button of the mouse). Classic has the usual
-// ones, fixed.
+// The Controls page: one list, a row an action: what it does, the controller's button that does it (set by
+// pressing one; the sticks are the sticks), and its two keys (a key, or a button of the mouse).
 static const wchar_t * const s_actions[pads::CONTROLS] = {
 	L"Jump", L"Boost", L"Trick 1", L"Trick 2", L"White Button", L"Black Button", L"Center Camera", L"Spray", L"Back", L"Pause",
 	L"Slide", L"Right Stick Click", L"D-Pad Up", L"D-Pad Down", L"D-Pad Left", L"D-Pad Right",
@@ -1127,18 +1111,17 @@ static const int s_controlRows[] = {
 static_assert(std::size(s_controlRows) == CONTROL_ROWS, "the Controls page's height is CONTROL_ROWS rows");
 
 static void DrawControls() {
-	bool locked = s_set.classic != 0;
 	static const struct { const wchar_t * text; float x; } heads[] = {
 		{ L"Action", 30 }, { L"Controller", 222 }, { L"Key", 402 }, { L"2nd Key", 562 } };
 	for (auto & h : heads) Text(h.text, h.x, BOX_Y + 10, 15, BLACK, 0.55f);
 	for (int n = 0; n < (int)std::size(s_controlRows); n++) {
 		int i = s_controlRows[n];
 		float y = CONTROL_TOP + n * CONTROL_PITCH;
-		Text(s_actions[i], 30, y, 18, BLACK, locked ? 0.4f : 1, 0, 184);
-		if (i < pads::BUTTONS) DrawCell(222, y, 174, i, 2, pads::BUTTON_NAMES[locked ? i : s_controlPad[i]], locked);
+		Text(s_actions[i], 30, y, 18, BLACK, 1, 0, 184);
+		if (i < pads::BUTTONS) DrawCell(222, y, 174, i, 2, pads::BUTTON_NAMES[s_controlPad[i]], false);
 		else Text(s_stickNames[i - pads::BUTTONS], 222, y, 18, BLACK, 0.4f, 0, 168);
 		for (int column = 0; column < 2; column++)
-			DrawCell(402.f + column * 160, y, 154, i, column, KeyName(locked ? pads::DEFAULT_KEYS[i][column] : s_controlKeys[i][column]), locked);
+			DrawCell(402.f + column * 160, y, 154, i, column, KeyName(s_controlKeys[i][column]), false);
 	}
 	DrawRows(s_controlColumn);
 }
@@ -1425,7 +1408,6 @@ static void Pad(HWND window) {
 static void LoadSettings(const Options & o) {
 	Settings & s = s_set;
 	s = {};
-	s.classic = o.authentic;
 	// the saved size, else the largest that fits in it
 	for (size_t i = 0; i < s_modes.size(); i++)
 		if (s_modes[i].first <= o.width && s_modes[i].second <= o.height) s.resolution = (int)i;
@@ -1475,12 +1457,11 @@ static void LoadSettings(const Options & o) {
 	}
 }
 
-// Writes jsrf.ini as the window has it; Classic leaves Modern's settings as they were chosen. start is where this run
+// Writes jsrf.ini as the window has it. start is where this run
 // starts (an entry of the Start In list).
 static bool Save(Options & o, int & start) {
 	const Settings & s = s_set;
 	o = Read();
-	o.authentic = s.classic != 0;
 	o.width = s_modes[s.resolution].first;
 	o.height = s_modes[s.resolution].second;
 	o.logic = s_logics[s.logic];
@@ -1503,20 +1484,20 @@ static bool Save(Options & o, int & start) {
 	o.hdr = s.hdr != 0;
 	if (s.language >= 0 && s.language < (int)s_languagesHere.size()) o.language = s_languagesHere[s.language];
 	o.renderer = s.renderer;
-	if (o.dlaa && !o.authentic) o.renderer = 1;
+	if (o.dlaa) o.renderer = 1;
 	o.fullscreen = s.fullscreen != 0;
 	o.character = s.character;
 	start = s.start;
-	if (start < 0 || start >= STARTS + (int)s_missions.size() || (o.authentic && start >= STARTS)) start = 0;
-	if (start >= STARTS) {   // one of the list of every mission (Modern)
+	if (start < 0 || start >= STARTS + (int)s_missions.size()) start = 0;
+	if (start >= STARTS) {   // one of the list of every mission
 		o.start = STARTS;
 		o.missionChapter = s_missions[start - STARTS].chapter;
 		o.missionNumber = s_missions[start - STARTS].mission;
-	} else if (!o.authentic || o.start < STARTS) {   // Classic leaves a mission Modern chose as it is
+	} else {
 		o.start = start;
 		o.missionChapter = -1;
 	}
-	bool usualKeys = !memcmp(s_controlKeys, pads::MODERN_KEYS, sizeof s_controlKeys), usualPad = true;
+	bool usualKeys = !memcmp(s_controlKeys, pads::DEFAULT_KEYS, sizeof s_controlKeys), usualPad = true;
 	o.keys.clear();
 	o.pad.clear();
 	for (int i = 0; i < pads::CONTROLS && !usualKeys; i++)
@@ -1618,13 +1599,13 @@ static void Play(HWND window) {
 	} else {
 		SetEnvironmentVariableW(L"JSRF_START", start == START_TITLE ? L"title" : nullptr);
 	}
-	// the custom music first (Classic has none): what is left to encode, or a song added since the launcher started
-	if (!o.authentic && o.customMusic && StartMusic(window)) {
+	// the custom music first: what is left to encode, or a song added since the launcher started
+	if (o.customMusic && StartMusic(window)) {
 		s_playWhenEncoded = true;
 		Redraw();
 		return;
 	}
-	std::wstring name = o.authentic ? L"jsrf_x86.exe" : L"jsrf.exe";
+	std::wstring name = L"jsrf.exe";
 	std::wstring exe = s_folder + name;
 	STARTUPINFOW si = { sizeof si };
 	PROCESS_INFORMATION pi;
@@ -1772,16 +1753,15 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 }
 
 // For looking at the window without opening it (as tools/test.py does the game): with JSRF_LAUNCHER_SHOT=file.png the
-// launcher draws itself into that file and ends. JSRF_LAUNCHER_VIEW="page list classic setup x y" picks what is drawn:
-// the page, the row whose list is open (-1 none), Classic, the no-disc screen (2: unpacking, 3: no disc image found;
+// launcher draws itself into that file and ends. JSRF_LAUNCHER_VIEW="page list setup x y" picks what is drawn:
+// the page, the row whose list is open (-1 none), the no-disc screen (2: unpacking, 3: no disc image found;
 // 4: the pages, with the custom music being encoded),
 // and where the mouse is. JSRF_LAUNCHER_SCALE is the display's scale to draw at, in percent.
 static bool Shoot(HBITMAP bitmap) {
 	wchar_t path[MAX_PATH], view[64];
 	if (!GetEnvironmentVariableW(L"JSRF_LAUNCHER_SHOT", path, MAX_PATH)) return false;
-	int page = 0, list = -1, classic = s_set.classic, setup = 0, x = -1, y = -1;
-	if (GetEnvironmentVariableW(L"JSRF_LAUNCHER_VIEW", view, 64)) swscanf(view, L"%d %d %d %d %d %d", &page, &list, &classic, &setup, &x, &y);
-	s_set.classic = classic;
+	int page = 0, list = -1, setup = 0, x = -1, y = -1;
+	if (GetEnvironmentVariableW(L"JSRF_LAUNCHER_VIEW", view, 64)) swscanf(view, L"%d %d %d %d %d", &page, &list, &setup, &x, &y);
 	BuildPages();
 	ShowPage(page);
 	s_forceSetup = setup != 0 && setup != 4;

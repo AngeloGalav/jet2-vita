@@ -260,11 +260,7 @@ class Vulkan : public Device {
 		GetModuleFileNameW(nullptr, path, MAX_PATH);
 		std::wstring folder = path;
 		folder = folder.substr(0, folder.find_last_of(L'\\') + 1);
-#ifdef _WIN64
 		dxc = LoadLibraryW((folder + L"dxcompiler.dll").c_str());
-#else
-		dxc = LoadLibraryW((folder + L"dxcompiler_x86.dll").c_str());
-#endif
 		if (!dxc) return Fail("dxcompiler.dll is missing beside the executable");
 		dxcCreate = (DxcCreateInstanceProc)GetProcAddress(dxc, "DxcCreateInstance");
 		return dxcCreate != nullptr;

@@ -62,7 +62,7 @@ extern "C" void HostNetCancel(void);   // host/online.cpp: leaves the online wor
 
 // Mouse look (Modern, with freelook): how far the mouse has moved since host/input.cpp last took it, in its counts
 static volatile LONG s_mouseX, s_mouseY;
-bool HostMouseLook() { return g_options.mouseLook && g_options.freeLook && !g_options.authentic; }
+bool HostMouseLook() { return g_options.mouseLook && g_options.freeLook; }
 void HostMouseTake(long * x, long * y) {
 	*x = InterlockedExchange(&s_mouseX, 0);
 	*y = InterlockedExchange(&s_mouseY, 0);
@@ -108,11 +108,11 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 	case WM_SYSKEYDOWN:
 		if (wparam == VK_F4) { HostNetCancel(); HostLogEnded("Alt+F4"); ExitProcess(0); }
 		// Alt+Enter and F11 switch between the window and fullscreen (Modern; not while the key repeats)
-		if (wparam == VK_RETURN && !(lparam & 0x40000000) && !g_options.authentic) HostToggleFullscreen();
+		if (wparam == VK_RETURN && !(lparam & 0x40000000)) HostToggleFullscreen();
 		return 0;
 	case WM_KEYDOWN:
 		if (wparam == VK_F12) g_dumpRequested = true;
-		if (wparam == VK_F11 && !(lparam & 0x40000000) && !g_options.authentic) HostToggleFullscreen();
+		if (wparam == VK_F11 && !(lparam & 0x40000000)) HostToggleFullscreen();
 		break;
 	}
 	return DefWindowProcA(window, message, wparam, lparam);
@@ -167,7 +167,6 @@ static void ReadOptions() {
 		else if (!strcmp(line, "objectdistance")) g_options.objectDistance = value;
 		else if (!strcmp(line, "visibilitylist")) g_options.visibilityList = value != 0;
 		else if (!strcmp(line, "drawdistance")) percent = value;   // v0.3's: percent of the original, 0 unlimited
-		else if (!strcmp(line, "authentic") || !strcmp(line, "classic")) g_options.authentic = value != 0;
 		else if (!strcmp(line, "msaa")) g_options.msaa = value;
 		else if (!strcmp(line, "renderscale")) g_options.renderScale = value;
 		else if (!strcmp(line, "vsync")) g_options.vsync = value != 0;
@@ -211,45 +210,15 @@ static void ReadOptions() {
 	g_options.paperWhite = std::clamp(g_options.paperWhite, 50, 500);
 	if (g_options.hdrPeak != 0) g_options.hdrPeak = std::clamp(g_options.hdrPeak, 400, 10000);
 	if (g_options.hdrUiWhite != 0) g_options.hdrUiWhite = std::clamp(g_options.hdrUiWhite, 80, 500);
-#ifndef _WIN64
-	// jsrf_x86.exe is the Classic mode whatever the file says: Jet2's code has no tick rate of its own, so at 240 it
-	// would run four times as fast
-	g_options.authentic = true;
-#endif
-	if (g_options.authentic) {
-		g_options.width = 640;
-		g_options.height = 480;
-		g_options.widescreen = false;
-		g_options.logic = 60;
-		g_options.freeLook = false;
-		g_options.mouseLook = 0;
-		g_options.drawDistance = 5000;
-		g_options.objectDistance = 500;
-		g_options.visibilityList = true;
-		g_options.noFog = false;
-		g_options.anisotropy = 1;
-		g_options.msaa = 1;
-		g_options.dlaa = false;
-		g_options.renderScale = 100;
-		g_options.vsync = false;
-		g_options.hdr = false;
-		g_options.hrtf = true;
-		g_options.customMusic = 0;
-		g_options.language = -1;
-	}
-#ifndef _WIN64
-	// Classic mode remains on D3D11, so it does not depend on the 64-bit Vulkan compiler runtime.
-	g_options.vulkan = g_options.d3d12 = false;
-#endif
 	// custom music: its songs are looked for from the start, so they are ready for the first radio song (host/music.cpp)
 	void HostCustomMusicStart();
-	if (g_options.customMusic && !g_options.authentic) HostCustomMusicStart();
+	if (g_options.customMusic) HostCustomMusicStart();
 }
 
-// The custom music setting (host/music.cpp): 0 off, 1 mixed, 2 only; always off in Classic
+// The custom music setting (host/music.cpp): 0 off, 1 mixed, 2 only
 extern "C" int HostCustomMusicSetting(void) {
 	ReadOptions();
-	return g_options.authentic ? 0 : g_options.customMusic;
+	return g_options.customMusic;
 }
 
 // The object draw distance, for the game's culling: the factor its distances are multiplied by, the units over the
@@ -334,10 +303,9 @@ void HostCreateWindow() {
 		SendMessageA(g_window, WM_SETICON, ICON_BIG, (LPARAM)TitleIcon(GetSystemMetrics(SM_CXICON)));
 		SendMessageA(g_window, WM_SETICON, ICON_SMALL, (LPARAM)TitleIcon(GetSystemMetrics(SM_CXSMICON)));
 	}
-	if (!g_options.authentic) {   // whether or not mouse look is on now: the pause screen's settings turn it on
-		RAWINPUTDEVICE mouse = { 1, 2, 0, g_window };   // the generic desktop page's mouse
-		RegisterRawInputDevices(&mouse, 1, sizeof mouse);
-	}
+	// the mouse's raw input, whether or not mouse look is on now: the pause screen's settings turn it on
+	RAWINPUTDEVICE mouse = { 1, 2, 0, g_window };   // the generic desktop page's mouse
+	RegisterRawInputDevices(&mouse, 1, sizeof mouse);
 	HostResizeWindow();
 	if (HostBackground()) {
 		SetWindowPos(g_window, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -380,12 +348,9 @@ void HostSaveDisplayOptions() {
 	}
 	FILE * output = fopen(path, "w");
 	if (!output) return;
-	// Classic's 640x480 is its own: the resolution chosen for the rest stays in the file
-	bool widthWritten = g_options.authentic, heightWritten = g_options.authentic, fullscreenWritten = false;
+	bool widthWritten = false, heightWritten = false, fullscreenWritten = false;
 	for (int i = 0; i < count; i++) {
-		if (g_options.authentic && (!strncmp(lines[i], "width=", 6) || !strncmp(lines[i], "height=", 7))) {
-			fputs(lines[i], output);
-		} else if (!strncmp(lines[i], "width=", 6)) {
+		if (!strncmp(lines[i], "width=", 6)) {
 			fprintf(output, "width=%d\n", g_options.width);
 			widthWritten = true;
 		} else if (!strncmp(lines[i], "height=", 7)) {
@@ -470,7 +435,7 @@ static void SetIniValue(const char * key, int value) {
 // mouse's sensitivity; 14 the sound's HRTF (host/sound.cpp); 15 the custom music (Off, Mixed, Only: host/music.cpp); and
 // HDR's other settings: 16 the display's peak (0 is what the display says), 17 the HUD's white (0 is the game's),
 // 18 the highlights' strength (0 off) and 19 the colours (0 original, 1 vivid); and the camera's 20 recentring (off, the
-// view stays where the player left it), 21 the right stick's sensitivity and 22 its dead zone. Each takes effect at once and is written to jsrf.ini. Classic fixes them all.
+// view stays where the player left it), 21 the right stick's sensitivity and 22 its dead zone. Each takes effect at once and is written to jsrf.ini.
 static const int s_anisotropies[] = { 1, 2, 4, 8, 16 };
 static const int s_samples[] = { 1, 2, 4, 8 };
 static const int s_scales[] = { 50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400 };
@@ -512,7 +477,7 @@ static int CameraChoice() {
 
 extern "C" void HostGraphicsChange(int item, int direction) {
 	ReadOptions();
-	if (g_options.authentic || net::Session()) return;
+	if (net::Session()) return;
 	switch (item) {
 	case 0: {
 		static const int rates[] = { 60, 120, 240, 480 };
@@ -638,10 +603,6 @@ extern "C" int HostGraphicsLocked(int item) {
 
 extern "C" void HostGraphicsText(int item, char * text, int size) {
 	ReadOptions();
-	if (g_options.authentic) {
-		snprintf(text, size, "Classic");
-		return;
-	}
 	switch (item) {
 	case 0: snprintf(text, size, "%d Hz", HostPendingTickRate()); break;
 	case 1: snprintf(text, size, g_options.drawDistance == 5000 ? "%d (original)" : "%d", g_options.drawDistance); break;

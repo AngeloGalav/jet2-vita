@@ -34,8 +34,8 @@ static struct PadLoader {
 
 const char * HostIniPath();   // host/window.cpp
 
-// The controls as the player set them in the launcher's Controls window (Modern; Classic keeps the pad as it is and
-// the keys as they always were; Modern's own are pads::MODERN_KEYS until the player sets others): which of the pad's buttons is each of the game's ("pad=" of jsrf.ini, sixteen
+// The controls as the player set them in the launcher's Controls window (pads::DEFAULT_KEYS until the player sets
+// others): which of the pad's buttons is each of the game's ("pad=" of jsrf.ini, sixteen
 // numbers in the order of pads::Button), and the two keys of each control ("keys=", pairs "key:key" in the order of
 // pads::CONTROL_NAMES).
 static int s_padMap[pads::BUTTONS];
@@ -46,8 +46,7 @@ static void ReadControls() {
 	if (read) return;
 	read = true;
 	for (int i = 0; i < pads::BUTTONS; i++) s_padMap[i] = i;
-	memcpy(s_keys, g_options.authentic ? pads::DEFAULT_KEYS : pads::MODERN_KEYS, sizeof s_keys);
-	if (g_options.authentic) return;
+	memcpy(s_keys, pads::DEFAULT_KEYS, sizeof s_keys);
 	FILE * file = fopen(HostIniPath(), "r");
 	char line[512];
 	while (file && fgets(line, sizeof line, file)) {
@@ -172,7 +171,7 @@ extern "C" const char * HostKeyHint(int control) {
 	return out;
 }
 
-// Mouse look (Modern, jsrf.ini "mouselook", "mousesens"): the mouse turns the camera by as much as it moves. Its turn
+// Mouse look (jsrf.ini "mouselook", "mousesens"): the mouse turns the camera by as much as it moves. Its turn
 // of a tick goes in the pad the tick reads, so that an input log and a network session's players have it: the right
 // stick's two numbers are the turn in the game's angles (65536 a circle; right and down positive) and the bit
 // MOUSE_TURN of the buttons, which the Xbox's pad does not have, says so. PadState takes it out again before the game

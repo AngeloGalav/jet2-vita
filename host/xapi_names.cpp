@@ -27,13 +27,11 @@ void * __stdcall VirtualAlloc(void * address, unsigned long bytes, unsigned long
 int __stdcall VirtualFree(void * address, unsigned long bytes, unsigned long type) { return HostVirtualFree(address, bytes, type); }
 void * __stdcall HeapAlloc(void * heap, unsigned long flags, unsigned long bytes) { return HostHeapAlloc(heap, flags, bytes); }
 int __stdcall HeapFree(void * heap, unsigned long flags, void * p) { return HostHeapFree(heap, flags, p); }
-#ifdef _WIN64
 // The game's other allocations of Windows' heaps are the host's too, so they are below 2 GB (host/lowmem.cpp)
 void * __stdcall GlobalAlloc(unsigned flags, unsigned long long bytes) { return HostHeapAlloc(nullptr, 0, (unsigned long)bytes); }
 void * __stdcall LocalFree(void * p) { HostHeapFree(nullptr, 0, p); return nullptr; }
 void * __stdcall RtlAllocateHeap(void * heap, unsigned long flags, unsigned long long bytes) { return HostHeapAlloc(heap, flags, (unsigned long)bytes); }
 unsigned char __stdcall RtlFreeHeap(void * heap, unsigned long flags, void * p) { return (unsigned char)HostHeapFree(heap, flags, p); }
-#endif
 
 void * __stdcall CreateThread(void * security, unsigned long stack, void * routine, void * parameter, unsigned long flags,
                               unsigned long * id) {

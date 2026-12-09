@@ -227,7 +227,7 @@ bool HostPlaying() { return g_lpActMan && !MenuShowing() && HostStageUp(); }
 // Hold start to skip: a scene the game would let a press skip only once seen (CEventPlayer, the mission's event command
 // 0xF9) is skipped by holding start for HOLD seconds of the game's clock, seen or not; src/JSRF/Event/ActMan.cpp draws
 // the prompt (HostSkipPrompt). The scenes ask every frame they play, with whether start is held; every ask in the frame
-// the hold completes is told to skip, and a new hold needs start let go first. Authentic keeps the original's press.
+// the hold completes is told to skip, and a new hold needs start let go first.
 double HostGameSeconds();   // host/device.cpp
 extern "C" int HostAutoSkip(void);
 extern "C" int HostNetState(void);   // host/online.cpp: 3 online
@@ -237,7 +237,6 @@ static bool s_waitRelease;
 
 extern "C" int HostSkipEvent(int startHeld) {
 	if (HostAutoSkip()) return 1;
-	if (g_options.authentic) return 0;
 	if (HostNetState() == 3) return 1;   // an online game has no scenes: nobody waits for one
 	double now = HostGameSeconds();
 	s_skipAsked = now;

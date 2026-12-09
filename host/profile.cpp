@@ -22,13 +22,8 @@ static DWORD ReturnInto(const DWORD * stack, DWORD exeEnd) {
 	return 0;
 }
 
-#if defined(_M_X64)
 #define CONTEXT_PC(c) (c).Rip
 #define CONTEXT_STACK(c) (c).Rsp
-#else
-#define CONTEXT_PC(c) (c).Eip
-#define CONTEXT_STACK(c) (c).Esp
-#endif
 
 static unsigned __stdcall Sampler(void *) {
 	const char * skipText = getenv("JSRF_PROFILE_SKIP");

@@ -167,11 +167,7 @@ extern "C" void * __stdcall HostHeapAlloc(HANDLE heap, DWORD flags, SIZE_T bytes
 			HostEvent("HeapAlloc %zu bytes: %p", bytes, base);
 			return base;
 		}
-#ifdef _WIN64
 	return malloc(bytes);   // below 2 GB (host/lowmem.cpp), zeroed
-#else
-	return HeapAlloc(heap, flags, bytes);
-#endif
 }
 
 extern "C" int __stdcall HostHeapFree(HANDLE heap, DWORD flags, void * p) {
@@ -179,12 +175,8 @@ extern "C" int __stdcall HostHeapFree(HANDLE heap, DWORD flags, void * p) {
 		HostEvent("HeapFree %p", p);
 		return TRUE;
 	}
-#ifdef _WIN64
 	free(p);
 	return TRUE;
-#else
-	return HeapFree(heap, flags, p);
-#endif
 }
 
 // 1 when [data, data + bytes) was written since the generation in seen (which it updates), 0 when not, -1 when the

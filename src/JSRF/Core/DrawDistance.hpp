@@ -12,8 +12,7 @@ The launcher's distances (host/window.cpp):
   way (JSRF/Files/StageBin.cpp's g_regionsInSight).
 The fog is the original's whatever they are; the launcher's No fog (host/device.cpp) takes it away.
 
-Hooked into Jet2's culling by x64/edits.py, for the x64 build alone: the Authentic mode (tools/build_x86.py) is the
-original's.
+Hooked into Jet2's culling by x64/edits.py.
 */
 #pragma once
 

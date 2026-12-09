@@ -239,7 +239,7 @@ EDITS = {
     ],
     # Yoyo and NT 3000 (YoyoB) share one voice file, pv_yoyo.dat (both 0x13), counted by character: when NT 3000 goes
     # (after the chapter 7 garage) the bank goes with him and Yoyo is silent, and NT 3000 speaks with Yoyo's voice.
-    # Every release has NT 3000's own, pv_yoyob.dat: it is file 57, past the table (Authentic keeps the original's).
+    # Every release has NT 3000's own, pv_yoyob.dat: it is file 57, past the table.
     'JSRF/Files/PlayerFileLoaders.cpp': [
         ('UINT g_PlayerSoundFileMap[24] = { 0xb, 0xd, 0xc, 0xe, 0x11, 0x14, 0x13, 0x13,',
          'UINT g_PlayerSoundFileMap[24] = { 0xb, 0xd, 0xc, 0xe, 0x11, 0x14, 0x13, 57,'),
@@ -323,12 +323,12 @@ EDITS = {
     ],
 }
 
-# The port's own hooks in Jet2's sources, for both builds (x64 and tools/build_x86.py): what a test needs, and the fixes
-# a PC needs whatever the mode (a thing the Xbox, with one core and its own addresses, never ran into).
+# The port's own hooks in Jet2's sources: what a test needs, and the fixes
+# a PC needs (a thing the Xbox, with one core and its own addresses, never ran into).
 HOOKS = {
     # The port's test hook, host/start.cpp: with JSRF_AUTO=1 the event scenes end at once and the text boxes that a
     # press moves on are moved on, as if A were pressed each tick (tools/test.py). The scenes also end when start is held
-    # (HostSkipEvent: the x64 build's hold to skip; Authentic's host keeps to the original's press).
+    # (HostSkipEvent: hold to skip).
     'JSRF/Input/PadHost.hpp': [('extern int g_controllerReconnected_MAYBE;',
                                 'extern int g_controllerReconnected_MAYBE;\nextern "C" int HostAutoSkip(void);\nextern "C" int HostSkipEvent(int startHeld);')],
     # A test that runs faster than the sound plays (JSRF_FAST) sees an ADX stream wait five seconds of its ticks for
@@ -337,7 +337,7 @@ HOOKS = {
         ('#include <string.h>\n', '#include <string.h>\nextern "C" int HostFast(void);   // host/device.cpp\n'),
         ('			this->errorCode = err;\n			ShowProblemWithDisc();', '			this->errorCode = err;\n			if (!HostFast()) ShowProblemWithDisc();'),
     ],
-    # (the x64 build has this one in its own src/JSRF/Mission/CMission.cpp; Jet2's is the x86 build's)
+    # (the build has this one in its own src/JSRF/Mission/CMission.cpp; tools/tickcopy.py reads it)
     'JSRF/Mission/CMission.cpp': [
         ('				if (g_SaveData.GetEventSeen(calls[i].args[0].i) && (g_activeControllerInput_MAYBE.pressedButtonMask & 5)) {',
          '				if (HostSkipEvent(g_activeControllerInput_MAYBE.heldButtonMask & 1) || g_SaveData.GetEventSeen(calls[i].args[0].i) && (g_activeControllerInput_MAYBE.pressedButtonMask & 5)) {'),
@@ -363,7 +363,7 @@ HOOKS = {
 				this->AdvanceLine();''', '''			if (HostAutoSkip() || (g_inputs[0].pressedButtonMask & 4)) {
 				this->AdvanceLine();'''),
     ],
-    # The fixes a PC needs in both builds: on the Xbox they could not happen, or did nothing.
+    # The fixes a PC needs: on the Xbox they could not happen, or did nothing.
     # A cubic curve's point at 0 is a copy of 16 bytes at its key descriptor (the descriptor's addresses, read as
     # floats): on the Xbox, whose addresses are below 64 MB, that is 0 to within 1e-36; on a PC an address can be any
     # float, and the first frame of a jump (AirborneState) or a blend took it as a point. The origin, as the Xbox's.
@@ -514,7 +514,7 @@ HOOKS = {
 '''),
     ],
     # A player of controller 4 (someControllerMapping) reads g_inputs[4], which in the Xbox's image is
-    # g_activeControllerInput_MAYBE, right after the array. The two are host/globals.asm's (host/x86/globals.asm's),
+    # g_activeControllerInput_MAYBE, right after the array. The two are host/globals.asm's,
     # one after the other, rather than wherever the compiler puts them.
     'JSRF/Input/PadHost.cpp': [
         ('Inputs g_inputs[4] = { 0 };\n',

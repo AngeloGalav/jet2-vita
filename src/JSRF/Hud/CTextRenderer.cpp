@@ -188,7 +188,7 @@ float CTextRenderer::AddLatinGlyph(WORD c) {
 				glyph->u1 = u1 + u0;
 			}
 			glyph->height = g_fontSheets[1].cellHeight * this->scales[this->strIndex][1] * 0.76f;
-			// Port: the rows half a texel inside the cell, as in Authentic (x64/edits.py HOOKS). The cells touch, and text is
+			// Port: the rows half a texel inside the cell (x64/edits.py HOOKS). The cells touch, and text is
 			// filtered, so the top row of pixels read half of the cell above's last row: a line over the s of "Immortals",
 			// the bottom of the g above it on the page
 			glyph->v0 = row * g_fontSheets[1].dv + 0.5f / g_fontSheets[1].textureWidth;

@@ -22,7 +22,6 @@ extern "C" int HostCurrentDrawAction(void ** vtable) {
 // -1 left, 1 right, 2 the side it is drawn on (the counter that the windows of both sides use), 0 everything else,
 // which stays 4:3. Nothing moves with a second player's camera: each player's HUD is in their own part of the screen.
 // Known by the class's name, once a vtable.
-#if _MSC_VER >= 1900
 #include <typeinfo>
 #include <string.h>
 #include <unordered_map>
@@ -52,12 +51,6 @@ extern "C" int HostHudSide(void) {
 	known[vtable] = side;
 	return side;
 }
-#else
-// jsrf_x86.exe (VC7, tools/build_x86.py): its Authentic mode has no widescreen, so nothing is the HUD that moves
-extern "C" int HostHudSide(void) { return 0; }
-// the action being drawn, which the port's Action.cpp sets around each draw list (that file is not this build's)
-CActBase * g_hostDrawAction;
-#endif
 
 // The action whose draw list is being drawn, or 0: what tells one draw of a model from another's (host/device.cpp, DLAA)
 extern "C" void * HostDrawActionObject(void) { return g_hostDrawAction; }
