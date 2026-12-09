@@ -18,6 +18,7 @@ extern BOOL  g_playerEveryTick;
 
 void PlayerTickBegin();                     // sets the three for a tick of the player
 void PlayerTickFrame();                     // the three for the bookkeeping of a 60 Hz frame
+void FollowPlayerSounds(CPlayer * player);  // the player's sounds to where they are now (Sound/PlayerSounds.cpp)
 
 // What the port keeps of a player beside CPlayer: where the tick started, the presses since the last 60 Hz frame
 struct PlayerTickState {
