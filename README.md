@@ -38,24 +38,29 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 
 Turn on **Use HDR** in Windows' display settings, then switch **HDR** on in the launcher or in Settings (press **Y** on the pause screen). The game draws in HDR10 (BT.2020 colours, the PQ curve), with the game's white at the brightness you choose and its lights, flames, neon and sky going up into the range above it. Classic mode has no HDR. The rows below appear in Settings while HDR is on, and every change takes effect at once. The names in brackets are the keys of `jsrf.ini`.
 
-- **HDR Brightness** (`paperwhite`, 80 to 500 nits, 200 by default): how bright the game's white is, which is what sets the picture's overall brightness. About 200 to 300 suits a dim room; a bright room wants more.
+- **HDR Brightness** (`paperwhite`, 50 to 500 nits, 200 by default): how bright the game's white is, which is what sets the picture's overall brightness. About 200 to 300 suits a dim room; a bright room wants more.
 - **HDR Peak** (`hdrpeak`): the brightest your display really shows. **Auto** takes what Windows says the display reports, which is often far more than it shows (a TV can report 8600 nits and clip at 1500). Otherwise 400 to 10000 nits. Lights brighter than the peak are rolled off smoothly into it (the ITU's BT.2390 curve) instead of being cut off, with their colour kept.
 - **HDR HUD Brightness** (`hdruiwhite`): the white of the HUD and the menus, in nits. **Same as white** keeps it the same as the scene's, the default. Set it lower if the HUD glares next to a bright scene.
-- **HDR Highlights** (`hdrhighlights`): how far the scene's brightest parts go above white, as a multiple of the white's light: **Off**, or 2x to 20x, 4x by default. The nits shown are the most they reach, which never goes above the peak.
-- **HDR Colour** (`hdrcolour`): **Original** shows the game's colours as they were made. **Vivid** takes them as DCI-P3, a wider range, so they are more saturated on a wide-gamut display.
 
-**Setting the peak.** While **HDR Peak** is selected the game draws a calibration pattern over the picture: a large square at 10000 nits with a smaller square in its middle at the peak you have chosen. Where the display shows less than the peak the two squares look the same. Lower the peak with the left arrow until the inner square just shows against the outer one, then raise it one step. The pattern goes away when you leave the row. Windows' own HDR Calibration app, from the Microsoft Store, gives the same number.
+**Setting the peak.** When you change **HDR Peak** the game draws a calibration pattern by the right edge of the picture for four seconds: a large square at 10000 nits with a smaller square in its middle at the peak you have chosen. Where the display shows less than the peak the two squares look the same. Lower the peak with the left arrow until the inner square just shows against the outer one, then raise it one step. Each press shows the pattern for another four seconds. Windows' own HDR Calibration app, from the Microsoft Store, gives the same number.
 
 **A TV such as an OLED (for example Samsung's S95H).** Switch on Game Mode and HGIG in the TV's picture settings. HGIG makes the TV show the picture as sent, up to its limit, and leave the mapping to the game, so set the peak with the pattern as above. With HGIG off the TV maps the picture itself, from the peak the game reports in HDR10's metadata (which follows **HDR Peak**), so a high peak such as 4000 is a real choice there: the TV compresses the range to what it can show. Try both and keep the one you like.
 
 
 ## Camera
 
-Settings and the launcher's Game page have three more camera options beside Freelook, Camera Mode and Mouse Sensitivity.
+**Freelook** in Settings and on the launcher's Game page picks how the camera works:
 
-- **Camera Recentering** (`camerarecenter`): **On** (the default) gives the camera back to the game half a second after you last turned it, and it swings behind you again over a second. **Off** leaves it where you put it while you skate. Rails and walls, cutscenes and other places where the game takes the camera still move it.
+- **Off**: the Xbox's camera. It follows behind you; the right stick looks around in first person while you stand still.
+- **On**: the right stick and the mouse turn the camera around you, and it stays where you put it, rails and walls included, until you turn it again.
+- **On w/ Recentering** (the default): the same, but half a second after you let go the camera swings back behind you, taking another half second, on the ground, rails and walls alike.
+
+Either way cutscenes and other places where the game takes the camera still move it. In `jsrf.ini` this is `freelook` and `camerarecenter`. With freelook on, these also apply:
+
+- **Mouse Sensitivity** (`mousesens`).
 - **Stick Sensitivity** (`sticksens`): how fast the right stick turns the camera, 10% to 400%, 100% by default.
-- **Stick Dead Zone** (`stickdead`): how far the right stick must tilt before it turns the camera, 0% to 60%, 20% by default.
+
+**Stick Dead Zone** (`stickdead`, in Settings and on the launcher's Game page) is how far either stick must tilt before the game reads it, 0% to 60%, 20% by default. Past it the stick works from its smallest movement, in any direction.
 
 ## Custom music
 

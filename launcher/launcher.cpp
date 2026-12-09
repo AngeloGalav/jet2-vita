@@ -96,7 +96,7 @@ struct Options {
 	// Linux), 240 Hz, everything drawn to the farthest, 4x MSAA
 	int width = 0, height = 0;
 	bool fullscreen = true, freeLook = true, noFog = false, visibilityList = false;
-	int mouseLook = 1;        // the mouse with Freelook: 1 Free (the camera alone), 2 Locked (the skater turns with it)
+	int mouseLook = 1;        // the mouse turns the camera with Freelook; 0 not
 	int renderer = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") ? 2 : 1;   // 0 D3D11, 1 D3D12, 2 Vulkan
 	bool dlaa = false;        // anti-aliasing by DLAA (NVIDIA's DLSS; the D3D12 renderer, an RTX card) in place of MSAA
 	int logic = 240, start = START_INTROS, character = 0, draw = 22000, objects = 5000, anisotropy = 16;
@@ -105,7 +105,7 @@ struct Options {
 	int msaa = 4, scale = 100, language = 1, mouseSens = 100;
 	bool vsync = false, hdr = false;
 	bool cameraRecenter = true;   // freelook gives the camera back to the game once the view is left alone (PlayerCameraModes)
-	int stickSens = 100, stickDead = 20;   // the right stick's turn rate and dead zone, percent
+	int stickSens = 100, stickDead = 20;   // the right stick's turn rate and both sticks' dead zone, percent
 	bool hrtf = false;        // 3D sounds through the Xbox's HRTF filters (host/sound.cpp): off, on in Classic
 	int customMusic = 1;      // the songs in custom/music (host/music.cpp): 0 off, 1 mixed with the game's, 2 only them; off in Classic
 	int missionChapter = -1, missionNumber = 0;   // start: the mission chosen from the list of them all (start = STARTS)
@@ -150,7 +150,7 @@ static Options Read() {
 		else if (!strcmp(line, "character")) o.character = value;
 		else if (!strcmp(line, "nointro")) noIntro = value != 0;
 		else if (!strcmp(line, "freelook")) o.freeLook = value != 0;
-		else if (!strcmp(line, "mouselook")) o.mouseLook = value < 0 ? 0 : value > 2 ? 2 : value;
+		else if (!strcmp(line, "mouselook")) o.mouseLook = value != 0;   // (2 was Locked, which is gone)
 		else if (!strcmp(line, "mousesens")) o.mouseSens = value;
 		else if (!strcmp(line, "camerarecenter")) o.cameraRecenter = value != 0;
 		else if (!strcmp(line, "sticksens")) o.stickSens = value < 10 ? 10 : value > 400 ? 400 : value;
@@ -656,7 +656,7 @@ static const float PLAY_GAP = 10, PLAY_H = 44;   // the Play bar under the box
 // What the window shows, each an index into its list (s_modes, s_logics, ...) or 0 and 1
 static struct Settings {
 	int classic, resolution, fullscreen, logic, vsync, hdr, msaa, scale, anisotropy, draw, objects, fog, renderer, visibility,
-	    inputLog, freeLook, mouseLook, mouseSens, recenter, stickSens, stickDead, start, character, language, hrtf, customMusic;
+	    inputLog, camera, mouseSens, stickSens, stickDead, start, character, language, hrtf, customMusic;
 } s_set;
 static const int DLAA = (int)std::size(s_samples);   // the anti-aliasing list's last entry, after the MSAA ones
 
@@ -712,8 +712,12 @@ static std::wstring ResolutionText(int i) {
 }
 static std::wstring LogicText(int i) { return Number(s_logics[i] == 60 ? L"%d Hz  (original)" : L"%d Hz", s_logics[i]); }
 static std::wstring MsaaText(int i) { return i == DLAA ? L"DLAA" : i == 0 ? L"Off" : Number(L"%dx MSAA", s_samples[i]); }
-// What the mouse turns with Freelook on: the camera alone, or the skater with it (jsrf.ini's mouselook, 1 and 2)
-static std::wstring CameraModeText(int i) { return i == 1 ? L"Locked" : L"Free"; }   // Free first: the default
+// Freelook, jsrf.ini's freelook and camerarecenter in one: Off (the Xbox's camera, freelook=0), On (the right stick
+// and the mouse turn it, and it stays where it was put: camerarecenter=0), or On with the game taking it back
+static std::wstring CameraText(int i) {
+	static const wchar_t * const names[3] = { L"Off", L"On", L"On w/ Recentering" };
+	return names[i < 0 ? 0 : i > 2 ? 2 : i];
+}
 static std::wstring MouseSensText(int i) { return Number(L"%d%%", i + 1); }
 static std::wstring StickSensText(int i) { return Number(L"%d%%", 10 + i * 5); }   // 10 to 400 in fives
 static std::wstring StickDeadText(int i) { return Number(L"%d%%", i); }
@@ -740,12 +744,10 @@ static void BuildPages() {
 		{ L"Start In", &s_set.start, STARTS + (s_set.classic ? 0 : (int)s_missions.size()), StartText, ANY, IT_START, 12 },
 		{ L"Character", &s_set.character, (int)std::size(s_characters), CharacterText, ANY, IT_CHARACTER },
 		{ L"Language", &s_set.language, (int)s_languagesHere.size(), LanguageText, english },
-		{ L"Freelook", &s_set.freeLook, 2, OnOff, 0, 0, 12 },
-		{ L"Camera Mode", &s_set.mouseLook, 2, CameraModeText, 0, IT_LOOK },
+		{ L"Stick Dead Zone", &s_set.stickDead, 61, StickDeadText, 20 },   // both sticks'
+		{ L"Freelook", &s_set.camera, 3, CameraText, 0, 0, 12 },
 		{ L"Mouse Sensitivity", &s_set.mouseSens, SENS_MOST, MouseSensText, 99, IT_SENS },
-		{ L"Camera Recentering", &s_set.recenter, 2, OnOff, 1, IT_LOOK },
 		{ L"Stick Sensitivity", &s_set.stickSens, 79, StickSensText, 18, IT_LOOK },
-		{ L"Stick Dead Zone", &s_set.stickDead, 61, StickDeadText, 20, IT_LOOK },
 		{ L"HRTF", &s_set.hrtf, 2, OnOff, 1, 0, 12 },
 		{ L"Custom Music", &s_set.customMusic, 3, CustomMusicText, 0 },   // the songs in custom/music, beside the game
 		{ L"Input Logging", &s_set.inputLog, 2, OnOff, ANY },
@@ -775,7 +777,7 @@ static std::vector<Item> & Items() { return s_pages[s_page]; }
 // Whether a row can't be changed now: Classic fixes it, or it is the character with no stage to start in
 static bool Locked(const Item & item) {
 	if (s_set.classic && item.original != ANY) return true;
-	if ((item.id == IT_LOOK || item.id == IT_SENS) && !s_set.freeLook) return true;   // the camera mode and the mouse's sensitivity are freelook's
+	if ((item.id == IT_LOOK || item.id == IT_SENS) && s_set.camera == 0) return true;   // the mouse's and the stick's settings are freelook's
 	return item.id == IT_CHARACTER && (s_set.start < START_STAGES || (s_set.classic && s_set.start >= STARTS));
 }
 
@@ -1430,10 +1432,8 @@ static void LoadSettings(const Options & o) {
 	s.renderer = o.renderer;
 	s.visibility = !o.visibilityList;
 	s.inputLog = o.inputLog;
-	s.freeLook = o.freeLook;
-	s.mouseLook = o.mouseLook == 2 ? 1 : 0;   // the camera mode; Freelook is the mouse's too
+	s.camera = !o.freeLook ? 0 : o.cameraRecenter ? 2 : 1;
 	s.mouseSens = (o.mouseSens < 1 ? 1 : o.mouseSens > SENS_MOST ? SENS_MOST : o.mouseSens) - 1;
-	s.recenter = o.cameraRecenter;
 	s.stickSens = (o.stickSens < 10 ? 10 : o.stickSens > 400 ? 400 : o.stickSens) / 5 - 2;
 	s.stickDead = o.stickDead < 0 ? 0 : o.stickDead > 60 ? 60 : o.stickDead;
 	s.start = o.start >= 0 && o.start < STARTS ? o.start : 0;
@@ -1474,10 +1474,9 @@ static bool Save(Options & o, int & start) {
 	o.logic = s_logics[s.logic];
 	o.draw = s_draws[s.draw];
 	o.objects = s_objects[s.objects];
-	o.freeLook = s.freeLook != 0;
-	o.mouseLook = s.mouseLook ? 2 : 1;
+	o.freeLook = s.camera != 0;
+	o.cameraRecenter = s.camera != 1;
 	o.mouseSens = s.mouseSens + 1;
-	o.cameraRecenter = s.recenter != 0;
 	o.stickSens = 10 + s.stickSens * 5;
 	o.stickDead = s.stickDead;
 	o.noFog = !s.fog;

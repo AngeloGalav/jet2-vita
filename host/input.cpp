@@ -1,4 +1,5 @@
 // The Xbox's gamepads: the PC's pads (host/pads.h), and the keyboard on the first port.
+#include <math.h>
 #include <windows.h>
 #include <xinput.h>
 #include <stdio.h>
@@ -176,10 +177,9 @@ extern "C" const char * HostKeyHint(int control) {
 // stick's two numbers are the turn in the game's angles (65536 a circle; right and down positive) and the bit
 // MOUSE_TURN of the buttons, which the Xbox's pad does not have, says so. PadState takes it out again before the game
 // sees the pad, and the cameras ask for it (HostMouseTurn; src/JSRF/Event/PlayerCameraModes.cpp). A tick the mouse
-// did not move in has the stick as it is. Set to Locked ("mouselook=2"; 1 is Free, the camera alone, the default) the turn is
-// the player's too, which the bit MOUSE_STEER says: the skater turns by it (HostMouseSteer;
-// src/JSRF/Player/PlayerHelpers.cpp) and the camera, turned as much, stays behind. While the window is in front the pointer is hidden and held in it (Alt+Tab
-// lets it go). JSRF_MOUSE="x,y" moves a mouse that many counts a second, for tests.
+// did not move in has the stick as it is. While the window is in front the pointer is hidden and held in it (Alt+Tab
+// lets it go). JSRF_MOUSE="x,y" moves a mouse that many counts a second, for tests. The bit MOUSE_STEER said the turn
+// was the skater's too (Locked, which is gone); the pad of an older game's log or player may still have it.
 static const WORD MOUSE_TURN = 0x8000, MOUSE_STEER = 0x4000;
 bool HostMouseLook();                        // host/window.cpp
 void HostMouseTake(long * x, long * y);
@@ -231,7 +231,6 @@ static void Mouse(XPad & pad) {
 	pad.rx = (SHORT)x;
 	pad.ry = (SHORT)y;
 	pad.buttons |= MOUSE_TURN;
-	if (g_options.mouseLook == 2) pad.buttons |= MOUSE_STEER;
 }
 
 // The mouse's turn in the pad each port's tick read, until a camera takes it
@@ -244,10 +243,6 @@ extern "C" int HostMouseTurn(int pad, int * yaw, int * pitch) {
 	s_mouseTurn[pad][0] = s_mouseTurn[pad][1] = 0;
 	return *yaw || *pitch;
 }
-
-// The turn of the tick's pad that is the player's too (Locked), in the game's angles; it is the camera's still
-static int s_mouseSteer[4];
-extern "C" int HostMouseSteer(int pad) { return pad < 0 || pad > 3 ? 0 : s_mouseSteer[pad]; }
 
 extern "C" {
 
@@ -447,6 +442,28 @@ extern "C" int HostMusicSkip(void) {
 	return skip;
 }
 
+// Stick Dead Zone (jsrf.ini's stickdead, percent of the stick's travel), the same for both sticks and round: a stick
+// nearer the middle than that is at rest, and from there to the edge it runs from where the game first reads it
+// (from, a share of the travel) to the edge, its direction kept. The game reads the left stick from 0.354 (readInput,
+// src/JSRF/Input/PadHost.cpp: its magnitude is the length over the square root of 2, none below 0.25); the right
+// stick from nothing. MUSASHI's own dead zone of a quarter on each axis, which made a small tilt point straight along
+// one and was under whatever was chosen here, is none (src/MUSASHI/CInputDevice.cpp). A stick at its edge or past it
+// (the keyboard's, a pad's corners) is as it is.
+static void StickDeadZone(SHORT & x, SHORT & y, float from) {
+	float fx = x / 32767.0f, fy = y / 32767.0f;
+	float length = sqrtf(fx * fx + fy * fy);
+	if (length >= 1.0f) return;
+	float dead = g_options.stickDead / 100.0f;
+	if (length <= dead || length <= 0.0f) {
+		x = y = 0;
+		return;
+	}
+	float to = from + (length - dead) / (1.0f - dead) * (1.0f - from);
+	x = (SHORT)lroundf(fx / length * to * 32767.0f);
+	y = (SHORT)lroundf(fy / length * to * 32767.0f);
+}
+
+
 // The pad of a port as this machine has it: its pad, with the settings' buttons, and on the first the keyboard and a
 // test's presses
 static XPad LocalPad(DWORD port) {
@@ -497,6 +514,10 @@ static XPad LocalPad(DWORD port) {
 		Record(pad);
 		PadRecord(pad);
 	}
+	// the sticks as the pad has them are what is recorded and played (JSRF_PADREC, JSRF_PADPLAY); the game's have the
+	// dead zone (an input log's too, which is the game's pad), and the mouse's turn is not a stick's
+	StickDeadZone(pad.lx, pad.ly, 0.36f);
+	if (!(pad.buttons & MOUSE_TURN)) StickDeadZone(pad.rx, pad.ry, 0.0f);
 	return pad;
 }
 
@@ -523,11 +544,10 @@ static DWORD PadState(HANDLE device, XPadState * out) {
 		InputLogPad((int)port, *(LogPad *)&pad);   // input logging, or the replay's pad (host/inputlog.cpp)
 	}
 	// a mouse's turn is not the stick's: the cameras take it (Mouse)
-	s_mouseTurn[port][0] = s_mouseTurn[port][1] = s_mouseSteer[port] = 0;
+	s_mouseTurn[port][0] = s_mouseTurn[port][1] = 0;
 	if (pad.buttons & MOUSE_TURN) {
 		s_mouseTurn[port][0] = pad.rx;
 		s_mouseTurn[port][1] = pad.ry;
-		if (pad.buttons & MOUSE_STEER) s_mouseSteer[port] = pad.rx;
 		pad.rx = pad.ry = 0;
 	}
 	pad.buttons &= ~(MOUSE_TURN | MOUSE_STEER);
