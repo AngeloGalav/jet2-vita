@@ -3655,7 +3655,19 @@ void CMission::SetListEntry(int key, DWORD carCount, DWORD carKind, DWORD spacin
 			node->ptrToNextOfPrev = actNodesTail;
 			actNodesTail = &node->next;
 		}
+#if defined(_M_IX86)
 		manager->AddCarToGroup(node->actID, carCount, carKind, spacingX_MAYBE, spacingZ_MAYBE);
+#else
+		// MissionManagerChildEB::AddCarToGroup is JSRF/aliases.asm's name for CStageObjectManager::AddCarToGroup, whose
+		// last two are floats (the car's start distance and speed) the mission's words hold the bits of. On x86 and in
+		// Win64's fifth and sixth places an int and a float are passed alike; in ARM64's (and System V's) registers they
+		// are not, and the cars were made with what the float registers held: a bus at thousands of units a frame
+		// went from the start of its track to the end and back every tick, and the others stopped for it.
+		float startDistance, speed;
+		memcpy(&startDistance, &spacingX_MAYBE, 4);
+		memcpy(&speed, &spacingZ_MAYBE, 4);
+		((CStageObjectManager *)manager)->AddCarToGroup(node->actID, carCount, carKind, startDistance, speed);
+#endif
 	}
 }
 
