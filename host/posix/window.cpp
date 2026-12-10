@@ -16,6 +16,11 @@
 #include "gpu.h"
 #include "host.h"
 #include "titleicon.h"
+#ifdef __APPLE__
+// (the Objective-C runtime's own two, declared here: its headers' BOOL is not windows.h's)
+extern "C" void * sel_registerName(const char * name);
+extern "C" void objc_msgSend(void);
+#endif
 
 std::wstring HostDataFolder();                                        // host/files.cpp
 extern "C" int HostNetKey(unsigned message, unsigned long long key);  // host/net.cpp: the chat's keys
@@ -33,6 +38,12 @@ static void Start() {
 	started = true;
 	// characters typed are asked for all the time, for the chat: not with a keyboard drawn on the screen
 	SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
+	// the background mode (tests, HostBackground): on macOS an app of the background (no icon in the Dock, never made
+	// the active one), whose window is not activated when shown
+	if (HostBackground()) {
+		SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
+		SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
+	}
 	if (!SDL_Init(SDL_INIT_VIDEO)) HostFatal("SDL has no display: %s", SDL_GetError());
 }
 
@@ -200,6 +211,7 @@ bool HostPointerInWindow() { return g_window && SDL_GetMouseFocus() == Window();
 // Mouse look's hold of the pointer (host/input.cpp): hidden and kept in the window, where the mouse's own motion
 // comes (not the pointer's, which stops at the screen's edge), or let go
 void HostMouseHold(bool hold) {
+	if (HostBackground()) return;   // (a test never holds the pointer)
 	if (g_window && SDL_GetWindowRelativeMouseMode(Window()) != hold) SDL_SetWindowRelativeMouseMode(Window(), hold);
 }
 
@@ -252,7 +264,9 @@ void HostCreateWindow() {
 #else
 	const SDL_WindowFlags api = SDL_WINDOW_VULKAN;
 #endif
-	g_window = SDL_CreateWindow("Jet2", 640, 480, api | SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+	// (in the background mode the window takes no focus: a test leaves the keyboard and the pointer where they were)
+	const SDL_WindowFlags background = HostBackground() ? SDL_WINDOW_NOT_FOCUSABLE : 0;
+	g_window = SDL_CreateWindow("Jet2", 640, 480, api | background | SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 	if (!g_window) HostFatal("SDL made no window: %s", SDL_GetError());
 	// the icon is the game's title image, made from the disc here: at each size a desktop may show it at
 	if (ReadTitleImage(HostDataFolder() + L"default.xbe")) {
@@ -267,10 +281,16 @@ void HostCreateWindow() {
 			SDL_DestroySurface(icon);
 		}
 	}
-	SDL_StartTextInput(Window());
+	if (!HostBackground()) SDL_StartTextInput(Window());
 	HostResizeWindow();
 	SDL_ShowWindow(Window());
 	SDL_SyncWindow(Window());
+#ifdef __APPLE__
+	// and it goes behind every other window, as the Windows host's does (orderBack:)
+	if (HostBackground())
+		if (void * window = SDL_GetPointerProperty(SDL_GetWindowProperties(Window()), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr))
+			((void (*)(void *, void *, void *))objc_msgSend)(window, sel_registerName("orderBack:"), nullptr);
+#endif
 }
 
 // The window for the options: in fullscreen a borderless one over the whole monitor (host/device.cpp scales the picture
@@ -337,6 +357,10 @@ void HostPumpMessages() {
 	SDL_Event event;
 	while (SDL_PollEvent(&event)) {
 		switch (event.type) {
+		case SDL_EVENT_WINDOW_FOCUS_GAINED:
+			// (a test's window is to take none: said, so a test can tell)
+			if (HostBackground()) HostLog("background: the window took the focus");
+			break;
 		case SDL_EVENT_QUIT:
 		case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
 			Close();
@@ -360,7 +384,7 @@ void HostPumpMessages() {
 	}
 	// no pointer over the picture in fullscreen, nor with mouse look
 	static int hidden = -1;
-	int hide = g_options.fullscreen || HostMouseLook();
+	int hide = (g_options.fullscreen || HostMouseLook()) && !HostBackground();
 	if (hide != hidden) {
 		hidden = hide;
 		if (hide) SDL_HideCursor();
