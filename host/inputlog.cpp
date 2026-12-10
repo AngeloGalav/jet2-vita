@@ -14,6 +14,9 @@
 // JSRF_REPLAY=file plays one back (tools/replay.py sets it up): the pads and their plugging come from the file, the
 // real pads and keyboard are ignored; each segment's flow state and each checkpoint are checked against the game's own,
 // and the first that differs is logged ("replay: diverged ...").
+// JSRF_REPLAY_HANDOVER=tick: at that tick of the game the replay ends and the real pads and keyboard play on, at the
+// real pace if it ran fast: a player put back where they were, with all that had happened in the mission (tools/replay.py
+// --handover).
 //
 // Format, a line each, text:
 //   JET2 INPUT LOG 2 ("JET2PC INPUT LOG" before 0.5.2)
@@ -335,10 +338,19 @@ DWORD InputLogMask(DWORD mask) {
 }
 
 // Once a frame (host/device.cpp Present): a checkpoint about once a second while recording; checked while replaying.
+void HostFastOff();   // host/device.cpp
+
 void InputLogFrame() {
 	if (!s_replaying && !s_log) return;
 	Key key = Now();
 	unsigned long tick = HostTicks();
+	static const unsigned long handover = getenv("JSRF_REPLAY_HANDOVER") ? strtoul(getenv("JSRF_REPLAY_HANDOVER"), nullptr, 10) : 0;
+	if (s_replaying && handover && tick >= handover) {
+		s_replaying = false;
+		HostFastOff();
+		HostLog("replay: handed over to the player at tick %lu%s", tick, s_diverged ? " (it had diverged)" : "");
+		return;
+	}
 	if (s_log) {
 		static unsigned long lastWhere;
 		if (tick - lastWhere >= (unsigned long)g_options.logic) {

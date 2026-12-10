@@ -22,6 +22,7 @@ nothing here reads into them. */
 #include <math.h>
 #include "../Stage/CSysTagManager.hpp"
 #include "../Core/CTextureSlots.hpp"
+#include "../Files/WideFiles.hpp"   // TextureRecordDisc
 #include "../Core/TickRate.hpp"
 #include "../Files/SaveData.hpp"
 #include "../../MUSASHI/CMGameGL.hpp"
@@ -56,14 +57,14 @@ extern char *   g_MarkPressTextFilenames[150];  // the disc's graffiti
 static const UINT g_pictureBytes[SIZES] = { 0x4000, 0x4000, 0x18000, 0x20000, 0x40000 };
 static const unsigned char g_firstTag[SIZES] = { 0, 0x1C, 0x38, 0x54, 0x70 };
 
-// A texture of four players' graffiti as the game reads one from a file: the record CTextureSlots::ParseTexture takes,
+// A texture of four players' graffiti as the game reads one from a file: the record CTextureSlots::ParseTexture takes
+// (TextureRecordDisc, the file's 32 bytes: the game's TextureDesc has a pointer of 8 bytes, and with it in the record
+// the sizes were read from the wrong words, so the first mark another player sprayed asked for a texture of 2.4 GB),
 // then the blocks, 1024 by 1024 pixels of them. `small` holds the four smaller sizes and `large` the largest, as the
 // game's own two do.
 struct PaintTexture {
-	UINT        key;
-	DWORD       reserved[3];
-	TextureDesc desc;
-	DWORD       blocks[0x40000];
+	TextureRecordDisc record;
+	DWORD             blocks[0x40000];
 };
 enum { SMALL, LARGE };
 static PaintTexture * s_textures[SETS][2];
@@ -132,11 +133,14 @@ static void Upload(UINT set, UINT which) {
 		s_parsed[set][which] = TRUE;
 		return;
 	}
-	int slot = g_textureSlots.getTexIndex(texture->key);
+	int slot = g_textureSlots.getTexIndex(texture->record.key);
 	if (slot < 0) return;
-	TextureDesc desc = texture->desc;
+	TextureDesc desc;
 	desc.data = texture->blocks;
-	desc.flags |= 0x1000000;
+	desc.width = texture->record.width;
+	desc.height = texture->record.height;
+	desc.flags = texture->record.flags | 0x1000000;
+	desc.levels = texture->record.levels;
 	g_pMGameGLInterface->LoadTexture(slot, &desc);
 }
 
@@ -150,9 +154,9 @@ static void Paint(UINT n) {
 		if (s_textures[set][which] != NULL) continue;
 		PaintTexture * texture = (PaintTexture *)operator new(sizeof(PaintTexture));
 		memset(texture, 0, sizeof(PaintTexture));
-		texture->key = 0x7F5A0000 + set * 2 + which;
-		texture->desc.dimensions = 0x400;
-		texture->desc.flags = 0x206;
+		texture->record.key = 0x7F5A0000 + set * 2 + which;
+		texture->record.width = 0x400;   // (the Xbox's record has 0x400 as the dimensions' word: a width of 1024, a height of 0)
+		texture->record.flags = 0x206;
 		s_textures[set][which] = texture;
 	}
 	painter.whole = TRUE;
@@ -192,7 +196,7 @@ BOOL NetGraffitiPaint(int key, UINT mark, BOOL large, UINT * textureKey, UINT * 
 		return FALSE;
 	}
 	s_painters[n].used = s_frame;
-	*textureKey = s_textures[n / 4][large ? LARGE : SMALL]->key;
+	*textureKey = s_textures[n / 4][large ? LARGE : SMALL]->record.key;
 	*part = n % 4;
 	return TRUE;
 }
