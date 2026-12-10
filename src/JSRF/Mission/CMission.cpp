@@ -9792,14 +9792,37 @@ void CMission::RunCmds() {
 	// whatever its conditions: a mission's ending or its scenes without playing to them (tools/test.py --env). The
 	// mission's blocking commands are logged then, to choose from.
 	static int s_forcedBlocking = getenv("JSRF_BLOCKING") ? atoi(getenv("JSRF_BLOCKING")) : -1;
+	static bool s_listed;
 	if (s_forcedBlocking >= 0) {
 		Cmd * calls = (Cmd *)layout->blockingCmds.offset.p;
-		for (UINT i = 0; i < layout->blockingCmds.count; i++)
-			HostLog("blocking command %u: opcode %x, args %d %d %d", i, calls[i].header.opcode, calls[i].args[0].i,
-			        calls[i].args[1].i, calls[i].args[2].i);
+		if (!s_listed)
+			for (UINT i = 0; i < layout->blockingCmds.count; i++)
+				HostLog("blocking command %u: opcode %x, args %d %d %d", i, calls[i].header.opcode, calls[i].args[0].i,
+				        calls[i].args[1].i, calls[i].args[2].i);
+		s_listed = true;
 		UINT forced = (UINT)s_forcedBlocking;
 		s_forcedBlocking = -1;
-		if (forced < layout->blockingCmds.count && calls[forced].header.opcode != 0xF6 && calls[forced].header.opcode != 0xF9) {
+		// a talk (E7) reads its event's file, which the mission's own commands have read first (CMD_LOADTALKEVENT); and
+		// the mission goes on from the command forced to the ones after it, talks among them. So every talk event the
+		// mission's blocking commands name is read first, one at a time, or a talk waits for a file never asked for
+		// (FileManager::checkTalkEvent finds no entry for it, and reads through the null). A file's entry is made when
+		// its read begins, not when it is queued: the next is queued once the last is there and read.
+		static UINT s_talkNext;
+		static bool s_talkQueued;
+		bool ready = true;
+		while (s_talkNext < layout->blockingCmds.count && calls[s_talkNext].header.opcode != 0xE7) s_talkNext++;
+		if (s_talkNext < layout->blockingCmds.count) {
+			int id = calls[s_talkNext].args[0].i;
+			ready = false;
+			if (!s_talkQueued) {
+				s_talkQueued = !IsReadPending() && FileQueue(eFILETYPE_TALKEVENT, id);
+			} else if (!IsReadPending() && FileGet(eFILETYPE_TALKEVENT, id, 0, 0) != NULL) {
+				s_talkQueued = false;
+				s_talkNext++;
+			}
+		}
+		if (!ready) s_forcedBlocking = (int)forced;
+		else if (forced < layout->blockingCmds.count && calls[forced].header.opcode != 0xF6 && calls[forced].header.opcode != 0xF9) {
 			HostLog("blocking command %u forced (JSRF_BLOCKING)", forced);
 			currentBlockingCmd = calls + forced;
 			returnSwitcherFunction = 0xF;
