@@ -806,7 +806,7 @@ static void ResizeSwapBuffers() { g_gpu->Resize(OutputWidth(), OutputHeight()); 
 static unsigned long s_ticks;
 static bool s_ticked;   // HostSkipDraw counted this frame's tick (the port's ActMan); without it Present does
 static double s_playStart = -1;   // the game's clock when play first began (HostPlaying), -1 before
-static const bool s_fast = getenv("JSRF_FAST") && atoi(getenv("JSRF_FAST"));
+static bool s_fast = getenv("JSRF_FAST") && atoi(getenv("JSRF_FAST"));
 // JSRF_FAST=N above 1: N times the real speed, the frames paced as at the real one (tools/tour.py runs many games at once,
 // and as fast as each can go they fight over the graphics card: eight did a frame a second between them)
 static const int s_fastTimes = getenv("JSRF_FAST") ? atoi(getenv("JSRF_FAST")) : 0;
@@ -834,6 +834,8 @@ static void ApplyTickRate() {
 	s_newTickRate = 0;
 }
 extern "C" int HostFast(void) { return s_fast; }
+// A replay handed over to the player (host/inputlog.cpp): the real pace from here on
+void HostFastOff() { s_fast = false; }
 
 // The time a test names, as the game's clock: "12" or "p3" (three seconds after play begins). Not yet: a huge time.
 // A test's time: seconds of the game's clock ("12"), after play first began ("p2"), or after the title's Load Game menu
