@@ -128,14 +128,20 @@ void __stdcall adxm_safe_proc(void)
 }
 
 // Address: 0x0013B1C0
-// Status: matching
+// Status: modified
 // Symbol: _AdxmVsyncProc@0
+// Port: the servers run in the lock's critical section. On the Xbox's one core this thread outranked the game's, and
+// the game's took prio_lock while it held the lock, so the two never ran at once: a stream was never torn down while
+// its decoder ran. On several cores they did, and ADXSJD_Destroy (ADXB_Destroy clears the decoder before the lock)
+// met ADXSJD_ExecServer reading the cleared decoder, a crash now and then in long play (tools/tour.py's monkey 4,72).
 void __stdcall AdxmVsyncProc(void)
 {
 	while (adxm_vsync_loop == 0) {
 		D3DDevice_BlockUntilVerticalBlank();
 		adxm_vsync_cnt++;
+		EnterCriticalSection(&adxm_lock_section);   // (port: see AdxmVsyncProc)
 		SVM_ExecSvrVsync0();
+		LeaveCriticalSection(&adxm_lock_section);
 		ResumeThread(adxm_mwidle_thrdhn);
 		if (adxm_mwidle_sleep_cb != 0)
 			adxm_mwidle_sleep_cb(adxm_mwidle_sleep_obj);
@@ -145,13 +151,15 @@ void __stdcall AdxmVsyncProc(void)
 }
 
 // Address: 0x0013B230
-// Status: matching
+// Status: modified (the servers in the lock's critical section, as AdxmVsyncProc's)
 void __stdcall AdxmVsyncProc2_MAYBE(void)
 {
 	while (adxm_vsync_loop2_MAYBE == 0) {
 		D3DDevice_BlockUntilVerticalBlank();
 		adxm_vsync_cnt++;
+		EnterCriticalSection(&adxm_lock_section);   // (port: see AdxmVsyncProc)
 		SVM_ExecSvrVsync1();
+		LeaveCriticalSection(&adxm_lock_section);
 		ResumeThread(adxm_mwidle_thrdhn);
 		if (adxm_mwidle_sleep_cb != 0)
 			adxm_mwidle_sleep_cb(adxm_mwidle_sleep_obj);
