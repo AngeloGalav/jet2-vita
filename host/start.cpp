@@ -128,6 +128,16 @@ void HostSkipToMission() {
 	CActBase * sequence = g_lpActMan->GetAction((eACTID)0);
 	if (!sequence) return;
 	int & method = *HostSequenceMethod(sequence);
+	// JSRF_START=step:N (tools/tour.py): the logos become step N of the main sequence (SEQUENCE_STEPS below), so a test
+	// starts in the ending, the stinger, the tutorial or a menu the title leads to
+	if (!strncmp(value, "step:", 5)) {
+		if (method == SEQUENCE_LOADLOGOS) {
+			method = atoi(value + 5);
+			HostLog("test: the main sequence sent to step %d", method);
+			step = 2;
+		}
+		return;
+	}
 	if (!strcmp(value, "title") || !strcmp(value, "menu") || !strcmp(value, "load")) {
 		if (method == SEQUENCE_LOADLOGOS) {
 			method = SEQUENCE_WAITLOGOS;
@@ -285,8 +295,13 @@ static const double HOLD = 1.0;
 static double s_skipAsked = -1, s_holdFrom = -1, s_skipAt = -1, s_letGo = -1, s_fill;
 static bool s_waitRelease;
 
+static bool AutoScenes() {   // JSRF_AUTO=2: the scenes are played through, only the text boxes move on by themselves
+	static const bool play = getenv("JSRF_AUTO") && atoi(getenv("JSRF_AUTO")) == 2;
+	return play;
+}
+
 extern "C" int HostSkipEvent(int startHeld) {
-	if (HostAutoSkip()) return 1;
+	if (HostAutoSkip() && !AutoScenes()) return 1;
 	if (HostNetState() == 3) return 1;   // an online game has no scenes: nobody waits for one
 	double now = HostGameSeconds();
 	s_skipAsked = now;
@@ -323,7 +338,8 @@ extern "C" float HostSkipPrompt(float * fill) {
 }
 
 // JSRF_AUTO=1, for tests: the event scenes end as they begin and the text boxes move on by themselves, where the game
-// waits for a press (the hooks are x64/edits.py's and src/JSRF/Mission/CMission.cpp's).
+// waits for a press (the hooks are x64/edits.py's and src/JSRF/Mission/CMission.cpp's). JSRF_AUTO=2: the text boxes
+// the same, the scenes played to their end (tools/tour.py, which wants the scenes' own code run).
 extern "C" int HostAutoSkip(void) {
 	static const bool on = getenv("JSRF_AUTO") && atoi(getenv("JSRF_AUTO"));
 	return on;

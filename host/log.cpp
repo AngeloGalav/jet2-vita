@@ -241,8 +241,10 @@ void HostLog(const char * format, ...) {
 }
 
 // The game closes as it should, for why: the log's last line says so (ENDED), which the next start looks for
+void HostCoverWrite();   // host/cover.cpp: a test's coverage, saved as the game ends
 void HostLogEnded(const char * why) {
 	HostLog("%s%s", ENDED, why);
+	HostCoverWrite();
 }
 
 // For the C units of src/ (CRI): one line, as it is

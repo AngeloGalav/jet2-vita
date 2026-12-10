@@ -335,6 +335,55 @@ static void Scripted(XPad & pad) {
 	}
 }
 
+// JSRF_MONKEY="seed,kind": random presses for a test that tries what a player might (tools/tour.py), the same for the
+// same seed at the same tick rate. Every so often (a tenth of a second to a second and a half of the game's clock) the
+// pad takes a new state, drawn by kind: "play" (the default) skates, with the stick mostly held and the buttons and
+// triggers of play, never start or back; "menu" moves through menus, the pad's cross with A, B, X and Y, now and then
+// start; "all" is anything, start and back included.
+static void Monkey(XPad & pad) {
+	static const char * value = getenv("JSRF_MONKEY");
+	if (!value) return;
+	static unsigned seed = (unsigned)atoi(value) * 2654435761u + 1;
+	static const char * kind = strchr(value, ',') ? strchr(value, ',') + 1 : "play";
+	static XPad state;
+	static double until = -1;
+	auto next = [] { seed = seed * 1103515245u + 12345u; return (seed >> 8) & 0xFFFF; };
+	auto chance = [&](int percent) { return (int)(next() % 100) < percent; };
+	double now = HostGameSeconds();
+	if (now >= until) {
+		state = XPad();
+		bool menu = !strcmp(kind, "menu"), all = !strcmp(kind, "all");
+		until = now + (menu ? 0.1 + (next() % 30) / 100.0 : 0.1 + (next() % 140) / 100.0);
+		if (menu) {
+			static const WORD cross[] = { 1, 2, 4, 8 };
+			if (chance(70)) state.buttons |= cross[next() % 4];
+			if (chance(25)) state.analog[0] = 255;
+			if (chance(12)) state.analog[1] = 255;
+			if (chance(6)) state.analog[2 + next() % 2] = 255;
+			if (chance(3)) state.buttons |= 0x10;
+		} else {
+			if (chance(85)) {   // the left stick: a direction, mostly ahead, at a random tilt
+				double angle = chance(60) ? (next() % 90 - 45) * 3.14159265 / 180 : next() % 360 * 3.14159265 / 180;
+				double tilt = chance(70) ? 1.0 : (next() % 100) / 100.0;
+				state.lx = (SHORT)(sin(angle) * tilt * 32767);
+				state.ly = (SHORT)(cos(angle) * tilt * 32767);
+			}
+			if (chance(25)) state.rx = (SHORT)((int)(next() % 65535) - 32767);
+			if (chance(10)) state.ry = (SHORT)((int)(next() % 65535) - 32767);
+			for (int i = 0; i < 8; i++)
+				if (chance(i == 0 ? 30 : i >= 6 ? 20 : 12)) state.analog[i] = i >= 6 && chance(50) ? (BYTE)(next() % 256) : 255;
+			if (chance(4)) state.buttons |= (WORD)(1 << (next() % 4));
+			if (chance(3)) state.buttons |= 0x40 << (next() % 2);
+			if (all && chance(4)) state.buttons |= 0x10;
+			if (all && chance(2)) state.buttons |= 0x20;
+		}
+	}
+	pad.buttons |= state.buttons;
+	for (int i = 0; i < 8; i++) pad.analog[i] |= state.analog[i];
+	if (state.lx || state.ly) pad.lx = state.lx, pad.ly = state.ly;
+	if (state.rx || state.ry) pad.rx = state.rx, pad.ry = state.ry;
+}
+
 extern "C" {
 
 DWORD __stdcall HostInputGetState(HANDLE device, XPadState * out) { return PadState(device, out); }
@@ -556,6 +605,7 @@ static XPad LocalPad(DWORD port) {
 		Keyboard(pad);
 		Mouse(pad);
 		Scripted(pad);
+		Monkey(pad);
 		PadPlay(pad);
 		Record(pad);
 		PadRecord(pad);
