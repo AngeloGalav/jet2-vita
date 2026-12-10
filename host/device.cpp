@@ -2510,6 +2510,7 @@ struct ProgramConstants {
 struct FixedConstants {
 	VertexHeader head;
 	XMatrix worldViewProjection, worldView, view, texture[4];
+	XMatrix normal;   // NormalMatrix of worldView
 	float materialDiffuse[4], materialAmbient[4], materialSpecular[4], materialEmissive[4];
 	float materialPower[4];
 	float ambient[4];
@@ -2552,6 +2553,36 @@ static XMatrix Multiply(const XMatrix & a, const XMatrix & b) {
 	for (int i = 0; i < 4; i++)
 		for (int j = 0; j < 4; j++)
 			r.m[i][j] = a.m[i][0] * b.m[0][j] + a.m[i][1] * b.m[1][j] + a.m[i][2] * b.m[2][j] + a.m[i][3] * b.m[3][j];
+	return r;
+}
+
+// What Direct3D's fixed pipeline turns a normal with: the inverse of the world-view matrix's 3 x 3, transposed (the
+// normal a row vector on its left). Not normalized after unless the game asks (NORMALIZENORMALS): a model drawn at a
+// scale is lit by its normals' new length, as the Xbox lit it (the race markers' portraits at 0.3 have normals of
+// 3.3 and are lit white; turned by the matrix itself they were 0.3 long and drawn at a third of their brightness).
+static XMatrix NormalMatrix(const XMatrix & a) {
+	const float (*m)[4] = a.m;
+	float c00 = m[1][1] * m[2][2] - m[1][2] * m[2][1], c01 = m[1][2] * m[2][0] - m[1][0] * m[2][2],
+	      c02 = m[1][0] * m[2][1] - m[1][1] * m[2][0];
+	float det = m[0][0] * c00 + m[0][1] * c01 + m[0][2] * c02;
+	XMatrix r = {};
+	r.m[3][3] = 1;
+	if (det == 0) {   // flat: nothing to invert, the matrix itself as before
+		for (int i = 0; i < 3; i++)
+			for (int j = 0; j < 3; j++) r.m[i][j] = m[i][j];
+		return r;
+	}
+	float k = 1 / det;
+	// the cofactors over the determinant: the inverse's transpose
+	r.m[0][0] = c00 * k;
+	r.m[0][1] = c01 * k;
+	r.m[0][2] = c02 * k;
+	r.m[1][0] = (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * k;
+	r.m[1][1] = (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * k;
+	r.m[1][2] = (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * k;
+	r.m[2][0] = (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * k;
+	r.m[2][1] = (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * k;
+	r.m[2][2] = (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * k;
 	return r;
 }
 
@@ -3266,6 +3297,7 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 			}
 			XMatrix worldView = Multiply(s_transforms[TS_WORLD], s_transforms[TS_VIEW]);
 			vc.worldView = worldView;
+			vc.normal = NormalMatrix(worldView);
 			vc.view = s_transforms[TS_VIEW];
 			vc.worldViewProjection = Multiply(worldView, s_transforms[TS_PROJECTION]);
 			for (int s = 0; s < 4; s++) vc.texture[s] = s_transforms[TS_TEXTURE0 + s];

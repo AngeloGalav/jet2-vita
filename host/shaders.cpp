@@ -51,6 +51,7 @@ static const char * VertexConstantsTransform = R"(
 	row_major float4x4 worldView;
 	row_major float4x4 viewMatrix;
 	row_major float4x4 textureMatrix[4];
+	row_major float4x4 normalMatrix;   // the inverse of worldView's 3 x 3, transposed
 )";
 static const char * VertexConstantsLighting = R"(
 	float4 materialDiffuse, materialAmbient, materialSpecular, materialEmissive;
@@ -397,7 +398,7 @@ std::string FixedVertexSource(const uint32_t fixed[4], uint16_t attributes) {
 	float4 position = float4(v0.xyz, 1);
 	float4 clip = mul(position, worldViewProjection);
 	float3 eyePosition = mul(position, worldView).xyz;
-	float3 eyeNormal = mul(v2.xyz, (float3x3)worldView);
+	float3 eyeNormal = mul(v2.xyz, (float3x3)normalMatrix);   // as Direct3D: unnormalized unless NORMALIZENORMALS
 	// the guest viewport inside the whole target, then the widescreen scale about its centre
 	float sx = clip.x * screenView.z * 0.5 + clip.w * (screenView.x + screenView.z * 0.5);
 	float sy = -clip.y * screenView.w * 0.5 + clip.w * (screenView.y + screenView.w * 0.5);
