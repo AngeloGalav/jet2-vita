@@ -66,6 +66,12 @@ static std::wstring Translate(const char * name) {
 	return Widen(name);
 }
 
+// Whether a file of the disc is there (D:\Media\Mission\mssn0225.bin): for the tests' starts (host/start.cpp,
+// JSRF_BLOCKING in src/JSRF/Mission/CMission.cpp), which leave out a mission the disc does not have.
+extern "C" int HostDiscFileExists(const char * name) {
+	return GetFileAttributesW(Translate(name).c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
 extern "C" {
 
 HANDLE __stdcall HostCreateFile(const char * name, DWORD access, DWORD share, SECURITY_ATTRIBUTES * security,

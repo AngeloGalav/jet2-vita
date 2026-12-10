@@ -84,7 +84,9 @@ extern "C" void HostStartOnline(int mission) {
 	if (const char * test = getenv("JSRF_NET_MISSION")) s_startMission = atoi(test);
 }
 
-extern "C" void HostNewGameSave(void);   // src/JSRF/Event/HostGlue.cpp: the save data of a new game
+extern "C" void HostNewGameSave(void);
+extern "C" int HostDiscFileExists(const char * name);   // host/files.cpp
+   // src/JSRF/Event/HostGlue.cpp: the save data of a new game
 
 void HostSkipToMission() {
 	static const char * value = getenv("JSRF_START");
@@ -157,6 +159,20 @@ void HostSkipToMission() {
 		g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHAPTER, chapter);
 		g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_MISSION, mission);
 		g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHARID_P1, character);
+		// a screen between stages (94 to 99: character select, the results...) goes on to the mission a game came from or
+		// returns to (a loaded game's: ActSequence, Load Game). Started cold it had none, 0, and character select went to
+		// mission c,0, which no chapter but 1 has: the disc's read of it failed until the game stopped. The chapter's first
+		// mission on the disc stands for it.
+		if (mission >= 94) {
+			for (int m = 1; m < 94; m++) {
+				char path[64];
+				snprintf(path, sizeof path, "D:\\Media\\Mission\\mssn%02d%02d.bin", chapter, m);
+				if (HostDiscFileExists(path)) {
+					g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_MENUMISSION, m);
+					break;
+				}
+			}
+		}
 		HostLog("starting chapter %d mission %d with character %d", chapter, mission, character);
 		step = 2;
 	}

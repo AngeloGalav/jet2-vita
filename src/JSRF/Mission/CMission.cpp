@@ -44,6 +44,7 @@ constructor.
 #include "../Stage/CSysTagManager.hpp"  // g_lpTagManager
 #include "MissionObjectManager.hpp"  // CMissionObjectManager
 #include "CMissionOverlay.hpp"  // JSRF_BLOCKING clears it
+extern "C" int HostDiscFileExists(const char * name);   // host/files.cpp
 #include "../Player/PlayerHelpers.hpp"  // the region managers
 #include "../Stage/CStage.hpp"  // CStage
 #include "../Effect/CSparks.hpp"  // StageObjectSpawn
@@ -9847,6 +9848,21 @@ void CMission::RunCmds() {
 			if (loading) {
 				s_loadWait++;
 				ready = false;
+			}
+		}
+		// a mission's ending (E6) that goes to a mission the disc does not have (2,10's to 2,25, 6,35's to 6,50: endings the
+		// game never takes) is not forced: the read of the next mission failed until the game stopped
+		if (ready && forced < layout->blockingCmds.count && calls[forced].header.opcode == 0xE6) {
+			MissionExit * exit = &((MissionExit *)layout->missionExits.offset.p)[calls[forced].args[0].i];
+			if (exit->opcode >= 251 && exit->opcode <= 253) {
+					char path[64];
+				// (the name as FileManager's readMissionBin makes it, a digit each: 925 is mission 25)
+				UINT c = g_lpActMan->GetGlobal(eGLOBAL_CHAPTER), m = (UINT)exit->args[0].i;
+				snprintf(path, sizeof path, "D:\\Media\\Mission\\mssn%u%u%u%u.bin", c / 10 % 10, c % 10, m / 10 % 10, m % 10);
+				if (!HostDiscFileExists(path)) {
+					HostLog("blocking command %u not forced: its ending goes to %s, which the disc does not have", forced, path);
+					forced = (UINT)-1;
+				}
 			}
 		}
 		if (!ready) s_forcedBlocking = (int)forced;
