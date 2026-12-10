@@ -34,7 +34,7 @@ static char * SongTitle(CRoboyMenuFull * menu, int item, int slot) {
 
 static char * SongCredit(CRoboyMenuFull * menu, int item) {
 	int value = menu->ItemValue(5, item);
-	return value >= 0x100 ? "CUSTOM MUSIC" : g_songCredits[value - 0x1E];
+	return value >= 0x100 ? (char *)"CUSTOM MUSIC" : g_songCredits[value - 0x1E];
 }
 
 // Address: 0x0011F3C0

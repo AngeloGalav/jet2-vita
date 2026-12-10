@@ -257,6 +257,9 @@ from x64rewrite import enum_int, ptr32_members, out_arguments, deref_casts, dele
 from p32ir import static_pointers, NULL_COMPARE
 
 
+SECTION_PRAGMA = re.compile(r'^[ \t]*#[ \t]*pragma[ \t]+(?:code_seg|data_seg|const_seg|bss_seg)\b.*$', re.M)
+
+
 def x64_rewrite(rel, text, edits, fixes={}):
     # the pairs are written with "\n": a file of src/ with Windows' line ends (src/MUSASHI/CInputDevice.cpp) is
     # rewritten as Jet2's copy would be
@@ -284,6 +287,8 @@ def x64_rewrite(rel, text, edits, fixes={}):
                 text = literal_elements(text)
     for pattern, replacement in X64_REWRITES:
         text = pattern.sub(replacement, text)
+    if MAC:   # Mach-O's sections are named segment,section: the Xbox's are the default ones there
+        text = SECTION_PRAGMA.sub('', text)
     return text
 
 
@@ -405,6 +410,18 @@ X64_CL = ['/Zc:wchar_t-', '/Zc:forScope-', '/permissive', '/GS-', '/Zc:threadSaf
 # processor cannot. Loops are not vectorized: LLVM's code generator fails on a vector of 32-bit pointers made from
 # native ones, which a loop that fills a table of them becomes.
 CLANG = PORT / '.local/llvm/bin'
+MAC = sys.platform == 'darwin'
+if MAC:   # Homebrew's LLVM and lld (brew install llvm lld)
+    CLANG = Path('/opt/homebrew/opt/llvm/bin')
+
+
+def tool(name):
+    """One of LLVM's programs: .local/llvm's on Windows, Homebrew's on a Mac (ld64.lld is lld's)."""
+    if MAC:
+        return str(Path('/opt/homebrew/opt/lld/bin') / name) if name.startswith('ld64') else str(CLANG / name)
+    return str(CLANG / (name + '.exe'))
+
+
 CLANG_CL = [f'/clang:{f}' for f in (
     '-fno-strict-aliasing', '-fwrapv', '-fno-delete-null-pointer-checks', '-fno-strict-return', '-ffp-contract=off',
     '-fno-vectorize', '-fno-slp-vectorize', '-Wno-c++11-narrowing', '-Wno-incompatible-pointer-types',
@@ -418,6 +435,31 @@ JOBS = int(os.environ.get('JOBS', os.cpu_count()))   # compilers at a time
 # same clang: SYSROOTS has the system's headers and libraries (.local/sysroot-linux-x64 is a copy of Ubuntu's
 # /usr/include and of the libraries the game links with).
 SYSROOTS = {'x86_64-linux-gnu': PORT / '.local/sysroot-linux-x64'}
+# macOS on Apple silicon, built on the Mac itself: the SDK is Xcode's, the libraries Homebrew's (SDL3, the Vulkan
+# loader and MoltenVK, OpenSSL), and the SSE the game's math is written in is NEON by sse2neon (x64/arm64)
+DARWIN = 'arm64-apple-macos14'
+BREW = Path('/opt/homebrew')
+if MAC:
+    SYSROOTS[DARWIN] = Path(subprocess.run(['xcrun', '--show-sdk-path'], capture_output=True, text=True).stdout.strip())
+
+
+def target_flags(target):
+    """clang's words for the system: its triple and where its headers and libraries are."""
+    if target == DARWIN:
+        return [f'--target={target}', '-isysroot', str(SYSROOTS[target]), f'-I{X64_FUNCS / "darwin"}',
+                # as MSVC, clang stops calling itself GCC, which the SDK's headers ask; and the SDK's checked memcpy
+                # and the like are macros, which the game's own declarations of them cannot be
+                '-fgnuc-version=4.2.1', '-D_FORTIFY_SOURCE=0']
+    return [f'--target={target}', f'--sysroot={SYSROOTS[target]}']
+
+
+def arm64_includes(target):
+    """On an ARM: Intel's vector headers are sse2neon's (x64/arm64), exact in their minimum, maximum, division and
+    square root, as the game's SSE was, and its float-to-integer conversions x86's (x64/arm64/sse_x86.h)."""
+    if not target.startswith(('arm64', 'aarch64')):
+        return []
+    # (its PRECISE_SQRT and PRECISE_DIV are for 32-bit ARM: on ARM64 they put estimates in place of the exact instructions)
+    return [f'-I{X64_FUNCS / "arm64"}', f'-I{BREW / "include"}', '-DSSE2NEON_PRECISE_MINMAX=1']
 
 
 def posix_command(target, suffix, flags):
@@ -428,11 +470,11 @@ def posix_command(target, suffix, flags):
     for f in flags:
         own += {'/O2': ['-O2'], '/O1': ['-Os'], '/Ob0': ['-fno-inline'], '/Ob1': ['-finline-hint-functions'],
                 '/Zp4': ['-fpack-struct=4']}.get(f, [])
-    return [str(CLANG / ('clang++.exe' if suffix == '.cpp' else 'clang.exe')), f'--target={target}', f'--sysroot={SYSROOTS[target]}',
+    return [tool('clang++' if suffix == '.cpp' else 'clang'), *target_flags(target),
             '-c', '-g', '-fPIC', *(['-std=gnu++17', '-stdlib=libc++'] if suffix == '.cpp' else ['-std=gnu99']),
             '-fms-extensions', '-fms-compatibility', '-fms-compatibility-version=19.40', '-fdeclspec', '-fshort-wchar',
-            '-Xclang', '-fno-wchar', '-mms-bitfields', *[f[len('/clang:'):] for f in CLANG_CL], '-ferror-limit=30', *own,
-            '-include', 'posix.h', '-include', 'ptr32.h', *wide, f'-I{X64_FUNCS / "posix"}', f'-I{X64_FUNCS / "include"}',
+            '-Xclang', '-fno-wchar', '-mms-bitfields', *[f[len('/clang:'):] for f in CLANG_CL], '-ferror-limit=30', *own, *os.environ.get('GAME_CFLAGS', '').split(),
+            '-include', 'posix.h', '-include', 'ptr32.h', *wide, *arm64_includes(target), f'-I{X64_FUNCS / "posix"}', f'-I{X64_FUNCS / "include"}',
             '-idirafter', str(XDK64)]
 
 
@@ -444,7 +486,7 @@ def build_p32pass(env):
     sources = sorted((PORT / 'tools/p32pass').glob('*.c*'))
     if exe.exists() and exe.stat().st_mtime >= max(s.stat().st_mtime for s in sources):
         return exe
-    config = lambda *a: subprocess.run([str(CLANG / 'llvm-config.exe'), *a], capture_output=True, text=True).stdout.split()
+    config = lambda *a: subprocess.run([tool('llvm-config'), *a], capture_output=True, text=True).stdout.split()
     libs = config('--libs', 'core', 'irreader', 'bitwriter', 'support', 'transformutils')
     # zlib, zstd and libxml2 are named by the package and not in it (tools/p32pass/nozip.c)
     system = [l for l in config('--system-libs') if not re.search(r'zstd_static|^zs\.lib|xml2s', l)]
@@ -452,11 +494,11 @@ def build_p32pass(env):
     for s in sources:
         obj = out / (s.stem + '.obj')
         own = ['/EHs-c-', '/GR-', '/std:c++17', f'/I{CLANG.parent / "include"}', '/DUNICODE', '/D_UNICODE'] if s.suffix == '.cpp' else []
-        r = run(env, [str(CLANG / 'clang-cl.exe'), '/nologo', '/c', '/O2', '/MT', '-w', '/D_CRT_SECURE_NO_WARNINGS', *own, f'/Fo{obj}', str(s)])
+        r = run(env, [tool('clang-cl'), '/nologo', '/c', '/O2', '/MT', '-w', '/D_CRT_SECURE_NO_WARNINGS', *own, f'/Fo{obj}', str(s)])
         if r.returncode:
             sys.exit((r.stdout + r.stderr)[-4000:])
         objs.append(str(obj))
-    r = run(env, [str(CLANG / 'lld-link.exe'), '/nologo', f'/out:{exe}', *objs, *libs, *system])
+    r = run(env, [tool('lld-link'), '/nologo', f'/out:{exe}', *objs, *libs, *system])
     if r.returncode:
         sys.exit((r.stdout + r.stderr)[-4000:])
     return exe
@@ -476,13 +518,13 @@ def compile_game(env, clang=False, based=False, target=None):
     p32pass = build_p32pass(env) if based else None
     out.mkdir(parents=True, exist_ok=True)
     xdk64_headers()
-    include = [p for p in env['INCLUDE'].split(';') if p and not re.search(r'[\\/](um|shared|winrt|cppwinrt)[\\/]?$', p)]
+    include = [p for p in env.get('INCLUDE', '').split(';') if p and not re.search(r'[\\/](um|shared|winrt|cppwinrt)[\\/]?$', p)]
     # x64/include: the port's own headers for x64 (ptr32.h), searched first
     # (--wide: x64/wide/ptr32.h in place of x64/include's)
     wide_dir = [str(X64_FUNCS / 'wide')] if WIDE else []
     cl_env = dict(env, INCLUDE=';'.join(wide_dir + [str(X64_FUNCS / 'include')] + include + [str(XDK64)]), TMP=str(out), TEMP=str(out))
     own_headers = b''.join(f.read_bytes() for f in sorted([*(X64_FUNCS / 'include').glob('*'), *(X64_FUNCS / 'posix').glob('*')])) + (b''.join(f.read_bytes() for f in sorted((X64_FUNCS / 'wide').glob('*'))) if WIDE else b'')
-    CL = str(CLANG / 'clang-cl.exe') if clang else shutil.which('cl', path=next(v for k, v in env.items() if k.upper() == 'PATH'))
+    CL = tool('clang-cl') if clang else shutil.which('cl', path=next(v for k, v in env.items() if k.upper() == 'PATH'))
     COMPILER = json.loads((JET2 / 'config/project.json').read_text())['compiler']
     units = sorted(u for u in SHADOW.rglob('*') if u.suffix in ('.cpp', '.c')
                    and u.relative_to(SHADOW).as_posix().startswith(UNITS))
@@ -651,7 +693,7 @@ def alias_pairs():
     text = (SHADOW / 'JSRF/aliases.asm').read_text(encoding='latin-1')
     pairs = re.findall(r'^ALIAS\s*<(\?[^>]+)>\s*=\s*<(\?[^>]+)>', text, re.M)   # the C++ names: the C ones are the host's
     names = [n for pair in pairs for n in pair]
-    out = subprocess.run([str(CLANG / 'llvm-undname.exe'), *names], capture_output=True, text=True).stdout
+    out = subprocess.run([tool('llvm-undname'), *names], capture_output=True, text=True).stdout
     read = [l.strip() for l in out.splitlines() if l.strip() and not l.startswith(('?', '_'))]
     if len(read) != len(names):
         sys.exit('llvm-undname did not read every name of JSRF/aliases.asm')
@@ -714,19 +756,27 @@ def link_posix(env, target, objs):
     out = BUILD / (f'wide/host-{target}' if WIDE else f'host-{target}')
     out.mkdir(parents=True, exist_ok=True)
     p32pass = None if WIDE else build_p32pass(env)
-    clang = [str(CLANG / 'clang++.exe'), f'--target={target}', f'--sysroot={sysroot}', '-stdlib=libc++']
+    clang = [tool('clang++'), *target_flags(target), '-stdlib=libc++']
     common = [*clang, '-c', '-g', '-O2', '-fPIC', '-std=c++20', '-fms-extensions', '-fdeclspec', '-ffp-contract=off', '-w',
               '-ferror-limit=40', *(['-DJET_WIDE'] if WIDE else ['-DP32_BASED']), '-DNOMINMAX', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"',
-              f'-I{HOST / "posix"}', f'-I{HOST}']
-    headers = max(p.stat().st_mtime for p in [*HOST.glob('*.h'), *(HOST / 'posix').glob('*.h')])
+              *arm64_includes(target), f'-I{HOST / "posix"}', f'-I{HOST}',
+              *([f'-I{BREW / "include"}', f'-I{BREW / "opt/openssl@3/include"}'] if target == DARWIN else [])]
+    headers = max(p.stat().st_mtime for p in [*HOST.glob('*.h'), *(HOST / 'posix').glob('*.h'), PORT / 'build.py'])
     sources = [s for s in sorted(HOST.glob('*.cpp')) if s.name not in WINDOWS_ONLY] + sorted((HOST / 'posix').glob('*.cpp'))
+    if target == DARWIN:   # Metal 4 (gpu_metal.mm) is macOS's renderer, in place of Vulkan
+        sources = sources + sorted(HOST.glob('*.mm'))   # (gpu_vulkan.cpp loads Vulkan itself, through SDL: JSRF_RENDERER=vulkan)
 
     def host_unit(src):
         # host/posix has units of the same names as host's (window.cpp), so its objects are named apart
         obj = out / (('posix_' if src.parent.name == 'posix' else '') + src.stem + '.o')
         if obj.exists() and obj.stat().st_mtime >= max(src.stat().st_mtime, headers):
             return obj
-        if WIDE or (src.parent.name == 'posix' and src.name in POSIX_NATIVE):   # --wide: nothing is converted
+        if src.suffix == '.mm':
+            # Objective-C++, with ARC, by Xcode's clang: Homebrew's sends class messages through stubs (objc_msgSendClass$)
+            # that only Apple's linker makes
+            r = subprocess.run(['xcrun', 'clang++', *common[1:], '-x', 'objective-c++', '-fobjc-arc', '-o', str(obj), str(src)],
+                               capture_output=True, text=True, errors='replace')
+        elif WIDE or (src.parent.name == 'posix' and src.name in POSIX_NATIVE):   # --wide: nothing is converted
             r = subprocess.run([*common, '-o', str(obj), str(src)], capture_output=True, text=True, errors='replace')
         else:
             ir, bc = obj.with_suffix('.ll'), obj.with_suffix('.bc')
@@ -755,7 +805,7 @@ def link_posix(env, target, objs):
     text = (SHADOW / 'CRI/data_00269A40.asm').read_text(encoding='latin-1')
     lines = [f'__attribute__((aligned(16))) char {name}[{int(size) * 2}];' for name, size in re.findall(r'^COMM\s+NEAR\s+_(\w+):BYTE:(\d+)', text, re.M)]
     (out / 'commons.c').write_text('\n'.join(lines) + '\n')
-    r = subprocess.run([str(CLANG / 'clang.exe'), f'--target={target}', '-c', '-fPIC', '-o', str(out / 'commons.o'), str(out / 'commons.c')],
+    r = subprocess.run([tool('clang'), f'--target={target}', '-c', '-fPIC', '-o', str(out / 'commons.o'), str(out / 'commons.c')],
                        capture_output=True, text=True)
     if r.returncode:
         sys.exit(r.stderr[-3000:])
@@ -764,10 +814,46 @@ def link_posix(env, target, objs):
     # some functions the game defines. malloc and free are the host's (crt.cpp) for the program's own objects, and
     # the C library's for the system's libraries.
     exe = PORT / ('jsrf_wide' if WIDE else 'jsrf')
-    link = [*clang, '-fuse-ld=lld', '-static-libstdc++', '-o', str(exe), '-Wl,--allow-multiple-definition', '-Wl,--error-limit=0', '-Wl,--no-demangle',
-            *[f'-Wl,--wrap={n}' for n in ('malloc', 'free', 'calloc', 'realloc')]]
-    libs = ['-lSDL3', '-lvulkan', '-lssl', '-lcrypto', '-lm']
-    inputs = [*hosts, str(out / 'commons.o'), *objs]
+    mac = target == DARWIN
+    if mac:
+        # ld64 has neither --allow-multiple-definition nor --wrap. The game's objects are copies with every name they
+        # define weak, so the host's definitions come first as they do there; in every object of the program, malloc,
+        # free, calloc and realloc are named __wrap_ as --wrap would (crt.cpp's), and real.c is the __real_ ones.
+        (out / 'real.c').write_text('#include <stdlib.h>\n' + ''.join(
+            f'{r} __real_{n}{a} {{ {"return " if r != "void" else ""}{n}{c}; }}\n' for r, n, a, c in (
+                ('void *', 'malloc', '(size_t n)', '(n)'), ('void', 'free', '(void * p)', '(p)'),
+                ('void *', 'calloc', '(size_t c, size_t n)', '(c, n)'), ('void *', 'realloc', '(void * p, size_t n)', '(p, n)'))))
+        r = subprocess.run([tool('clang'), *target_flags(target), '-c', '-O2', '-o', str(out / 'real.o'), str(out / 'real.c')], capture_output=True, text=True)
+        if r.returncode:
+            sys.exit(r.stderr[-3000:])
+        wrap = [f'--redefine-sym=_{n}=___wrap_{n}' for n in ('malloc', 'free', 'calloc', 'realloc')]
+        (out / 'weak').mkdir(exist_ok=True)
+
+        def prepared(obj, weak):
+            to = out / 'weak' / (('g_' if weak else 'h_') + Path(obj).name)
+            if not to.exists() or to.stat().st_mtime < Path(obj).stat().st_mtime:
+                r = subprocess.run([tool('llvm-objcopy'), *(['--weaken'] if weak else []), *wrap, str(obj), str(to)], capture_output=True, text=True)
+                if r.returncode:
+                    sys.exit(f'{obj}: {r.stderr}')
+            return str(to)
+
+        with ThreadPoolExecutor(JOBS) as pool:
+            hosts = list(pool.map(lambda o: prepared(o, False), hosts))
+            objs = list(pool.map(lambda o: prepared(o, True), objs))
+        commons = prepared(out / 'commons.o', True)
+        link = [*clang, f'--ld-path={tool("ld64.lld")}', *os.environ.get('GAME_LDFLAGS', '').split(), '-o', str(exe), '-Wl,--error-limit=0', '-Wl,-dead_strip_dylibs',
+                f'-L{BREW / "lib"}', f'-L{BREW / "opt/openssl@3/lib"}', f'-Wl,-rpath,{BREW / "lib"}', '-Wl,-rpath,@executable_path']
+        spirv = BREW / 'opt/spirv-cross/lib'
+        libs = ['-lSDL3', '-lssl', '-lcrypto', '-lm', *[str(spirv / f'libspirv-cross-{p}.a') for p in ('c', 'msl', 'hlsl', 'cpp', 'reflect', 'glsl', 'util', 'core')],
+                *[a for f in ('Metal', 'MetalFX', 'QuartzCore', 'Foundation') for a in ('-framework', f)]]
+        inputs = [*hosts, str(out / 'real.o'), commons, *objs]
+        defsym = lambda name, to: f'-Wl,-alias,{to},{name}'
+    else:
+        link = [*clang, '-fuse-ld=lld', '-static-libstdc++', '-o', str(exe), '-Wl,--allow-multiple-definition', '-Wl,--error-limit=0', '-Wl,--no-demangle',
+                *[f'-Wl,--wrap={n}' for n in ('malloc', 'free', 'calloc', 'realloc')]]
+        libs = ['-lSDL3', '-lvulkan', '-lssl', '-lcrypto', '-lm']
+        inputs = [*hosts, str(out / 'commons.o'), *objs]
+        defsym = lambda name, to: f'-Wl,--defsym={name}={to}'
 
     def run_link(extra):
         rsp = out / 'link.rsp'
@@ -775,16 +861,26 @@ def link_posix(env, target, objs):
         return subprocess.run([*link, f'@{rsp}', *libs], capture_output=True, text=True, errors='replace')
 
     def undefined(r):
-        return sorted(set(re.findall(r'undefined symbol: (\S+)', r.stderr)))
+        if not mac:
+            return sorted(set(re.findall(r'undefined symbol: (\S+)', r.stderr)))
+        # ld64.lld names them demangled: the objects' own undefined names, as written, that read as one of those
+        said = set(re.findall(r'undefined symbol: (.+)$', r.stderr, re.M))
+        if not said:
+            return []
+        (out / 'objects.rsp').write_text('\n'.join('"' + a + '"' for a in inputs))
+        names = sorted({l.split()[-1] for l in subprocess.run([tool('llvm-nm'), '-u', '-j', f'@{out / "objects.rsp"}'], capture_output=True,
+                        text=True).stdout.splitlines() if l.strip() and not l.endswith(':')})
+        read = subprocess.run([tool('llvm-cxxfilt'), '--strip-underscore'], input='\n'.join(names), capture_output=True, text=True).stdout.splitlines()
+        return sorted({n for n, d in zip(names, read) if d in said or n.lstrip('_') in said})
 
     r = run_link([])
     missing = undefined(r)
     extra = []
     if missing:
         # the aliases: each name the link misses that Jet2 gives another function for is that function
-        nm = subprocess.run([str(CLANG / 'llvm-nm.exe'), '--defined-only', '-g', '-j', f'@{out / "link.rsp"}'], capture_output=True, text=True).stdout
+        nm = subprocess.run([tool('llvm-nm'), '--defined-only', '-g', '-j', f'@{out / "link.rsp"}'], capture_output=True, text=True).stdout
         defined = sorted({l.strip() for l in nm.splitlines() if l.strip() and not l.endswith(':')})
-        filt = lambda names: subprocess.run([str(CLANG / 'llvm-cxxfilt.exe')], input='\n'.join(names), capture_output=True, text=True).stdout.splitlines()
+        filt = lambda names: subprocess.run([tool('llvm-cxxfilt'), *(['--strip-underscore'] if mac else [])], input='\n'.join(names), capture_output=True, text=True).stdout.splitlines()
         by_key = {}
         for name, text in zip(defined, filt(defined)):
             if '(' in text:
@@ -795,17 +891,18 @@ def link_posix(env, target, objs):
         for name in missing:
             other = name.replace('C1E', 'C2E').replace('D1E', 'D2E')
             if other != name and other in defined:
-                extra.append(f'-Wl,--defsym={name}={other}')
+                extra.append(defsym(name, other))
         # a C name that is another name of a C++ function (NoOp)
         text = (SHADOW / 'JSRF/aliases.asm').read_text(encoding='latin-1')
         for c_name, to in re.findall(r'^ALIAS\s*<_(\w+)>\s*=\s*<(\?[^>]+)>', text, re.M):
-            read = subprocess.run([str(CLANG / 'llvm-undname.exe'), to], capture_output=True, text=True).stdout.splitlines()
+            read = subprocess.run([tool('llvm-undname'), to], capture_output=True, text=True).stdout.splitlines()
             key = signature_key([l.strip() for l in read if l.strip() and not l.startswith('?')][0])
+            c_name = '_' + c_name if mac else c_name   # (Mach-O's C names begin with _)
             if c_name in missing and key in by_key:
-                extra.append(f'-Wl,--defsym={c_name}={by_key[key]}')
+                extra.append(defsym(c_name, by_key[key]))
         for name, text in zip(missing, filt(missing)):
             if '(' in text and signature_key(text) in aliases and aliases[signature_key(text)] in by_key:
-                extra.append(f'-Wl,--defsym={name}={by_key[aliases[signature_key(text)]]}')
+                extra.append(defsym(name, by_key[aliases[signature_key(text)]]))
         r = run_link(extra)
         missing = undefined(r)
     if missing:
@@ -814,7 +911,7 @@ def link_posix(env, target, objs):
         for i, name in enumerate(missing):
             lines.append(f'long stub{i}(void) __asm__("{name}");\nlong stub{i}(void) {{ HostStubCalled("{name}"); return 0; }}')
         (out / 'missing.c').write_text('\n'.join(lines) + '\n')
-        s = subprocess.run([str(CLANG / 'clang.exe'), f'--target={target}', '-c', '-fPIC', '-o', str(out / 'missing.o'), str(out / 'missing.c')],
+        s = subprocess.run([tool('clang'), f'--target={target}', '-c', '-fPIC', '-o', str(out / 'missing.o'), str(out / 'missing.c')],
                            capture_output=True, text=True)
         if s.returncode:
             sys.exit(s.stderr[-3000:])
@@ -825,7 +922,10 @@ def link_posix(env, target, objs):
         print('\n'.join(r.stderr.splitlines()[-40:]))
         sys.exit(1)
     # the HLSL compiler the Vulkan renderer loads, beside the program
-    shutil.copy2(PORT / '.local/dxc-linux/lib/libdxcompiler.so', PORT / 'libdxcompiler.so')
+    if mac:   # built from DirectXShaderCompiler's source (.local/dxc-src), as Microsoft has no build of it for macOS
+        shutil.copy2(PORT / '.local/dxc-src/build/lib/libdxcompiler.dylib', PORT / 'libdxcompiler.dylib')
+    else:
+        shutil.copy2(PORT / '.local/dxc-linux/lib/libdxcompiler.so', PORT / 'libdxcompiler.so')
     print(f'linked {exe.name}, {len(extra)} aliases, {len(missing)} stubbed')
 
 
@@ -932,8 +1032,15 @@ def main():
         setup_xdk(args.xdk)
     if args.masm:
         setup_masm(args.masm)
-    check_tools()
-    env = msvc_env()
+    if MAC:
+        if args.target != DARWIN or not args.wide:
+            sys.exit(f'On a Mac the build is --wide --target {DARWIN}')
+        if not (XDK_INCLUDE / 'XTL.h').exists():
+            sys.exit('The XDK 4361 is not set up: its include folder goes in .local/xdk/include')
+        env = dict(os.environ)
+    else:
+        check_tools()
+        env = msvc_env()
     BUILD.mkdir(exist_ok=True)
     (BUILD / 'errors.txt').unlink(missing_ok=True)
     overlaid = sync_shadow()
@@ -951,7 +1058,7 @@ def main():
     host_out = BUILD / ('host-based' if args.based else 'host-clang') if args.clang else OUT
     host_out.mkdir(exist_ok=True)
     p32pass = build_p32pass(env) if based else None
-    host_cl = [str(CLANG / 'clang-cl.exe'), '/Z7', '/clang:-ffp-contract=off', *(['/DP32_BASED'] if args.based else [])] if args.clang else ['cl', '/Zi', f'/Fd{OUT / "host.pdb"}', *(['/DJET_WIDE'] if WIDE else [])]
+    host_cl = [tool('clang-cl'), '/Z7', '/clang:-ffp-contract=off', *(['/DP32_BASED'] if args.based else [])] if args.clang else ['cl', '/Zi', f'/Fd{OUT / "host.pdb"}', *(['/DJET_WIDE'] if WIDE else [])]
 
     def host_unit(src):
         obj = host_out / (src.stem + '.obj')

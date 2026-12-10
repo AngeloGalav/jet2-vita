@@ -5,6 +5,10 @@
 
 #if defined(__x86_64__)
 #include <x86intrin.h>
+#elif defined(__aarch64__)
+#include <sse2neon.h>
+#include <sse_x86.h>
+#undef __int64   // sse2neon names MSVC's type, which clang -fms-extensions has as its own
 #endif
 
 static inline int P32InterlockedIncrement(int volatile * value) { return __sync_add_and_fetch(value, 1); }

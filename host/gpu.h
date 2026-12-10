@@ -122,6 +122,10 @@ public:
 	// not the picture before this one. colour is left the smoothed picture. False when it was not done.
 	virtual bool CanAntiAlias() { return false; }
 	virtual bool AntiAlias(Texture * colour, Texture * depth, Texture * motion, float jitterX, float jitterY, bool reset) { return false; }
+	// The renderer's own upscaler (MetalFX's spatial scaler on Metal): from, a scene drawn smaller than it is shown
+	// (a render scale under 100%), brought up to the size of to and drawn into it. False when it was not done: the
+	// caller then scales it itself.
+	virtual bool Upscale(Texture * to, Texture * from) { return false; }
 	// HDR: the window's buffers as an HDR display takes them (HDR10: 10 bits a colour, the PQ curve, BT.2020's
 	// colours), or as before. True when they are HDR10 now: EndFrame's picture is then a FORMAT_HDR10 one. False
 	// where the display (DisplayHdr) or the card has no HDR.
@@ -142,6 +146,7 @@ public:
 Device * CreateD3D11(HWND window, UINT width, UINT height);
 Device * CreateD3D12(HWND window, UINT width, UINT height);    // null when the machine has no D3D12
 Device * CreateVulkan(HWND window, UINT width, UINT height);   // null when Vulkan or dxcompiler.dll is missing
+Device * CreateMetal(HWND window, UINT width, UINT height);    // macOS: Metal 4 (gpu_metal.mm); null without it
 
 // Whether the display the window is on shows HDR now (Windows' "Use HDR" is on), and the brightest it shows, in nits.
 bool DisplayHdr(HWND window, float * peak);

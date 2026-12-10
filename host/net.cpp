@@ -252,7 +252,7 @@ bool s_bad = [] {
 
 bool FromSocket(Packet & p) {
 	for (;;) {
-		int fromSize = sizeof p.from;
+		socklen_t fromSize = sizeof p.from;
 		p.size = recvfrom(s_socket, (char *)p.data, (int)sizeof p.data, 0, (sockaddr *)&p.from, &fromSize);
 		if (p.size != SOCKET_ERROR) return true;
 		int error = WSAGetLastError();

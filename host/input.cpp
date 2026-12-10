@@ -494,6 +494,9 @@ static void StickDeadZone(SHORT & x, SHORT & y, float from) {
 // test's presses
 // A port's pad coming or going, in the log: what it is (the game reads the four ports every tick)
 static void LogPadChange(DWORD port) {
+#ifndef _WIN32
+	(void)port;   // host/posix/pads.cpp logs its pads as SDL finds them
+#else
 	static LONG seen[4] = { -2, -2, -2, -2 };
 	LONG what = pads::detail::portOf[port];
 	if (what == seen[port]) return;
@@ -509,6 +512,7 @@ static void LogPadChange(DWORD port) {
 	static const char * const kinds[] = { "a HID gamepad", "a DualShock 4", "a DualSense", "a Switch Pro Controller" };
 	const pads::detail::Device * d = pads::detail::devices[what - 4];
 	HostLog("pad %lu: %s%s", port + 1, d ? kinds[d->kind] : "a HID gamepad", d && d->bluetooth ? " over Bluetooth" : "");
+#endif
 }
 
 static XPad LocalPad(DWORD port) {

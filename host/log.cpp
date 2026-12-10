@@ -79,6 +79,7 @@ static void ReadEnding(const char * path, bool * ended, bool * crash) {
 	*ended = !strncmp(last, ENDED, sizeof ENDED - 1);
 }
 
+#ifdef _WIN32
 // Deletes the oldest of the files of logs\ that match pattern past kept (the names sort by time: the first ones are
 // the oldest), but none whose name has skip in it (null: none skipped)
 static void Prune(const char * pattern, const char * skip, int kept) {
@@ -216,6 +217,111 @@ static FILE * OpenLog() {
 	}
 	return Started(fopen("jsrf.log", "w"));
 }
+#else
+// The same on the other systems: logs/ beside jsrf.log, the machine as uname and sysctl tell it.
+#include <glob.h>
+#include <sys/stat.h>
+#include <sys/utsname.h>
+#include <time.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
+#include <vector>
+
+#ifndef JET2_VERSION
+#define JET2_VERSION "?"
+#endif
+
+static void Prune(const char * pattern, const char * skip, int kept) {
+	glob_t found = {};
+	if (glob(pattern, 0, nullptr, &found)) return;   // (sorted: the first are the oldest)
+	std::vector<const char *> names;
+	for (size_t i = 0; i < found.gl_pathc; i++)
+		if (!skip || !strstr(found.gl_pathv[i], skip)) names.push_back(found.gl_pathv[i]);
+	for (int i = 0; i < (int)names.size() - kept; i++) remove(names[i]);
+	globfree(&found);
+}
+
+const char * HostIniPath();   // host/window.cpp
+
+static void Header(FILE * file) {
+	time_t now = time(nullptr);
+	struct tm t;
+	localtime_r(&now, &t);
+	fprintf(file, "Jet2 %s (%d-bit), built %s, started %04d-%02d-%02d %02d:%02d:%02d\n", JET2_VERSION,
+	        (int)sizeof(void *) * 8, __DATE__, t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
+	char folder[1024] = "";
+	if (getcwd(folder, sizeof folder)) fprintf(file, "folder %s\n", folder);
+	struct utsname name;
+	if (!uname(&name)) fprintf(file, "%s %s, %s\n", name.sysname, name.release, name.machine);
+	char cpu[128] = "a processor";
+	unsigned long long memory = 0;
+#ifdef __APPLE__
+	size_t size = sizeof cpu;
+	sysctlbyname("machdep.cpu.brand_string", cpu, &size, nullptr, 0);
+	size = sizeof memory;
+	sysctlbyname("hw.memsize", &memory, &size, nullptr, 0);
+#else
+	memory = (unsigned long long)sysconf(_SC_PHYS_PAGES) * (unsigned long long)sysconf(_SC_PAGESIZE);
+#endif
+	fprintf(file, "%s, %ld threads; memory %.1f GB\n", cpu, sysconf(_SC_NPROCESSORS_ONLN), memory / 1073741824.0);
+	if (FILE * ini = fopen(HostIniPath(), "r")) {
+		char line[512], all[4096] = "";
+		size_t used = 0;
+		while (fgets(line, sizeof line, ini)) {
+			line[strcspn(line, "\r\n")] = 0;
+			if (!line[0] || !strncmp(line, "serverkey=", 10)) continue;
+			used += snprintf(all + used, used < sizeof all ? sizeof all - used : 0, "%s%s", used ? " " : "", line);
+			if (used >= sizeof all) break;
+		}
+		fclose(ini);
+		fprintf(file, "settings: %s\n", all);
+	} else {
+		fprintf(file, "settings: no jsrf.ini, the defaults\n");
+	}
+	for (const char * name : { "JSRF_DATA", "JSRF_START", "JSRF_SAVE", "JSRF_INI", "JSRF_REPLAY" })
+		if (const char * value = getenv(name)) fprintf(file, "%s=%s\n", name, value);
+}
+
+static char s_lastRun[1024 + 64];
+
+static FILE * Started(FILE * file) {
+	if (file) {
+		Header(file);
+		if (s_lastRun[0]) fprintf(file, "%s\n", s_lastRun);
+	}
+	return file;
+}
+
+static FILE * OpenLog() {
+	const int KEPT = 50, KEPT_CRASHED = 20;
+	mkdir("logs", 0755);
+	struct stat data;
+	if (!stat("jsrf.log", &data)) {
+		bool ended, crash;
+		ReadEnding("jsrf.log", &ended, &crash);
+		struct tm t;
+		localtime_r(&data.st_mtime, &t);
+		char stem[512], name[600];
+		snprintf(stem, sizeof stem, "logs/jsrf-%04d-%02d-%02d_%02d-%02d-%02d%s", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
+		         t.tm_hour, t.tm_min, t.tm_sec, ended ? "" : "-crashed");
+		snprintf(name, sizeof name, "%s.log", stem);
+		struct stat other;
+		for (int n = 2; !stat(name, &other) && n < 1000; n++) snprintf(name, sizeof name, "%s-%d.log", stem, n);
+		if (rename("jsrf.log", name)) {
+			snprintf(name, sizeof name, "logs/jsrf-%ld-%d.log", (long)time(nullptr), (int)getpid());
+			snprintf(s_lastRun, sizeof s_lastRun, "jsrf.log could not be moved: this run's log is %s", name);
+			return Started(fopen(name, "w"));
+		}
+		if (!ended)
+			snprintf(s_lastRun, sizeof s_lastRun, "the last run did not end as it should (%s): its log is %s",
+			         crash ? "a crash" : "cut short, no crash seen", name);
+		Prune("logs/jsrf-*.log", "-crashed", KEPT);
+		Prune("logs/jsrf-*-crashed*.log", nullptr, KEPT_CRASHED);
+	}
+	return Started(fopen("jsrf.log", "w"));
+}
+#endif
 
 static void Print(const char * format, va_list args) {
 	static FILE * file = OpenLog();
@@ -608,4 +714,9 @@ void HostCrashTest(const char * how) {
 	if (!strcmp(how, "abort")) abort();
 	*(volatile int *)0x10 = 1;
 }
+#endif
+
+#ifndef _WIN32
+// Windows' unhandled-exception filter has no counterpart here: the signal handlers stay as they were set
+void HostKeepCrashFilter() {}
 #endif

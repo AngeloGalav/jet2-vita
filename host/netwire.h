@@ -73,6 +73,7 @@ struct Reader {
 
 // ---- text: names and lines of chat ----
 // Printable ASCII only ('$' begins a code of the game's own text), no space at either end, of the length allowed
+#undef NAME_MAX   // (<limits.h> has one on POSIX systems)
 const size_t NAME_MAX = 16, CHAT_MAX = 160;
 inline bool PlainText(const std::string & text, size_t most) {
 	if (text.empty() || text.size() > most || text.front() == ' ' || text.back() == ' ') return false;

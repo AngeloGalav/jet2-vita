@@ -17,6 +17,9 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <bcrypt.h>
+#ifndef _WIN32
+#include <sys/file.h>
+#endif
 #include <stdio.h>
 #include <math.h>
 #include <algorithm>
@@ -118,8 +121,15 @@ void OwnSecret(uint8_t secret[32]) {
 	static uint8_t second[32];
 	static int copy;   // 1: the first copy of the game here; 2: another
 	if (!copy) {
+#ifdef _WIN32
 		CreateMutexW(nullptr, FALSE, L"Jet2 online player");
 		copy = GetLastError() == ERROR_ALREADY_EXISTS ? 2 : 1;
+#else
+		// a lock on a file of the user's, held while the game runs, in place of Windows' named mutex
+		std::string lock = std::string(getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp/") + "/jet2-online-player.lock";
+		int fd = open(lock.c_str(), O_RDWR | O_CREAT, 0600);
+		copy = fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) ? 2 : 1;
+#endif
 		if (copy == 2 && !getenv("JSRF_SAVE")) BCryptGenRandom(nullptr, second, 32, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
 		else copy = 1;   // (a test's copies each have a save folder of their own)
 	}
@@ -464,7 +474,7 @@ void Receive(double now) {
 	for (;;) {
 		uint8_t packet[MAX_PACKET + 64];
 		sockaddr_in from = {};
-		int fromSize = sizeof from;
+		socklen_t fromSize = sizeof from;
 		int got = s_socket == INVALID_SOCKET ? -1 : recvfrom(s_socket, (char *)packet, (int)sizeof packet, 0, (sockaddr *)&from, &fromSize);
 		if (got == SOCKET_ERROR) {
 			int error = WSAGetLastError();

@@ -246,8 +246,13 @@ void HostCreateWindow() {
 	Start();
 	HostReadOptions();
 	HostFitWindow();
-	// Vulkan draws to it (host/gpu_vulkan.cpp), in pixels whatever the desktop's scale
-	g_window = SDL_CreateWindow("Jet2", 640, 480, SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+	// Vulkan draws to it (host/gpu_vulkan.cpp), on macOS Metal (host/gpu_metal.mm), in pixels whatever the desktop's scale
+#ifdef __APPLE__
+	const SDL_WindowFlags api = getenv("JSRF_RENDERER") && !strcmp(getenv("JSRF_RENDERER"), "vulkan") ? SDL_WINDOW_VULKAN : SDL_WINDOW_METAL;
+#else
+	const SDL_WindowFlags api = SDL_WINDOW_VULKAN;
+#endif
+	g_window = SDL_CreateWindow("Jet2", 640, 480, api | SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 	if (!g_window) HostFatal("SDL made no window: %s", SDL_GetError());
 	// the icon is the game's title image, made from the disc here: at each size a desktop may show it at
 	if (ReadTitleImage(HostDataFolder() + L"default.xbe")) {

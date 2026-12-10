@@ -488,8 +488,13 @@ __attribute__((constructor(101))) static void Bases() {
 		Reserve();
 	}
 #ifdef JET_WIDE
+#ifdef __APPLE__
+	p32_image = (char *)&s_imageFirst;   // (for the crash log's offsets)
+	p32_image_bytes = 0x7FFF0000;
+#else
 	p32_image = (char *)&__executable_start;   // (for the crash log's offsets)
 	p32_image_bytes = (uint64_t)(&_end - &__executable_start);
+#endif
 	return;
 #endif
 #ifdef __APPLE__

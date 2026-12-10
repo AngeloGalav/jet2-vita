@@ -38,6 +38,11 @@ typedef unsigned short wchar_t;
 #include <wchar.h>
 #if defined(__x86_64__)
 #include <x86intrin.h>
+#elif defined(__aarch64__)
+#include <sse2neon.h>
+#include <sse_x86.h>
+#undef __int64   // sse2neon names MSVC's type, which clang -fms-extensions has as its own
+#define __rdtsc _rdtsc   // sse2neon's: the system counter
 #endif
 #ifdef __cplusplus
 #include <algorithm>
@@ -52,6 +57,14 @@ typedef unsigned short wchar_t;
 #include <vector>
 #endif
 #pragma pack(pop)
+
+#ifdef __APPLE__
+// macOS has the byte order's functions as macros; the XDK declares them as the functions they are (kernel.cpp)
+#undef htons
+#undef ntohs
+#undef htonl
+#undef ntohl
+#endif
 
 typedef __SIZE_TYPE__ p32_size_t;
 

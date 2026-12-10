@@ -22,14 +22,20 @@ void RtlLeaveCriticalSection(CRITICAL_SECTION * section) { HostLeaveCriticalSect
 
 // The pads' input (JSRF/Input/PadHost.cpp, x64/edits.py HOOKS): g_inputs[4] is read, as the active pad's, which
 // comes right after the array (Inputs is 0x40 bytes). The two are laid out here by hand, one after the other.
+// (Mach-O's C names begin with _)
+#ifdef __APPLE__
+#define ASM_NAME(name) "_" #name
+#else
+#define ASM_NAME(name) #name
+#endif
 __asm__(R"(
 	.data
 	.balign 16
-	.globl g_inputs
-g_inputs:
+	.globl )" ASM_NAME(g_inputs) R"(
+)" ASM_NAME(g_inputs) R"(:
 	.zero 256
-	.globl g_activeControllerInput_MAYBE
-g_activeControllerInput_MAYBE:
+	.globl )" ASM_NAME(g_activeControllerInput_MAYBE) R"(
+)" ASM_NAME(g_activeControllerInput_MAYBE) R"(:
 	.zero 64
 	.text
 )");

@@ -34,7 +34,7 @@ struct NetGraffitiChoice {
 	unsigned char      tag[SIZES];
 	unsigned char      custom;
 	unsigned char      unused[2];
-	unsigned long long hash[SIZES];
+	unsigned __int64 hash[SIZES];
 };
 extern "C" int  HostInStory(void);                                              // host/start.cpp
 extern "C" int  HostNetGraffitiId(void);                                        // host/online.cpp, as the rest
@@ -42,7 +42,7 @@ extern "C" void HostNetGraffitiOwners(int tag, unsigned short owner[10]);
 extern "C" void HostNetGraffitiSpray(int tag, int mark);
 extern "C" void HostNetGraffitiMine(const NetGraffitiChoice * choice, const void * const * pictures);
 extern "C" int  HostNetGraffitiOf(int owner, NetGraffitiChoice * choice);
-extern "C" int  HostNetGraffitiPicture(int size, unsigned long long hash, void * out);
+extern "C" int  HostNetGraffitiPicture(int size, unsigned __int64 hash, void * out);
 extern "C" double HostNetTestSpray(void);                                       // tests (tools/nettest.py --spray)
 extern "C" int  HostNetTestTag(int size);
 extern "C" int  HostNetTestCustom(void);

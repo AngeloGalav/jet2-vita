@@ -1443,7 +1443,9 @@ static void ShowAtPictureSize() {
 		s_shown.texture = g_gpu->CreateTexture(desc, nullptr);
 		if (!s_shown.texture) return;
 	}
-	ScaledCopy(s_shown.texture, s_pictureWidth, s_pictureHeight, back->texture, back->hostWidth, back->hostHeight);
+	// a scene drawn smaller than it is shown is brought up by the renderer's own upscaler where it has one (MetalFX)
+	if (!(s_pictureWidth > back->hostWidth && g_gpu->Upscale(s_shown.texture, back->texture)))
+		ScaledCopy(s_shown.texture, s_pictureWidth, s_pictureHeight, back->texture, back->hostWidth, back->hostHeight);
 	s_shown.target = back;
 	s_shown.sceneTexture = back->texture;
 	s_shown.sceneCopy = back->copy;
@@ -1624,11 +1626,18 @@ static void InitDevice() {
 	// process heap's (host/crt.cpp).
 	HostHoldLow();
 	g_hostHoldingLow = 1;
+#if defined(__APPLE__)
+	// macOS has the one renderer, Metal 4 (JSRF_RENDERER=vulkan: the Vulkan one through MoltenVK, to compare them)
+	if (getenv("JSRF_RENDERER") && !strcmp(getenv("JSRF_RENDERER"), "vulkan")) g_gpu = gpu::CreateVulkan(g_window, OutputWidth(), OutputHeight());
+	else g_gpu = gpu::CreateMetal(g_window, OutputWidth(), OutputHeight());
+	if (!g_gpu) HostFatal("Metal 4 could not be started");
+#else
 	if (g_options.vulkan) g_gpu = gpu::CreateVulkan(g_window, OutputWidth(), OutputHeight());
+#endif
 #ifdef _WIN32
 	if (g_options.d3d12) g_gpu = gpu::CreateD3D12(g_window, OutputWidth(), OutputHeight());
 	if (!g_gpu) g_gpu = gpu::CreateD3D11(g_window, OutputWidth(), OutputHeight());
-#else
+#elif !defined(__APPLE__)
 	// the other systems have the one renderer
 	if (!g_gpu) g_gpu = gpu::CreateVulkan(g_window, OutputWidth(), OutputHeight());
 	if (!g_gpu) HostFatal("Vulkan could not be started");
@@ -1716,7 +1725,11 @@ bool HostHdrShown() { return s_hdr10; }
 bool HostCanDlaa() { return g_gpu && g_gpu->CanAntiAlias(); }
 static void UpdateDlaa() {
 	bool on = g_options.dlaa && HostCanDlaa();
+#ifdef __APPLE__
+	if (g_options.dlaa && !on) HostLog("anti-aliasing: MetalFX's temporal anti-aliasing is not available on this Mac");
+#else
 	if (g_options.dlaa && !on) HostLog("anti-aliasing: DLAA needs the D3D12 renderer and an NVIDIA RTX card");
+#endif
 	s_dlaa = on;
 }
 int HostMaxSamples() { return g_gpu ? (int)g_gpu->Samples(8) : 8; }
@@ -3773,6 +3786,16 @@ static void DrawPlaced(Place place, uint16_t attributes, gpu::Topology topology,
 		if (!geometry) s_frameStats.streamed += vertexCount;
 		if (r.copyTo) g_gpu->Copy(r.copyTo, r.copyFrom);
 		double start = s_slow ? Seconds() : 0;
+		// DEBUG: JSRF_SKIP=a-b leaves out the frame's draws a to b-1 (of those drawn here)
+		static long skipA = -1, skipB = -1;
+		static bool skipRead = (sscanf(getenv("JSRF_SKIP") ? getenv("JSRF_SKIP") : "", "%ld-%ld", &skipA, &skipB), true);
+		static DWORD skipFrame;
+		static long skipIndex;
+		if (skipFrame != s_swapCount) skipFrame = s_swapCount, skipIndex = 0;
+		long drawIndex = skipIndex++;
+		if (Dumping()) out("  (draw index %ld)", drawIndex);
+		static long only = getenv("JSRF_ONLY") ? atol(getenv("JSRF_ONLY")) : -1;   // DEBUG: that draw of the scene alone
+		if (!(drawIndex >= skipA && drawIndex < skipB) && (only < 0 || drawIndex == only || drawIndex < 3))
 		g_gpu->Submit(d);
 		if (s_slow) {
 			double end = Seconds();

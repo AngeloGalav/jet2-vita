@@ -103,8 +103,8 @@ bool HostBackground() {
 	static const bool on = getenv("JSRF_BACKGROUND") && atoi(getenv("JSRF_BACKGROUND"));
 	return on;
 }
+bool HostWindowFront() { return !HostBackground() && GetForegroundWindow() == g_window; }   // (host/posix/window.cpp's on the others)
 #ifdef _WIN32
-bool HostWindowFront() { return !HostBackground() && GetForegroundWindow() == g_window; }
 
 static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
 	if ((message == WM_KEYDOWN || message == WM_CHAR) && HostNetKey(message, wparam)) return 0;
@@ -670,7 +670,11 @@ extern "C" void HostGraphicsText(int item, char * text, int size) {
 	case 4: snprintf(text, size, g_options.noFog ? "Off" : "On"); break;
 	case 5: snprintf(text, size, g_options.anisotropy > 1 ? "%dx" : "Off", g_options.anisotropy); break;
 	case 6:
+#ifdef __APPLE__
+		if (g_options.dlaa && HostCanDlaa()) snprintf(text, size, "MetalFX");   // its temporal anti-aliasing (gpu_metal.mm)
+#else
 		if (g_options.dlaa && HostCanDlaa()) snprintf(text, size, "DLAA");
+#endif
 		else snprintf(text, size, g_options.msaa > 1 ? "%dx MSAA" : "Off", g_options.msaa);
 		break;
 	case 7: snprintf(text, size, g_options.renderScale != 100 ? "%d%%" : "%d%% (native)", g_options.renderScale); break;
