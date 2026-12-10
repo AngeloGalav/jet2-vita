@@ -128,6 +128,17 @@ static void Start() {
 
 // Before main, with the image's other static objects (the game's may be made before or after)
 static struct CoverStarter { CoverStarter() { Start(); } } s_starter;
+#elif defined(JET2_COVER)
+#include <stdlib.h>
+#include <string.h>
+// On a Mac the game is built for it instead (build.py --cover, clang's -fprofile-instr-generate, jsrf_cover): its
+// counters go to LLVM_PROFILE_FILE, which tools/tour.py names in continuous mode (%c), so a run that crashes keeps
+// them too, and there is nothing to write; otherwise they are written as the game ends.
+extern "C" int __llvm_profile_write_file(void);
+void HostCoverWrite() {
+	const char * file = getenv("LLVM_PROFILE_FILE");
+	if (!(file && strstr(file, "%c"))) __llvm_profile_write_file();
+}
 #else
 void HostCoverWrite() {}
 #endif

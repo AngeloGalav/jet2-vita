@@ -428,6 +428,10 @@ CLANG_CL = [f'/clang:{f}' for f in (
     '-Wno-implicit-function-declaration', '-Wno-int-conversion', '-w')]
 # --wide: no __ptr32 anywhere (x64/wide/ptr32.h); its objects, host and link outputs are in build/wide, apart from the normal build's
 WIDE = False
+# --cover (on a Mac): the game's units with clang's line coverage (tools/tour.py), in objects of their own, linked to
+# jsrf_cover beside jsrf_wide; the host's units are the same as the normal build's
+COVER = False
+COVER_FLAGS = ['-fprofile-instr-generate', '-fcoverage-mapping']
 OUT = BUILD
 EXE = 'jsrf.exe'
 JOBS = int(os.environ.get('JOBS', os.cpu_count()))   # compilers at a time
@@ -475,7 +479,7 @@ def posix_command(target, suffix, flags):
             '-fms-extensions', '-fms-compatibility', '-fms-compatibility-version=19.40', '-fdeclspec', '-fshort-wchar',
             '-Xclang', '-fno-wchar', '-mms-bitfields', *[f[len('/clang:'):] for f in CLANG_CL], '-ferror-limit=30', *own, *os.environ.get('GAME_CFLAGS', '').split(),
             '-include', 'posix.h', '-include', 'ptr32.h', *wide, *arm64_includes(target), f'-I{X64_FUNCS / "posix"}', f'-I{X64_FUNCS / "include"}',
-            '-idirafter', str(XDK64)]
+            '-idirafter', str(XDK64), *(COVER_FLAGS if COVER else [])]
 
 
 def build_p32pass(env):
@@ -513,7 +517,7 @@ def compile_game(env, clang=False, based=False, target=None):
     its static data rewritten between them (tools/p32ir.py). With based, the step between is tools/p32pass: the
     32-bit pointers are offsets from the host's bases in place of addresses. With target, the objects are another
     system's (SYSROOTS), and based."""
-    out = BUILD / (f'wide/obj-{target}' if WIDE and target else 'wide/obj' if WIDE else f'obj-{target}' if target else 'obj-based' if based else 'obj-clang' if clang else 'obj')
+    out = BUILD / (f'wide/obj-{target}' + ('-cover' if COVER else '') if WIDE and target else 'wide/obj' if WIDE else f'obj-{target}' if target else 'obj-based' if based else 'obj-clang' if clang else 'obj')
     to = (lambda path: ['-o', str(path)]) if target else (lambda path: [f'/Fo{path}'])
     p32pass = build_p32pass(env) if based else None
     out.mkdir(parents=True, exist_ok=True)
@@ -753,12 +757,12 @@ def virtual_aliases():
 def link_posix(env, target, objs):
     """The host's units for another system and the link: jsrf in the repository root."""
     sysroot = SYSROOTS[target]
-    out = BUILD / (f'wide/host-{target}' if WIDE else f'host-{target}')
+    out = BUILD / (f'wide/host-{target}' + ('-cover' if COVER else '') if WIDE else f'host-{target}')
     out.mkdir(parents=True, exist_ok=True)
     p32pass = None if WIDE else build_p32pass(env)
     clang = [tool('clang++'), *target_flags(target), '-stdlib=libc++']
     common = [*clang, '-c', '-g', '-O2', '-fPIC', '-std=c++20', '-fms-extensions', '-fdeclspec', '-ffp-contract=off', '-w',
-              '-ferror-limit=40', *(['-DJET_WIDE'] if WIDE else ['-DP32_BASED']), '-DNOMINMAX', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"',
+              '-ferror-limit=40', *(['-DJET_WIDE'] if WIDE else ['-DP32_BASED']), *(['-DJET2_COVER'] if COVER else []), '-DNOMINMAX', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"',
               *arm64_includes(target), f'-I{HOST / "posix"}', f'-I{HOST}',
               *([f'-I{BREW / "include"}', f'-I{BREW / "opt/openssl@3/include"}'] if target == DARWIN else [])]
     headers = max(p.stat().st_mtime for p in [*HOST.glob('*.h'), *(HOST / 'posix').glob('*.h'), PORT / 'build.py'])
@@ -813,7 +817,7 @@ def link_posix(env, target, objs):
     # The first definition of a name is the one linked, and the host's units come first: the host has its own of
     # some functions the game defines. malloc and free are the host's (crt.cpp) for the program's own objects, and
     # the C library's for the system's libraries.
-    exe = PORT / ('jsrf_wide' if WIDE else 'jsrf')
+    exe = PORT / ('jsrf_cover' if COVER else 'jsrf_wide' if WIDE else 'jsrf')
     mac = target == DARWIN
     if mac:
         # ld64 has neither --allow-multiple-definition nor --wrap. The game's objects are copies with every name they
@@ -841,7 +845,7 @@ def link_posix(env, target, objs):
             hosts = list(pool.map(lambda o: prepared(o, False), hosts))
             objs = list(pool.map(lambda o: prepared(o, True), objs))
         commons = prepared(out / 'commons.o', True)
-        link = [*clang, f'--ld-path={tool("ld64.lld")}', *os.environ.get('GAME_LDFLAGS', '').split(), '-o', str(exe), '-Wl,--error-limit=0', '-Wl,-dead_strip_dylibs',
+        link = [*clang, f'--ld-path={tool("ld64.lld")}', *os.environ.get('GAME_LDFLAGS', '').split(), *(['-fprofile-instr-generate'] if COVER else []), '-o', str(exe), '-Wl,--error-limit=0', '-Wl,-dead_strip_dylibs',
                 f'-L{BREW / "lib"}', f'-L{BREW / "opt/openssl@3/lib"}', f'-Wl,-rpath,{BREW / "lib"}', '-Wl,-rpath,@executable_path']
         spirv = BREW / 'opt/spirv-cross/lib'
         libs = ['-lSDL3', '-lssl', '-lcrypto', '-lm', *[str(spirv / f'libspirv-cross-{p}.a') for p in ('c', 'msl', 'hlsl', 'cpp', 'reflect', 'glsl', 'util', 'core')],
@@ -1014,6 +1018,7 @@ def main():
     parser.add_argument('--based', action='store_true', help="with clang, the game's 32-bit pointers as offsets from the host's bases (tools/p32pass)")
     parser.add_argument('--target', choices=sorted(SYSROOTS), help='build for another system, with clang and the pointers as offsets')
     parser.add_argument('--wide', action='store_true', help='64-bit Windows with no __ptr32 marking: native pointers everywhere, the game above 4 GB (jsrf_wide.exe, build/wide)')
+    parser.add_argument('--cover', action='store_true', help='on a Mac, with --wide: jsrf_cover, the game with line coverage for tools/tour.py (LLVM_PROFILE_FILE)')
     parser.add_argument('--exe', help='link the game to this name in the repository root (jsrf_music.exe) and build nothing else: a test build beside a jsrf.exe that is running')
     args = parser.parse_args()
     if args.wide:
@@ -1025,6 +1030,11 @@ def main():
         OUT.mkdir(parents=True, exist_ok=True)
     if args.exe:
         EXE = args.exe
+    if args.cover:
+        if not MAC:
+            sys.exit('--cover is the Mac\'s (on Windows host/cover.cpp measures jsrf_wide.exe as it is)')
+        global COVER
+        COVER = True
     args.based |= bool(args.target) and not args.wide
     args.clang |= args.based or (args.wide and bool(args.target))
     based = args.based
