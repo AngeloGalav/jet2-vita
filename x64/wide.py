@@ -2800,6 +2800,12 @@ WIDE = {
         ('	Uint32 play, write;', '	DWORD play, write;'),
         ('	void *p1, *p2;\n	Uint32 len1, len2;\n	void *dsb;', '	void *p1, *p2;\n	DWORD len1, len2;\n	void *dsb;'),
     ],
+    # TalkEventFile is CTalkEvent's view of FileManager's TalkEventNode (EffectView.hpp): its ten words at 0x5C are the
+    # node's lineCounts and lineValuesD_MAYBE, ten pointers, so the members after them sit where the node's do
+    'JSRF/Mission/CTalkEvent.hpp': [
+        ('	DWORD               lineUnused[10];   // 0x5C',
+         '	UINT *              lineUnused[10];   // 0x5C, the node\'s lineCounts and lineValuesD_MAYBE'),
+    ],
     'JSRF/Files/TalkEventFiles.cpp': [
         ('RelocateCameraMotion((*link)->anims[i]);',
          '(*link)->anims[i] = (BYTE *)WideLoadCamera((const CameraDisc *)(*link)->anims[i]);'),
