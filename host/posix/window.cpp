@@ -301,12 +301,12 @@ static void KeyDown(const SDL_KeyboardEvent & event) {
 	// Alt+Enter and F11 switch between the window and fullscreen (Modern; not while the key repeats)
 	if (event.mod & SDL_KMOD_ALT) {
 		if (key == VK_F4) Close();
-		if (key == VK_RETURN && !event.repeat && !g_options.authentic) HostToggleFullscreen();
+		if (key == VK_RETURN && !event.repeat) HostToggleFullscreen();
 		return;
 	}
 	if (key && !HostNetKey(WM_KEYDOWN, key)) {
 		if (key == VK_F12) g_dumpRequested = true;
-		if (key == VK_F11 && !event.repeat && !g_options.authentic) HostToggleFullscreen();
+		if (key == VK_F11 && !event.repeat) HostToggleFullscreen();
 	}
 	// the keys that are characters to a window on Windows and none to SDL: the chat ends and corrects a line by them
 	if (event.mod & SDL_KMOD_CTRL) return;

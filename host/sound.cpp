@@ -36,7 +36,6 @@ constexpr DWORD CTRL3D = 0x10, SUBMIX = 0x00082000;
 constexpr int BINS = 32, BIN_I3DL2 = 10, BIN_SUBMIX = 31;
 constexpr LONG VOLUME_MIN = -10000, PITCH_MIN = -0x7FFF, PITCH_MAX = 0x1FFF;
 constexpr DWORD MODE_DISABLE = 2;
-constexpr int HRTF_FADE = 128;  // samples a change of direction fades over
 // what a 3D calculation covers (the masks of dsapi.cpp)
 constexpr DWORD CALC_NORMPOS = 1, CALC_LEFTRIGHT = 2, CALC_DISTANCE = 4, CALC_DIRECTION = 8, CALC_CONE = 0x10,
 	CALC_FRONTREAR = 0x20, CALC_DOPPLER = 0x40, CALC_I3DL2SOURCE = 0x80, CALC_I3DL2LISTENER = 0x100;
@@ -101,24 +100,6 @@ struct ReverbParams {
 static_assert(sizeof(ReverbParams) == 0x220);
 static_assert(offsetof(ReverbParams, reflectionsInputDelay) == 0x118);
 
-struct HrtfFilter {
-	BYTE coefficients[31];
-	BYTE delay;
-};
-
-// The Xbox 4134 HRTF impulse responses and lookup table used by DirectSound. A coefficient is a sign and seven bits
-// of magnitude, in 128ths.
-const HrtfFilter s_hrtfFilters[] = {
-#include "../Jet2Decomp/src/XDK/DSound/hrtffull.flt"
-};
-const WORD s_hrtfFilterIndex[61][31] = {
-#include "../Jet2Decomp/src/XDK/DSound/hrtffull.idx"
-};
-static_assert(sizeof(s_hrtfFilters) / sizeof(*s_hrtfFilters) == 2222);
-// The filter of a 3D buffer whose 3D is disabled (mcpvoice.cpp).
-const HrtfFilter s_hrtfDisabled = { { 0x00, 0x55, 0x55, 0x9F, 0x22, 0x41, 0x06, 0xA4, 0x11, 0x27, 0xAA, 0xB2, 0x2D, 0x2D, 0x09, 0x0D,
-	0x92, 0x96, 0x13, 0x0B, 0x9B, 0x81, 0x0D, 0x91, 0x07, 0x16, 0x05, 0x05, 0x06, 0x06, 0x02 }, 0 };
-
 // DSBUFFERDESC and DSMIXBINS as the game has them: its units are packed by 4 (flags_game), so on x64 a pointer
 // follows the words directly, where the default packing would put it four bytes further on.
 #pragma pack(push, 4)
@@ -138,18 +119,7 @@ struct BufferDesc {
 };
 #pragma pack(pop)
 
-// One ear's filter as the mixer uses it.
-struct HrtfEar {
-	float taps[31] = {};
-	int delay = 0;
-};
-
-struct HrtfPair {
-	const HrtfFilter * left = nullptr;
-	const HrtfFilter * right = nullptr;
-};
-
-constexpr int SINC_TAPS = 8, SINC_PHASES = 512;
+constexpr int SINC_PHASES = 512, HISTORY = 512;  // the resampler's phases; the frames a voice keeps for it (a power of two)
 
 struct Buffer {
 	LONG refs = 1;
@@ -175,9 +145,9 @@ struct Buffer {
 	// what the 3D calculations left (HRTFSOURCE, HRTFVOICEDATA, I3DL2SOURCE)
 	Vector3 normPos;
 	double magPos = 0;
-	float azimuth = 0, elevation = 0, thetaS = 0;
+	float thetaS = 0;
+	float lateral = 0;  // how far to the listener's right the source is, -1 (left) to 1 (right): its pan
 	LONG distanceVolume = 0, coneVolume = 0, frontVolume = 0, rearVolume = 0, dopplerPitch = 0;
-	HrtfPair filterPair;
 	LONG sourceDirect = 0, sourceDirectHF = 0, sourceRoom = 0, sourceRoomHF = 0;
 	int directIir = 0, reverbIir = 0;
 	DWORD mode3D = 0;
@@ -185,21 +155,18 @@ struct Buffer {
 	// the voice's registers
 	WORD volumeRegisters[8] = {};
 	LONG pitchRegister = 0;
-	HrtfEar ears[2], previousEars[2];
-	int hrtfFade = 0;  // samples of the cross-fade from the previous filters left
-	bool hrtfLoaded = false;
-	bool hrtfFlat = false;  // loaded with the HRTF off: each ear's level and delay alone
 
 	// the voice's state
 	long long cursor = 0;  // the frame the play cursor is at
 	double fraction = 0;
 	long long ahead = 0;   // the next frame the resampler takes
-	float taps[2][SINC_TAPS] = {};
+	// the frames the resampler has taken, by the count of frames taken (the ring keeps the last HISTORY of them); the
+	// frame at the play cursor is the one taken as number `at`
+	float history[2][HISTORY] = {};
+	long long taken = 0, at = 0;
 	bool primed = false;
 	float gains[8] = {};
 	bool gainsSet = false;
-	float hrtfHistory[128] = {};
-	DWORD hrtfWrite = 0;
 	float directState = 0, reverbState = 0;
 	// the ADPCM block decoded last
 	long long block = -1;
@@ -616,7 +583,9 @@ DWORD CommitListener() {
 	}
 	if ((mask & CALC_I3DL2LISTENER) && s_reverbIndex != NOT_USED) {
 		if (GetEffectData(s_reverbIndex, 0, &s_reverb, 0x118)) {
-			ReverbInitialize(s_reverb);
+			// The XDK initializes here as well as in CalculateI3dl2, so the delay lines' lengths were turned from bytes
+			// to words twice: a quarter of what the decay filters are reckoned for, and the sewers' reverb (2.81 s) rang
+			// for some 10. Here they are turned once (CalculateI3dl2's), as the reverb was designed.
 			ReverbCalculate(s_reverb, s_listenerI3dl2);
 			s_reverb.flags |= 4;
 			SetEffectData(s_reverbIndex, 0x10, &s_reverb.flags, 4, true);
@@ -636,31 +605,6 @@ LONG RatioToPitch(float ratio) { return lrintf(4096.0f * log2f(ratio)); }
 LONG CalculatePitch(DWORD frequency) { return frequency == RATE ? 0 : RatioToPitch((float)frequency * (1.0f / RATE)); }
 
 float Magnitude(const Vector3 & v) { return (float)sqrt((double)(v.x * v.x + v.y * v.y + v.z * v.z)); }
-
-HrtfPair GetHrtfFilterPair(float azimuth, float elevation) {
-	int nElevation = FloatToLong(elevation >= 0.0f ? elevation + 3.0f : elevation - 3.0f) / 6 * 6;
-	int absElevation = abs(nElevation);
-	float absAzimuth = fabsf(azimuth);
-	int nAzimuth;
-	if (absElevation == 90) nAzimuth = 0;
-	else if (absElevation > 60) nAzimuth = FloatToLong(absAzimuth + 6.0f) / 12 * 12;
-	else if (absElevation > 30) nAzimuth = FloatToLong(absAzimuth + 3.0f) / 6 * 6;
-	else nAzimuth = FloatToLong(absAzimuth + 1.5f) / 3 * 3;
-	nAzimuth /= 3;
-	nElevation = (nElevation + 90) / 6;
-	if (nAzimuth < 0 || nAzimuth >= 61) nAzimuth = 0;
-	if (nElevation < 0 || nElevation >= 31) nElevation = 0;
-	WORD index = s_hrtfFilterIndex[nAzimuth][nElevation];
-	HrtfPair pair;
-	if (azimuth >= 0) {
-		pair.left = &s_hrtfFilters[index];
-		pair.right = &s_hrtfFilters[index + 1];
-	} else {
-		pair.right = &s_hrtfFilters[index];
-		pair.left = &s_hrtfFilters[index + 1];
-	}
-	return pair;
-}
 
 // CHrtfSource::Calculate3d over the functions of CFullHrtfSource
 void Calculate3d(Buffer & b, DWORD mask) {
@@ -683,28 +627,10 @@ void Calculate3d(Buffer & b, DWORD mask) {
 		}
 	}
 	if (mask & CALC_LEFTRIGHT) {
-		const Vector3 & n = b.normPos, & f = s_listener.orientFront, & t = s_listener.orientTop, & r = s_listenerRight;
-		float dotFront = f.x * n.x + f.z * n.z + f.y * n.y;
+		// where the source is from left to right: its direction along the listener's right, for its pan
+		const Vector3 & n = b.normPos, & r = s_listenerRight;
 		float dotRight = r.x * n.x + r.z * n.z + r.y * n.y;
-		if (b.magPos != 0.0) {
-			float dotTop = t.x * n.x + t.z * n.z + t.y * n.y;
-			float absTop = fabsf(dotTop);
-			float magnitude = (float)sqrt((double)(dotRight * dotRight + dotFront * dotFront));
-			if (absTop < magnitude) b.elevation = absTop / magnitude * 45.0f;
-			else b.elevation = 90.0f - (magnitude / absTop * 45.0f);
-			if (dotTop < 0.0f) b.elevation = -b.elevation;
-			float absFront = fabsf(dotFront), absRight = fabsf(dotRight);
-			if (absFront > absRight) b.azimuth = absRight / absFront * 45.0f;
-			else if (absRight == 0.0f) b.azimuth = 0.0f;
-			else b.azimuth = 90.0f - (absFront / absRight * 45.0f);
-		} else {
-			b.elevation = 0.0f;
-			b.azimuth = 0.0f;
-		}
-		if (!(b.elevation == b.elevation)) b.elevation = 0.0f;  // a degenerate orientation
-		if (dotFront < 0.0f) b.azimuth = 180.0f - b.azimuth;
-		if (dotRight < 0.0f) b.azimuth = -b.azimuth;
-		b.filterPair = GetHrtfFilterPair(b.azimuth, b.elevation);
+		b.lateral = b.magPos != 0.0 && dotRight == dotRight ? std::clamp(dotRight, -1.0f, 1.0f) : 0.0f;
 	}
 	if (mask & CALC_DISTANCE) {
 		float rolloff = s_listener.rolloffFactor * s.rolloffFactor;
@@ -813,81 +739,25 @@ void ConvertPitch(Buffer & b) {
 	b.pitchRegister = std::clamp<LONG>(pitch, PITCH_MIN, PITCH_MAX);
 }
 
-// A coefficient in 128ths, under the three bits of headroom the voice's filters have (CFG_FMT_HEADROOM_SRC1_FLT3):
-// the largest gain of any of the 2222 filters is 5.8, which those three bits hold without limiting.
-float Coefficient(BYTE c) { return ((c & 0x80) ? -(float)(c & 0x7F) : (float)c) * (1.0f / 1024.0f); }
-
-// How loud a filter leaves the body of a sound: its gain over 250 Hz to 2 kHz.
-float FilterLevel(const HrtfFilter & f) {
-	static const float bands[] = { 250.0f, 500.0f, 1000.0f, 2000.0f };
-	float power = 0.0f;
-	for (float hz : bands) {
-		float w = 2.0f * (float)PI * hz / RATE, re = 0.0f, im = 0.0f;
-		for (int i = 0; i < 31; i++) {
-			float c = Coefficient(f.coefficients[i]);
-			re += c * cosf(w * i);
-			im -= c * sinf(w * i);
-		}
-		power += re * re + im * im;
-	}
-	return sqrtf(power / (float)std::size(bands));
-}
-
-// CMcpxVoiceClient::LoadHrtfFilter: the pair to the voice's other filter, which the mixer fades over to. The ear
-// away from the source hears it later, by its filter's delay. With the HRTF off (as it is unless jsrf.ini has hrtf=1 or the mode is Classic) each ear has its
-// filter's level and delay and none of its colour: the sound is as loud and from the same side, and not muffled.
-void LoadHrtfFilter(Buffer & b, bool snap) {
-	HrtfPair pair = b.filterPair;
-	if (b.params3D.mode == MODE_DISABLE || !pair.left) pair = { &s_hrtfDisabled, &s_hrtfDisabled };
-	LONG itd = b.azimuth >= 0.0f ? (LONG)pair.left->delay : -(LONG)pair.right->delay;
-	HrtfEar next[2];
-	for (int i = 0; i < 31; i++) {
-		next[0].taps[i] = Coefficient(pair.left->coefficients[i]);
-		next[1].taps[i] = Coefficient(pair.right->coefficients[i]);
-	}
-	next[0].delay = itd > 0 ? itd : 0;
-	next[1].delay = itd < 0 ? -itd : 0;
-	b.hrtfFlat = !g_options.hrtf;
-	if (b.hrtfFlat) {
-		const HrtfFilter * filters[2] = { pair.left, pair.right };
-		for (int ear = 0; ear < 2; ear++) {
-			memset(next[ear].taps, 0, sizeof next[ear].taps);
-			next[ear].taps[0] = FilterLevel(*filters[ear]);
-		}
-	}
-	if (snap || !b.hrtfLoaded) {
-		b.hrtfFade = 0;
-	} else {
-		if (!memcmp(next, b.ears, sizeof next)) return;
-		memcpy(b.previousEars, b.ears, sizeof b.ears);
-		b.hrtfFade = HRTF_FADE;
-	}
-	memcpy(b.ears, next, sizeof next);
-	b.hrtfLoaded = true;
-}
-
 // CMcpxVoiceClient::Commit3dSettings: recalculates what the buffer's and the listener's changes cover and gives it
 // to the voice. A voice that is not playing keeps its mask until it plays.
-void Commit3d(Buffer & b, bool starting) {
+void Commit3d(Buffer & b) {
 	if (!Is3D(b)) return;
 	bool disabled = b.params3D.mode == MODE_DISABLE;
-	bool reload = starting;
 	if (b.mode3D != b.params3D.mode) {
-		if (disabled != (b.mode3D == MODE_DISABLE)) reload = true;
 		b.mode3D = b.params3D.mode;
 		b.parameterMask |= 0xFF;
 	}
 	DWORD mask = b.parameterMask;
 	if (!disabled) {
-		HrtfPair previous = b.filterPair;
 		Calculate3d(b, mask);
-		if (previous.left != b.filterPair.left || previous.right != b.filterPair.right) reload = true;
 		if (mask & CALC_I3DL2SOURCE) CalculateI3dl2Source(b, (float)b.magPos);
+	} else {
+		b.lateral = 0.0f;   // its 3D off: in the middle
 	}
 	b.parameterMask &= ~mask;
 	ConvertVolumes(b);
 	ConvertPitch(b);
-	if (reload) LoadHrtfFilter(b, starting);
 }
 
 // A change to a 3D buffer: now, or with the next CommitDeferredSettings.
@@ -896,7 +766,7 @@ void Changed3d(Buffer & b, DWORD mask, DWORD apply) {
 	b.parameterMask |= mask;
 	if (!(apply & 1)) {
 		b.parameterMask |= s_listenerMask;
-		if (b.playing) Commit3d(b, false);
+		if (b.playing) Commit3d(b);
 	}
 }
 
@@ -906,7 +776,7 @@ void CommitAll() {
 	for (Buffer * b : s_buffers) {
 		if (!Is3D(*b)) continue;
 		b->parameterMask |= s_listenerMask;
-		if (b->playing) Commit3d(*b, false);
+		if (b->playing) Commit3d(*b);
 	}
 	s_listenerMask &= ~mask;
 }
@@ -1011,32 +881,61 @@ void Sample(Buffer & b, long long frame, float & left, float & right) {
 	}
 }
 
-// The resampler: a windowed sinc of eight taps, the position between two samples to a 512th.
-float s_sinc[SINC_PHASES + 1][SINC_TAPS];
+// The resampler: a Kaiser-windowed sinc, 64 taps (more for a voice played faster than the output's rate), the position
+// between two frames to a 512th of a frame with the weights interpolated between the two nearest phases. Its passband
+// ends below the lower of the two rates' Nyquists, with the stopband reached just under it: a sound effect, mostly
+// 22.05 kHz here, then leaves no mirror image of its top octave above 11 kHz, and a voice pitched past the output's rate
+// leaves none folded back. (A sinc of eight taps cut at the source's Nyquist, as here before, put the 7-10 kHz of every
+// effect back in at 12-15 kHz only 7 to 30 dB down: a metallic fizz.)
+constexpr int KERNEL_TAPS = 64;
+constexpr double KERNEL_BETA = 8.0, KERNEL_CUTOFF = 0.91;
 
-void BuildSinc() {
-	auto bessel = [](double x) {
-		double sum = 1.0, term = 1.0;
-		for (int k = 1; k < 32; k++) {
-			term *= (x / (2.0 * k)) * (x / (2.0 * k));
-			sum += term;
-		}
-		return sum;
-	};
-	const double beta = 6.5, half = SINC_TAPS / 2;
-	for (int phase = 0; phase <= SINC_PHASES; phase++) {
-		double weights[SINC_TAPS], sum = 0.0;
-		for (int tap = 0; tap < SINC_TAPS; tap++) {
-			double x = (tap - (half - 1)) - (double)phase / SINC_PHASES;
-			double ratio = x / half;
-			double window = fabs(ratio) < 1.0 ? bessel(beta * sqrt(1.0 - ratio * ratio)) / bessel(beta) : 0.0;
-			double sinc = fabs(x) < 1e-9 ? 1.0 : sin(3.14159265358979323846 * x) / (3.14159265358979323846 * x);
-			weights[tap] = sinc * window;
-			sum += weights[tap];
-		}
-		for (int tap = 0; tap < SINC_TAPS; tap++) s_sinc[phase][tap] = (float)(weights[tap] / sum);
+struct Kernel {
+	int taps = 0, half = 0;     // the taps run from half - 1 frames before the cursor's to half after
+	std::vector<float> table;   // (SINC_PHASES + 1) phases of taps weights
+};
+
+double Bessel0(double x) {
+	double sum = 1.0, term = 1.0;
+	for (int k = 1; k < 40; k++) {
+		term *= (x / (2.0 * k)) * (x / (2.0 * k));
+		sum += term;
 	}
+	return sum;
 }
+
+// The kernel for a voice taking `step` frames of its own a frame of the output. Every step at or below one shares the
+// first kernel; above, steps are rounded up to a 32nd and each kept as it is first needed (only the mixer's thread
+// asks). The pitch register tops out at a step of four times a 48 kHz source's, where a kernel's 256 taps still fit
+// the history.
+const Kernel & KernelFor(double step) {
+	static std::vector<Kernel> kernels(1 + 32 * 3);
+	static_assert(KERNEL_TAPS * 4 <= HISTORY / 2);
+	int index = step <= 1.0 ? 0 : std::min<int>((int)kernels.size() - 1, (int)ceil((step - 1.0) * 32.0));
+	Kernel & k = kernels[index];
+	if (k.taps) return k;
+	double stretch = 1.0 + index / 32.0;
+	k.half = (int)ceil(KERNEL_TAPS / 2 * stretch);
+	k.taps = 2 * k.half;
+	k.table.resize((size_t)(SINC_PHASES + 1) * k.taps);
+	double cutoff = KERNEL_CUTOFF / stretch, norm = Bessel0(KERNEL_BETA);
+	for (int phase = 0; phase <= SINC_PHASES; phase++) {
+		float * w = &k.table[(size_t)phase * k.taps];
+		double sum = 0.0;
+		for (int tap = 0; tap < k.taps; tap++) {
+			double x = (tap - (k.half - 1)) - (double)phase / SINC_PHASES, ratio = x / k.half;
+			double window = fabs(ratio) < 1.0 ? Bessel0(KERNEL_BETA * sqrt(1.0 - ratio * ratio)) / norm : 0.0;
+			double y = 3.14159265358979323846 * x * cutoff;
+			double sinc = fabs(y) < 1e-9 ? 1.0 : sin(y) / y;
+			w[tap] = (float)(sinc * window);
+			sum += w[tap];
+		}
+		for (int tap = 0; tap < k.taps; tap++) w[tap] = (float)(w[tap] / sum);   // a gain of exactly one at every phase
+	}
+	return k;
+}
+
+void BuildSinc() { KernelFor(1.0); }
 
 struct Region {
 	long long total, loopStart, loopEnd;
@@ -1057,35 +956,44 @@ Region RegionOf(const Buffer & b) {
 	return r;
 }
 
-// The next frame of the buffer into the resampler's window.
+// The next frame of the buffer into the resampler's history.
 void Take(Buffer & b, const Region & r) {
 	float left = 0.0f, right = 0.0f;
 	if (r.looping && b.ahead >= r.loopEnd) b.ahead = r.loopStart + (b.ahead - r.loopEnd) % (r.loopEnd - r.loopStart);
 	if (b.ahead >= 0 && b.ahead < r.total) Sample(b, b.ahead, left, right);
 	b.ahead++;
-	memmove(&b.taps[0][0], &b.taps[0][1], sizeof(float) * (SINC_TAPS - 1));
-	memmove(&b.taps[1][0], &b.taps[1][1], sizeof(float) * (SINC_TAPS - 1));
-	b.taps[0][SINC_TAPS - 1] = left;
-	b.taps[1][SINC_TAPS - 1] = right;
+	b.history[0][b.taken & (HISTORY - 1)] = left;
+	b.history[1][b.taken & (HISTORY - 1)] = right;
+	b.taken++;
 }
 
-// The window around the play cursor: the three frames before it are silence at a start.
+// The history from the play cursor: the frames before it are silence at a start.
 void Prime(Buffer & b, const Region & r) {
-	memset(b.taps, 0, sizeof b.taps);
+	memset(b.history, 0, sizeof b.history);
 	b.ahead = b.cursor;
-	for (int i = 0; i < SINC_TAPS / 2 + 1; i++) Take(b, r);
+	b.taken = b.at = 0;
 	b.primed = true;
 }
 
 float Attenuation(WORD value) { return value >= 0xFFF ? 0.0f : powf(10.0f, value / (64.0f * -20.0f)); }
 
 // A frame of one voice into the bins.
+// A 3D sound goes to the left and right as it is (after the low pass of its occlusion), by an equal-power pan of
+// where it is from left to right, in place of the console's path: a filter of its direction to each ear (the XDK's
+// HRTF, 31 taps of 8 bits that dull everything: the top octave of a sound straight ahead by 15 dB, all above 2 kHz of
+// one behind by 20 or more), then the image's crosstalk canceller, and both ears into the centre as well, which left
+// some 9 dB between the sides and a comb from the ears' delays. Its distance, cone, doppler, occlusion and reverb are
+// the game's, as they were. PAN_LEVEL keeps a sound as loud as the console's path left it, measured over the same
+// play: one in front 0.348, all of a run 0.398.
+constexpr float PAN_LEVEL = 0.37f;
 void MixVoice(Buffer & b, float bins[BINS][FRAME]) {
 	Region region = RegionOf(b);
 	if (!region.total) return;
 	if (!b.primed) Prime(b, region);
 	b.block = -1;  // the data may have been written since
 	double step = pow(2.0, b.pitchRegister / 4096.0);
+	const Kernel & kernel = KernelFor(step);
+	bool mono = b.channels == 1;
 	float source[2][FRAME];
 	int count = 0;
 	for (; count < FRAME; count++) {
@@ -1100,11 +1008,24 @@ void MixVoice(Buffer & b, float bins[BINS][FRAME]) {
 			}
 			b.cursor = region.loopStart + (b.cursor - end) % (end - region.loopStart);
 		}
-		const float * weights = s_sinc[(int)(b.fraction * SINC_PHASES)];
+		while (b.taken <= b.at + kernel.half) Take(b, region);
+		double scaled = b.fraction * SINC_PHASES;
+		int phase = std::min((int)scaled, SINC_PHASES - 1);
+		float between = (float)(scaled - phase);
+		const float * now = &kernel.table[(size_t)phase * kernel.taps], * next = now + kernel.taps;
+		long long first = b.at - (kernel.half - 1);
 		float left = 0.0f, right = 0.0f;
-		for (int tap = 0; tap < SINC_TAPS; tap++) {
-			left += b.taps[0][tap] * weights[tap];
-			right += b.taps[1][tap] * weights[tap];
+		if (mono) {
+			for (int tap = 0; tap < kernel.taps; tap++)
+				left += b.history[0][(first + tap) & (HISTORY - 1)] * (now[tap] + (next[tap] - now[tap]) * between);
+			right = left;
+		} else {
+			for (int tap = 0; tap < kernel.taps; tap++) {
+				float w = now[tap] + (next[tap] - now[tap]) * between;
+				DWORD i = (DWORD)((first + tap) & (HISTORY - 1));
+				left += b.history[0][i] * w;
+				right += b.history[1][i] * w;
+			}
 		}
 		source[0][count] = left;
 		source[1][count] = right;
@@ -1112,42 +1033,24 @@ void MixVoice(Buffer & b, float bins[BINS][FRAME]) {
 		while (b.fraction >= 1.0) {
 			b.fraction -= 1.0;
 			b.cursor++;
-			Take(b, region);
+			b.at++;
 		}
 	}
 	for (int i = count; i < FRAME; i++) source[0][i] = source[1][i] = 0.0f;
 
-	// a 3D voice: the low pass of its occlusion, then the pair of filters of its direction, an ear to each side's bins
+	// a 3D voice: the low pass of its occlusion (PAN_LEVEL has the rest), and of its send to the reverb
 	bool spatial = Is3D(b);
-	float ears[2][FRAME], reverb[FRAME];
+	float direct[FRAME], reverb[FRAME];
 	if (spatial) {
-		if (b.hrtfLoaded && b.hrtfFlat == g_options.hrtf) LoadHrtfFilter(b, false);  // the setting changed: fade over
 		float directA = b.directIir * (1.0f / 65536.0f), reverbA = b.reverbIir * (1.0f / 65536.0f);
 		for (int i = 0; i < FRAME; i++) {
 			float in = source[0][i];
 			b.directState = in + (b.directState - in) * directA;
 			b.reverbState = in + (b.reverbState - in) * reverbA;
+			direct[i] = b.directState;
 			reverb[i] = b.reverbState;
-			b.hrtfHistory[b.hrtfWrite] = b.directState;
-			for (int ear = 0; ear < 2; ear++) {
-				const HrtfEar & now = b.ears[ear];
-				float sum = 0.0f;
-				DWORD at = b.hrtfWrite - (DWORD)now.delay;
-				for (int tap = 0; tap < 31; tap++) sum += b.hrtfHistory[(at - tap) & 127] * now.taps[tap];
-				if (b.hrtfFade > 0) {
-					const HrtfEar & before = b.previousEars[ear];
-					float old = 0.0f;
-					at = b.hrtfWrite - (DWORD)before.delay;
-					for (int tap = 0; tap < 31; tap++) old += b.hrtfHistory[(at - tap) & 127] * before.taps[tap];
-					sum = old + (sum - old) * (1.0f - (float)b.hrtfFade / HRTF_FADE);
-				}
-				ears[ear][i] = sum;
-			}
-			if (b.hrtfFade > 0) b.hrtfFade--;
-			b.hrtfWrite = (b.hrtfWrite + 1) & 127;
 		}
 	}
-	static const BYTE spatialBins[4] = { 6, 8, 7, 9 };  // the HRTF's bins, whatever the voice names
 	for (DWORD slot = 0; slot < 8; slot++) {
 		float target = 0.0f;
 		BYTE bin = 0;
@@ -1155,13 +1058,18 @@ void MixVoice(Buffer & b, float bins[BINS][FRAME]) {
 		if (slot < b.mixBinCount) {
 			bin = b.mixBins[slot];
 			int headroom = bin == BIN_SUBMIX ? 0 : 1;
+			target = Attenuation(b.volumeRegisters[slot]) / (float)(1 << headroom);
 			if (spatial && slot < 4) {
-				bin = spatialBins[slot];
-				from = ears[slot >> 1];
+				// the console's ear bins: the front pair (slots 0 and 2, bins 6 and 7) straight to the left and right,
+				// by an equal-power pan of the source's place from left to right; the rear pair is silent (no surround)
+				if (slot & 1) continue;
+				float angle = (b.lateral + 1.0f) * (float)(PI / 4);
+				bin = slot == 0 ? 0 : 1;
+				from = direct;
+				target *= PAN_LEVEL * (slot == 0 ? cosf(angle) : sinf(angle));
 			} else if (spatial) {
 				from = bin == BIN_I3DL2 ? reverb : source[0];
 			}
-			target = Attenuation(b.volumeRegisters[slot]) / (float)(1 << headroom);
 		}
 		float gain = b.gainsSet ? b.gains[slot] : target;
 		b.gains[slot] = target;
@@ -1201,9 +1109,14 @@ void Frame(float * out) {
 	static float bins[BINS][FRAME];
 	memset(bins, 0, sizeof bins);
 	while (s_waiting) SwitchToThread();
+	// JSRF_MUSICONLY=1, for tests of the music: only the streams of CRI's player are heard (16-bit stereo PCM with the
+	// controls of frequency and volume, 0x20 and 0x80: the music and the spoken lines), none of the sound effects, nor a
+	// stage's stereo ambience
+	static const bool musicOnly = getenv("JSRF_MUSICONLY") && atoi(getenv("JSRF_MUSICONLY"));
 	EnterCriticalSection(&s_lock);
 	for (Buffer * b : s_buffers) {
 		if (!b->playing || !b->data || (b->flags & SUBMIX)) continue;
+		if (musicOnly && (b->tag != 1 || b->channels != 2 || (b->flags & 0xA0) != 0xA0)) continue;
 		MixVoice(*b, bins);
 		if (s_statsOn) (Is3D(*b) ? s_stats.voices3D : s_stats.voices)++;
 	}
@@ -1214,13 +1127,17 @@ void Frame(float * out) {
 	if (s_gpLoaded && !s_gpFailed) {
 		ServiceStateLoad();
 		uint32_t * x = &s_gp->x[0x1400];
+		// The bins go in at half their level and the speakers come out at twice theirs: the processor's 24-bit words
+		// saturate at full scale, and music at full volume with loud effects over it reached nine tenths of it. With
+		// the room, only the limiter below turns a loud moment down, and nothing is ever cut off. The effects are
+		// linear, so the level they run at changes nothing but one bit of their 24 (noise at -138 dB).
 		for (int bin = 0; bin < BINS; bin++)
-			for (int i = 0; i < FRAME; i++) x[bin * FRAME + i] = (uint32_t)To24(bins[bin][i]) & 0xFFFFFF;
+			for (int i = 0; i < FRAME; i++) x[bin * FRAME + i] = (uint32_t)To24(bins[bin][i] * 0.5f) & 0xFFFFFF;
 		uint64_t before = s_gp->executed;
 		s_gp->interrupts &= ~0x80u;
 		if (s_gp->Call(PROCESS_FRAME, FRAME_BUDGET)) {
 			for (int bin = 0; bin < 6; bin++)
-				for (int i = 0; i < FRAME; i++) speakers[bin][i] = From24(x[bin * FRAME + i]);
+				for (int i = 0; i < FRAME; i++) speakers[bin][i] = From24(x[bin * FRAME + i]) * 2;
 			ran = true;
 		} else {
 			s_gpFailed = true;
@@ -1236,12 +1153,13 @@ void Frame(float * out) {
 				float v = bins[bin][i];
 				if (s_gpFailed && bin == 0) v += (bins[6][i] + bins[8][i]) * 0.5f;
 				if (s_gpFailed && bin == 1) v += (bins[7][i] + bins[9][i]) * 0.5f;
-				speakers[bin][i] = To24(v);
+				speakers[bin][i] = To24(v * 0.5f) * 2;   // with the same room as through the processor
 			}
 	}
 	// the encode processor's stereo downmix: the centre and a surround at -3 dB to each side, the low frequency
 	// channel left out. The console limits the sum to 24 bits, which a loud moment clips; here the sum keeps its
-	// size and a limiter that looks 64 samples ahead turns it down over the peak instead.
+	// size (the speakers may be up to twice full scale, above) and a limiter that looks 64 samples ahead turns it
+	// down over the peak instead.
 	constexpr int64_t FULL = 0x7FFFFF, HALF_POWER = 0x5A8279;
 	constexpr int AHEAD = 64;
 	constexpr float CEILING = 0.98f;
@@ -1571,11 +1489,10 @@ HRESULT __stdcall IDirectSoundBuffer_Play(Buffer * b, DWORD, DWORD, DWORD flags)
 		b->playing = true;
 		b->primed = false;
 		b->gainsSet = false;
-		memset(b->hrtfHistory, 0, sizeof b->hrtfHistory);
 		b->directState = b->reverbState = 0;
 		if (Is3D(*b)) {
 			b->parameterMask |= s_listenerMask;
-			Commit3d(*b, true);
+			Commit3d(*b);
 		} else {
 			ConvertVolumes(*b);
 			ConvertPitch(*b);

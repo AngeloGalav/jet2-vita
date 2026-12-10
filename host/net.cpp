@@ -780,7 +780,6 @@ void Boot() {
 void Options() {
 	Boot();
 	if (!s_session) return;
-	g_options.authentic = false;
 	g_options.logic = s_rate;
 	g_options.freeLook = s_freeLook != 0;
 	g_options.drawDistance = s_far;

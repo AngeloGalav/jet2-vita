@@ -366,7 +366,6 @@ static void Dump(const XTextureInfo & info, const uint8_t * data, uint64_t hash)
 // the entry in the game's text (src/JSRF/Menu/CTitleScreen.cpp).
 extern "C" int HostTitleOnlineDrawn(void) {
 	static int drawn = [] {
-		if (g_options.authentic) return 0;
 		auto it = Replacements().find(0x4a91a3a993ca8fd4ull);
 		if (it == Replacements().end()) return 0;
 		std::vector<uint32_t> pixels;
@@ -385,7 +384,7 @@ extern "C" int HostTitleOnlineDrawn(void) {
 
 // The HD replacement of the texture of that hash, if hd\ has one: a 2D BGRA texture with all its mipmaps.
 static bool CreateReplacement(const XTextureInfo & info, uint64_t hash, gpu::Texture *& texture) {
-	if (info.cube || info.volume || g_options.authentic) return false;
+	if (info.cube || info.volume) return false;
 	auto it = Replacements().find(hash);
 	if (it == Replacements().end()) return false;
 	std::vector<uint32_t> pixels;

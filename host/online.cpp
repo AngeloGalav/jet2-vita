@@ -720,7 +720,7 @@ extern "C" {
 
 // ---- the title's Online (src/JSRF/Menu/NetLobby.cpp) ----
 // Whether there is a server to connect to
-int HostNetOnlineAvailable(void) { return !g_options.authentic && !ServerText().empty(); }
+int HostNetOnlineAvailable(void) { return !ServerText().empty(); }
 
 void HostNetConnect(void) {
 	if (s_state == CONNECTING || s_state == CONNECTED) return;

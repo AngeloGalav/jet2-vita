@@ -234,7 +234,7 @@ static Target * ColourTarget(const XPixelContainer * surface) {
 	desc.target = true;
 	if (s_hdr) desc.format = gpu::FORMAT_FLOAT16;
 	// anti-aliasing: every target of the back buffer's size has its samples, and shares its depth buffer
-	if (t->hostWidth == s_backWidth && t->hostHeight == s_backHeight && !g_options.authentic) t->samples = desc.samples = SamplesNow();
+	if (t->hostWidth == s_backWidth && t->hostHeight == s_backHeight) t->samples = desc.samples = SamplesNow();
 	if (getenv("JSRF_TARGETLOG")) HostLogAddressSpace("before a target");
 	if (getenv("JSRF_TARGETLOG")) HostLog("colour target %zX: %ux%u, %u samples", surface->Data, t->hostWidth, t->hostHeight, desc.samples);
 	t->texture = g_gpu->CreateTexture(desc, nullptr);
@@ -804,7 +804,7 @@ static void ResizeSwapBuffers() { g_gpu->Resize(OutputWidth(), OutputHeight()); 
 // JSRF_EXIT=s: the game exits at s seconds of its clock (or s after play begins, as "p5"; "m5": after the Load Game
 // menu came up).
 static unsigned long s_ticks;
-static bool s_ticked;   // HostSkipDraw counted this frame's tick (the port's ActMan); without it (Jet2's, jsrf_x86.exe) Present does
+static bool s_ticked;   // HostSkipDraw counted this frame's tick (the port's ActMan); without it Present does
 static double s_playStart = -1;   // the game's clock when play first began (HostPlaying), -1 before
 static const bool s_fast = getenv("JSRF_FAST") && atoi(getenv("JSRF_FAST"));
 
@@ -952,7 +952,7 @@ extern "C" int HostSkipDraw(void) {
 	ApplyTickRate();
 	// a network session draws every tick: what is drawn decides what a player can touch (below), and which frames
 	// are late is each machine's own. A machine that cannot keep up slows the game down for everyone instead.
-	if (!s_device || s_fast || g_options.authentic || net::Session()) return 0;
+	if (!s_device || s_fast || net::Session()) return 0;
 	// Above 60 Hz one tick of every 60 Hz frame is drawn whatever the delay: stage objects, pickups and doors take part
 	// in a frame's collisions only if the frame before drew them (they set a flag in their draw and clear it in their
 	// step), so a 60 Hz frame with none of its ticks drawn took the ground from under a player and the barrels out of reach
@@ -1084,10 +1084,10 @@ void HostHdrChanged() {
 // Whether HDR is on, after the settings or the window changed: the window's buffers and the targets are made for it.
 static void UpdateHdr() {
 	static const bool forced = getenv("JSRF_HDR") && atoi(getenv("JSRF_HDR"));
-	bool wanted = g_options.hdr && !g_options.authentic;
+	bool wanted = g_options.hdr;
 	bool was = s_hdr;
 	s_hdr10 = g_gpu->SetHdr(wanted);
-	s_hdr = s_hdr10 || (forced && !g_options.authentic);
+	s_hdr = s_hdr10 || forced;
 	g_hostHdr = s_hdr;
 	if (s_hdr10) {
 		float peak = 0;
@@ -1425,7 +1425,7 @@ static void ScaledCopy(gpu::Texture * to, UINT toWidth, UINT toHeight, gpu::Text
 }
 
 static void ShowAtPictureSize() {
-	if (g_options.authentic || s_shown.target || (s_backWidth == s_pictureWidth && s_backHeight == s_pictureHeight)) return;
+	if (s_shown.target || (s_backWidth == s_pictureWidth && s_backHeight == s_pictureHeight)) return;
 	Target * back = BackTarget();
 	if (back->hostWidth != s_backWidth || back->hostHeight != s_backHeight) return;
 	if (!s_shown.texture || s_shown.width != s_pictureWidth || s_shown.height != s_pictureHeight || s_shown.samples != back->samples ||
@@ -1673,7 +1673,7 @@ static void UpdateBackBufferSize() {
 	// the card's largest texture
 	s_pictureWidth = s_backWidth;
 	s_pictureHeight = s_backHeight;
-	int scale = g_options.authentic ? 100 : g_options.renderScale;
+	int scale = g_options.renderScale;
 	while (scale > 100 && ((unsigned long long)s_pictureWidth * scale / 100 > 16384 || (unsigned long long)s_pictureHeight * scale / 100 > 16384)) scale -= 25;
 	s_backWidth = s_pictureWidth * scale / 100;
 	s_backHeight = s_pictureHeight * scale / 100;
@@ -1713,7 +1713,7 @@ void HostRemakeTargets() {
 void HostSetVSync(bool on) { if (g_gpu) g_gpu->SetVSync(on); }
 bool HostHdrShown() { return s_hdr10; }
 // DLAA: NVIDIA's DLSS at the picture's own resolution, where the renderer (D3D12) and the card have it. Modern only.
-bool HostCanDlaa() { return g_gpu && !g_options.authentic && g_gpu->CanAntiAlias(); }
+bool HostCanDlaa() { return g_gpu && g_gpu->CanAntiAlias(); }
 static void UpdateDlaa() {
 	bool on = g_options.dlaa && HostCanDlaa();
 	if (g_options.dlaa && !on) HostLog("anti-aliasing: DLAA needs the D3D12 renderer and an NVIDIA RTX card");
@@ -2622,7 +2622,7 @@ static void FixedState(bool hasDepth, bool programmed, gpu::Draw & r) {
 	// missing wherever a beam was in front. A model's additive part (a vertex program) keeps its depth: the gold case
 	// of a mystery tape and the shell of a graffiti soul are drawn so before their dark outline hull, which without
 	// that depth covered them and left a black box
-	if (!g_options.authentic && !programmed && rs[RS_ALPHABLENDENABLE] && rs[RS_DESTBLEND] == 1 /* D3DBLEND_ONE */)
+	if (!programmed && rs[RS_ALPHABLENDENABLE] && rs[RS_DESTBLEND] == 1 /* D3DBLEND_ONE */)
 		s.depthWrite = 0;
 	s.depthFunc = Compare(rs[RS_ZFUNC]);
 	s.stencilEnable = hasDepth && rs[RS_STENCILENABLE] != 0;
@@ -3108,7 +3108,7 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 					}
 					// a picture of the scene is filtered, and one much smaller than the screen (the boost's 128x128 ghost of
 					// the frame before, stretched over the screen) is blurred too, where point sampling drew it in blocks
-					if (s_sceneTargets.count(t->Data) && !g_options.authentic) {
+					if (s_sceneTargets.count(t->Data)) {
 						smooth[i] = true;
 						if (info.width * 2 <= s_guestWidth) {
 							blur[i][0] = 1.0f / target->hostWidth;
@@ -3131,7 +3131,7 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 			dimensions[i] = memo.host.dimension;
 			scales[i][0] = memo.host.scaleU;
 			scales[i][1] = memo.host.scaleV;
-			hd[i] = memo.host.hd && !g_options.authentic;
+			hd[i] = memo.host.hd;
 		}
 	}
 	gpu::Draw & d = r.draw;

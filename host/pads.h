@@ -36,16 +36,11 @@ inline const wchar_t * const BUTTON_NAMES[BUTTONS] = {
 	L"A / Cross", L"B / Circle", L"X / Square", L"Y / Triangle", L"Left bumper", L"Right bumper", L"Left trigger",
 	L"Right trigger", L"Back / Share", L"Start / Options", L"Left stick click", L"Right stick click", L"D-pad up",
 	L"D-pad down", L"D-pad left", L"D-pad right" };
-// The keys of each control, two at most (virtual key codes, 0 none): the keyboard as it always was
-inline const int DEFAULT_KEYS[CONTROLS][2] = {
-	{ VK_SPACE, 0 }, { 'K', 0 }, { 'J', 0 }, { 'I', 0 }, { '2', 0 }, { '1', 0 }, { 'Q', 0 }, { 'E', VK_SHIFT },
-	{ VK_BACK, 0 }, { VK_RETURN, 0 }, { 0, 0 }, { 0, 0 }, { 'T', 0 }, { 'G', 0 }, { 'F', 0 }, { 'H', 0 },
-	{ 'W', 0 }, { 'S', 0 }, { 'A', 0 }, { 'D', 0 }, { VK_UP, 0 }, { VK_DOWN, 0 }, { VK_LEFT, 0 }, { VK_RIGHT, 0 } };
-// Modern's, until the player sets others: the left hand on the keyboard and the right on the mouse. Space jumps, Shift
+// The keys of each control, two at most (virtual key codes, 0 none), until the player sets others: the left hand on the keyboard and the right on the mouse. Space jumps, Shift
 // is B (the boost), the tricks are the mouse's two buttons or Q and E, F sprays, Ctrl is the left stick's click (the
 // slide), Esc is Start; a mouse's buttons are
 // keys like the others (VK_LBUTTON and the rest).
-inline const int MODERN_KEYS[CONTROLS][2] = {
+inline const int DEFAULT_KEYS[CONTROLS][2] = {
 	{ VK_SPACE, 0 }, { VK_SHIFT, 0 }, { VK_LBUTTON, 'Q' }, { VK_RBUTTON, 'E' }, { 'Z', 0 }, { 'X', 0 }, { VK_MBUTTON, 'C' },
 	{ 'F', 0 }, { VK_BACK, VK_TAB }, { VK_ESCAPE, VK_RETURN }, { VK_CONTROL, 0 }, { 'V', 0 }, { '1', 0 }, { '2', 0 },
 	{ '3', 0 }, { '4', 0 },

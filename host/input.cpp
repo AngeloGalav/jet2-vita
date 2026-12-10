@@ -43,8 +43,8 @@ void HostMouseHold(bool hold);                       // the pointer hidden and h
 bool HostKeyName(int key, char * name, int size);    // a key's name as the keyboard's layout has it
 #endif
 
-// The controls as the player set them in the launcher's Controls window (Modern; Classic keeps the pad as it is and
-// the keys as they always were; Modern's own are pads::MODERN_KEYS until the player sets others): which of the pad's buttons is each of the game's ("pad=" of jsrf.ini, sixteen
+// The controls as the player set them in the launcher's Controls window (pads::DEFAULT_KEYS until the player sets
+// others): which of the pad's buttons is each of the game's ("pad=" of jsrf.ini, sixteen
 // numbers in the order of pads::Button), and the two keys of each control ("keys=", pairs "key:key" in the order of
 // pads::CONTROL_NAMES).
 static int s_padMap[pads::BUTTONS];
@@ -55,8 +55,7 @@ static void ReadControls() {
 	if (read) return;
 	read = true;
 	for (int i = 0; i < pads::BUTTONS; i++) s_padMap[i] = i;
-	memcpy(s_keys, g_options.authentic ? pads::DEFAULT_KEYS : pads::MODERN_KEYS, sizeof s_keys);
-	if (g_options.authentic) return;
+	memcpy(s_keys, pads::DEFAULT_KEYS, sizeof s_keys);
 	FILE * file = fopen(HostIniPath(), "r");
 	char line[512];
 	while (file && fgets(line, sizeof line, file)) {
@@ -125,7 +124,7 @@ static void Keyboard(XPad & pad) {
 	// the key that ends a line of chat (Enter sends it, Esc leaves it) is not Start's press too
 	static bool typed;
 	if (HostNetTyping()) typed = true;
-	if (GetForegroundWindow() != g_window || HostNetTyping()) return;
+	if (!HostWindowFront() || HostNetTyping()) return;
 	if (typed && (Key(VK_ESCAPE) || Key(VK_RETURN))) return;
 	typed = false;
 	ReadControls();
@@ -189,7 +188,7 @@ extern "C" const char * HostKeyHint(int control) {
 	return out;
 }
 
-// Mouse look (Modern, jsrf.ini "mouselook", "mousesens"): the mouse turns the camera by as much as it moves. Its turn
+// Mouse look (jsrf.ini "mouselook", "mousesens"): the mouse turns the camera by as much as it moves. Its turn
 // of a tick goes in the pad the tick reads, so that an input log and a network session's players have it: the right
 // stick's two numbers are the turn in the game's angles (65536 a circle; right and down positive) and the bit
 // MOUSE_TURN of the buttons, which the Xbox's pad does not have, says so. PadState takes it out again before the game
@@ -208,7 +207,7 @@ static void Mouse(XPad & pad) {
 	static double restX, restY;   // the part of an angle not yet turned
 	long dx, dy;
 	HostMouseTake(&dx, &dy);
-	bool active = GetForegroundWindow() == g_window && !HostNetTyping();
+	bool active = HostWindowFront() && !HostNetTyping();
 	if (test) {
 		double x = 0, y = 0;
 		static double partX, partY;
@@ -457,7 +456,7 @@ static void PadPlay(XPad & pad) {
 static bool s_musicSkip;
 static void MusicSkipInput(const pads::State & p) {
 	static bool held;
-	bool front = GetForegroundWindow() == g_window && !HostNetTyping();
+	bool front = HostWindowFront() && !HostNetTyping();
 	bool down = front && ((p.connected && (p.buttons & 1 << pads::R3)) || Key('N'));
 	if (down && !held) s_musicSkip = true;
 	held = down;
@@ -518,7 +517,7 @@ static XPad LocalPad(DWORD port) {
 	pads::State p = InputReplaying() ? pads::State() : pads::Read((int)port);
 	// (a pad is this window's while the window is the one in front, as the keyboard is: two copies of the game on one
 	// machine are then played one at a time, and a pad does nothing to a game behind another program)
-	if (p.connected && GetForegroundWindow() == g_window) {
+	if (p.connected && HostWindowFront()) {
 		// each of the game's buttons from the pad's button the player gave it (its own, unless set otherwise); a
 		// trigger is as far down as it is pulled, wherever it is put
 		ReadControls();

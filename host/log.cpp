@@ -279,7 +279,6 @@ static void Describe(void * address) {
 		HostLog("  %p %s", address, module);
 }
 
-#if defined(_M_X64)
 // The return addresses of the context's frames, by the unwind data of x64 (no symbol handler, which can wait on a
 // lock the stuck thread holds).
 static int Frames(CONTEXT context, DWORD64 * out, int most) {
@@ -302,26 +301,6 @@ static int Frames(CONTEXT context, DWORD64 * out, int most) {
 }
 #define CONTEXT_IP(c) (c).Rip
 #define CONTEXT_SP(c) (c).Rsp
-#else
-// x86 (jsrf_x86.exe): the instruction pointer, then the values on the stack that point into the executable's code,
-// the likely return addresses (VC7's game code keeps no frame pointer to follow).
-static int Frames(CONTEXT context, DWORD64 * out, int most) {
-	int n = 0;
-	out[n++] = context.Eip;
-	HMODULE module = GetModuleHandleA(nullptr);
-	IMAGE_NT_HEADERS * nt = (IMAGE_NT_HEADERS *)((char *)module + ((IMAGE_DOS_HEADER *)module)->e_lfanew);
-	DWORD low = (DWORD)module + nt->OptionalHeader.BaseOfCode, high = low + nt->OptionalHeader.SizeOfCode;
-	DWORD * sp = (DWORD *)context.Esp;
-	for (int i = 0; i < 4096 && n < most; i++) {
-		DWORD value;
-		if (!ReadProcessMemory(GetCurrentProcess(), sp + i, &value, 4, nullptr)) break;
-		if (value >= low && value < high) out[n++] = value;
-	}
-	return n;
-}
-#define CONTEXT_IP(c) (c).Eip
-#define CONTEXT_SP(c) (c).Esp
-#endif
 
 static void Walk(const CONTEXT & context) {
 	HANDLE process = GetCurrentProcess();
@@ -429,13 +408,8 @@ static void Report(EXCEPTION_POINTERS * info, const char * how) {
 	CONTEXT context = *info->ContextRecord;
 	HostLog("CRASH %08lx at %p, access %p (%s, thread %lu)", record->ExceptionCode, record->ExceptionAddress,
 	        record->NumberParameters > 1 ? (void *)record->ExceptionInformation[1] : nullptr, how, GetCurrentThreadId());
-#if defined(_M_X64)
 	HostLog("  rax=%llx rbx=%llx rcx=%llx rdx=%llx rsi=%llx rdi=%llx rbp=%llx rsp=%llx", context.Rax,
 	        context.Rbx, context.Rcx, context.Rdx, context.Rsi, context.Rdi, context.Rbp, context.Rsp);
-#else
-	HostLog("  eax=%08lx ebx=%08lx ecx=%08lx edx=%08lx esi=%08lx edi=%08lx ebp=%08lx esp=%08lx", context.Eax,
-	        context.Ebx, context.Ecx, context.Edx, context.Esi, context.Edi, context.Ebp, context.Esp);
-#endif
 	Walk(context);
 	HostLog("the last events before it (game seconds, thread):");
 	Events([](const char * line) { HostLog("  %s", line); });

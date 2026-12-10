@@ -6,7 +6,6 @@
 // are promoted by their first use in one. The shaders are the ones D3D11 compiles (shaders\ is shared with it).
 #include "gpu.h"
 
-#ifdef _WIN64
 
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
@@ -1511,10 +1510,3 @@ Device * CreateD3D12(HWND window, UINT width, UINT height) {
 
 }  // namespace gpu
 
-#else
-
-namespace gpu {
-Device * CreateD3D12(HWND, UINT, UINT) { return nullptr; }   // jsrf_x86.exe (Classic) draws with D3D11
-}
-
-#endif

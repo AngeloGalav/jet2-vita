@@ -30,13 +30,8 @@ struct HostOptions {
 	int hdrUiWhite = 0;         // how bright the HUD's and the menus' white is, in nits: 0 the same as the game's white, else 80 to 500
 	int hdrColour = 0;          // the colours the game's are taken as: 0 BT.709's (as the game was made), 1 DCI-P3's, wider. Not a setting
 	int language = -1;          // the game's language: -1 the disc's own, 0 Japanese, 1 English, 2 French, 3 German, 4 Spanish
-	// Classic mode (jsrf.ini "classic=1", once "authentic=1"; the launcher's Classic, jsrf_x86.exe): the game as the Xbox ran it, to
-	// play it so and to tell what the port changes. The picture is drawn at 640x480 and 4:3, the logic runs at 60 Hz,
-	// without freelook, with no picture of the scene smoothed and no frame left out: a frame the GPU is late with slows
-	// the game down, as on the Xbox. Fullscreen stays the player's choice (the 640x480 picture scaled to the screen).
-	bool authentic = false;
-	bool hrtf = false;          // a 3D sound through the Xbox's filters of its direction (host/sound.cpp), which dull it; off: their level and delay alone, none of their colour. On in Classic
-	int customMusic = 1;        // the songs in custom/music (host/music.cpp): 0 off, 1 mixed with the game's radio songs, 2 only them. Off in Classic
+	bool hrtf = false;          // a 3D sound through the Xbox's filters of its direction (host/sound.cpp), which dull it; off: their level and delay alone, none of their colour
+	int customMusic = 1;        // the songs in custom/music (host/music.cpp): 0 off, 1 mixed with the game's radio songs, 2 only them
 	char server[160] = "";         // server=: the online world's server (host/online.cpp), address[:port]; none: the game's own
 	char serverKey[80] = "";       // serverkey=: the public half of that server's key, to check it is that server
 	char name[24] = "";            // name=: this player's name online
@@ -44,6 +39,10 @@ struct HostOptions {
 extern HostOptions g_options;
 float HostFarScale();   // the far plane's factor of the original's 5000: the draw distance (host/window.cpp)
 extern HWND g_window;
+// Whether the window is the one in front, so the keyboard, the mouse and the pads are its; never in the background
+// mode (JSRF_BACKGROUND=1, which the tools' test runs set), whose window takes no focus and no input (host/window.cpp)
+bool HostWindowFront();
+bool HostBackground();
 extern volatile bool g_dumpRequested;   // F12: a report of the next frame (see ReportFrameEnd)
 
 void HostPumpMessages();

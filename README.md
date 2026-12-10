@@ -23,7 +23,6 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 - **4x draw distance**, any resolution, widescreen
 - **HD font, HUD and menus**, redrawn from the original pixels
 - **Custom music.** Your own songs play on the radio.
-- **Classic mode.** The original code, built with the Xbox's 2002 compiler.
 - **Every disc.** USA, Europe, Japan, both Sega GT 2002 double packs.
 
 
@@ -36,7 +35,7 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 
 ## HDR
 
-Turn on **Use HDR** in Windows' display settings, then switch **HDR** on in the launcher or in Settings (press **Y** on the pause screen). The game draws in HDR10 (BT.2020 colours, the PQ curve), with the game's white at the brightness you choose and its lights, flames, neon and sky going up into the range above it. Classic mode has no HDR. The rows below appear in Settings while HDR is on, and every change takes effect at once. The names in brackets are the keys of `jsrf.ini`.
+Turn on **Use HDR** in Windows' display settings, then switch **HDR** on in the launcher or in Settings (press **Y** on the pause screen). The game draws in HDR10 (BT.2020 colours, the PQ curve), with the game's white at the brightness you choose and its lights, flames, neon and sky going up into the range above it. The rows below appear in Settings while HDR is on, and every change takes effect at once. The names in brackets are the keys of `jsrf.ini`.
 
 - **HDR Brightness** (`paperwhite`, 50 to 500 nits, 200 by default): how bright the game's white is, which is what sets the picture's overall brightness. About 200 to 300 suits a dim room; a bright room wants more.
 - **HDR Peak** (`hdrpeak`): the brightest your display really shows. **Auto** takes what Windows says the display reports, which is often far more than it shows (a TV can report 8600 nits and clip at 1500). Otherwise 400 to 10000 nits. Lights brighter than the peak are rolled off smoothly into it (the ITU's BT.2390 curve) instead of being cut off, with their colour kept.
@@ -66,9 +65,9 @@ Either way cutscenes and other places where the game takes the camera still move
 
 Put songs (`.mp3`, `.flac` or `.wav`) in a `custom/music` folder beside `jsrf.exe`. Folders inside it work too. They play on the radio in the stages and in the Garage, and the Garage's music page lists them after the game's songs. **N** or a click of the right stick skips to the next song.
 
-**Custom Music** in Settings or the launcher has three values: **Off** (the game's songs only), **Mixed** (your songs join the game's in the shuffle, the default) and **Only** (your songs only). A change takes effect from the next song. Classic mode always plays the game's songs.
+**Custom Music** in Settings or the launcher has three values: **Off** (the game's songs only), **Mixed** (your songs join the game's in the shuffle, the default) and **Only** (your songs only). A change takes effect from the next song.
 
-The first start converts each song to the game's own sound format and keeps the result in `custom/music/.cache`, so it takes a little while for a large folder, and each song plays once it is done. Later starts reuse the cache. A file that cannot be read is skipped and named in `jsrf.log`.
+The launcher converts new songs as soon as it opens, filling the Play button as it goes, and keeps them in `custom/music/.cache` (about 10 MB a minute of music). Pressing Play before it finishes starts the game when it does. Later starts reuse the cache. A song the launcher has not converted, such as one added while the game is running, does not play until the next start through the launcher. A file that cannot be read is skipped.
 
 
 ## Multiplayer

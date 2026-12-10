@@ -264,7 +264,7 @@ Step 2 (src/JSRF/Core/TickRate.hpp, whose header comment is now the rule book):
 - The converted-class table is a hash of 1024 (was a list of 64).
 - tools/tickcopy.py makes a port copy of a Jet2 file with x64/edits.py's patches for it already applied (build.py does
   not patch files of src/). After step 3: take the copied files' entries out of x64/edits.py.
-- tools/tickbuild.py: build.py --no-x86 one caller at a time.
+- tools/tickbuild.py: build.py one caller at a time.
 - CONVERTING.md: the brief the family passes work from.
 
 Step 3: eight passes, one per family (skater-attached, player states, cutscenes and cameras, stage objects and

@@ -1355,6 +1355,7 @@ void CPlayer::UpdatePose() {
 		this->moveLoopSound = -1;
 	}
 	this->FollowLoopSound();
+	FollowPlayerSounds(this);   // port: the rest of the player's sounds follow them too
 	if ((this->animationFlags & 0x80) && this->stamina < this->stats->tiredStamina) {
 		if (this->tiredLoopSound < 0) {
 			this->tiredLoopSound = this->StartTiredLoop();

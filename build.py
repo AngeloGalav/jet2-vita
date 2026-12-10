@@ -907,10 +907,9 @@ def write_stubs(names):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Builds jsrf.exe, jsrf_x86.exe and launcher.exe in the repository root, beside game, as in a release.')
+    parser = argparse.ArgumentParser(description='Builds jsrf.exe and launcher.exe in the repository root, beside game, as in a release.')
     parser.add_argument('--xdk', help='the XDK 4361 installation, copied to .local/xdk the first time')
     parser.add_argument('--masm', help='ml.exe of MASM 6.15.8803, copied to .local/masm the first time')
-    parser.add_argument('--no-x86', action='store_true', help='leave out jsrf_x86.exe, the build of the Classic mode')
     parser.add_argument('--clang', action='store_true', help='compile the game with clang (.local/llvm) in place of MSVC')
     parser.add_argument('--based', action='store_true', help="with clang, the game's 32-bit pointers as offsets from the host's bases (tools/p32pass)")
     parser.add_argument('--target', choices=sorted(SYSROOTS), help='build for another system, with clang and the pointers as offsets')
@@ -923,14 +922,12 @@ def main():
         global WIDE, OUT, EXE
         global XDK64
         WIDE, OUT, EXE, XDK64 = True, BUILD / 'wide', 'jsrf_wide.exe', BUILD / 'wide/xdk64'
-        args.no_x86 = True
         OUT.mkdir(parents=True, exist_ok=True)
     if args.exe:
         EXE = args.exe
     args.based |= bool(args.target) and not args.wide
     args.clang |= args.based or (args.wide and bool(args.target))
     based = args.based
-    build_x86_too = not args.no_x86 and not args.exe
     if args.xdk:
         setup_xdk(args.xdk)
     if args.masm:
@@ -1065,10 +1062,6 @@ def main():
     shutil.copy2(DXC / 'bin/x64/dxcompiler.dll', PORT / 'dxcompiler.dll')
     # DLAA's network (NVIDIA's DLSS), loaded beside jsrf.exe by the library linked into it
     shutil.copy2(DLSS / 'lib/Windows_x86_64/rel/nvngx_dlss.dll', PORT / 'nvngx_dlss.dll')
-    # jsrf_x86.exe: the game as Jet2 builds it, for the launcher's Classic mode (tools/build_x86.py)
-    if build_x86_too:
-        import build_x86
-        build_x86.build(sys.modules[__name__])
 
 
 if __name__ == '__main__':

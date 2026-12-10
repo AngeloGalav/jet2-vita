@@ -7,16 +7,13 @@
 #include "host.h"
 #include "p32.h"
 
-#ifdef _WIN64
 extern "C" {
 __declspec(dllimport) void * __stdcall RtlCreateHeap(ULONG flags, void * base, SIZE_T reserve, SIZE_T commit, void * lock, void * parameters);
 void HostCallOnStack(void * top, DWORD (WINAPI * routine)(void *), void * parameter, DWORD * result);   // host/stack.asm
 }
-#endif
 
 // The free space below 2 GB is held from the start of the renderer on (host/device.cpp), in pieces, so that nothing
 // but the game's allocations is put there; a piece is let go when one of them finds no room.
-#ifdef _WIN64
 namespace {
 const int PIECES = 64;
 void * s_held[PIECES];
@@ -63,9 +60,6 @@ extern "C" void HostHoldLow() {
 		}
 	}
 }
-#else
-extern "C" void HostHoldLow() {}
-#endif
 
 #ifdef JET_WIDE
 // The lowest and the highest address handed to the game (logged when either goes further, by more than a megabyte)
@@ -104,7 +98,6 @@ extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD p
 	NoteLowest(got, bytes);
 	return got;
 #endif
-#ifdef _WIN64
 	if (!address) {
 		typedef void * (WINAPI * VirtualAlloc2Type)(HANDLE, void *, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER *, ULONG);
 		static VirtualAlloc2Type allocate = (VirtualAlloc2Type)GetProcAddress(GetModuleHandleA("kernelbase.dll"), "VirtualAlloc2");
@@ -134,11 +127,9 @@ extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD p
 			if (base || !LetGo()) return base;
 		}
 	}
-#endif
 	return VirtualAlloc(address, bytes, type, protect);
 }
 
-#ifdef _WIN64
 // The heap of the small blocks (host/crt.cpp): heaps of Windows' in address space reserved here, another when one is
 // full. Null when there is no room below 2 GB.
 namespace {
@@ -203,14 +194,11 @@ DWORD WINAPI OnLowStack(void * data) {
 	return result;
 }
 }
-#endif
 
 // What a thread of the game's is started with, in place of its routine and parameter.
 extern "C" void HostLowThread(LPTHREAD_START_ROUTINE * routine, void ** parameter) {
-#ifdef _WIN64
 	LowStart * start = (LowStart *)HeapAlloc(GetProcessHeap(), 0, sizeof(LowStart));
 	*start = { *routine, *parameter };
 	*routine = OnLowStack;
 	*parameter = start;
-#endif
 }

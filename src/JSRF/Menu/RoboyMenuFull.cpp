@@ -45,9 +45,10 @@ CRoboyMenuFull::CRoboyMenuFull(CActBase * lpParent, eACTID ActID, eACTFLAG ActFl
 	this->FillFlagItems();
 	this->items[13] = (RoboyMenuItem *)operator new(6 * sizeof(RoboyMenuItem));
 	this->FillOptionItems();
-	// port: the garage's music list: the game's 30 songs, then the custom music (Mixed), or it alone (Only); see s_gameSongs
+	// port: the garage's music list: the game's 30 songs, then the custom music (Mixed), or it alone (Only); see s_gameSongs.
+	// Only with no custom song encoded shows the game's songs, though any of them picked is the radio, which is silent.
 	int customMode = HostCustomMusicMode();
-	s_gameSongs = customMode == 2 ? 0 : 30;
+	s_gameSongs = customMode == 2 && HostCustomMusicCount() > 0 ? 0 : 30;
 	this->count = s_gameSongs + (customMode != 0 ? HostCustomMusicCount() : 0);
 	if (this->count > 400) this->count = 400;
 	this->pages[5].count = this->count;

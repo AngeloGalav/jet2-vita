@@ -76,9 +76,6 @@ Samples of an animation at a fractional frame are fine: the model code interpola
   `tools/test.py`. Do not delete files.
 - Other passes are converting other families at the same time in the same tree. Their files may fail to compile while
   they work; that is not yours to fix.
-- Classic mode is another build (`jsrf_x86.exe`) that takes Jet2's files, not `src/` copies, so it is untouched by
-  what you do. Exception: `src/JSRF/Stage/FallingStageObjectsExec.cpp` and `src/JSRF/Event/HostGlue.cpp` are built for
-  Classic too: leave those two alone.
 - Comments: plain sentences like the code around them, saying what the line is for at the tick rate. No banners, no
   "TICK:" tags, no change logs.
 
