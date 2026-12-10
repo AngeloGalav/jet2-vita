@@ -922,13 +922,16 @@ int CEventPlayer::ActorHeading(int entity) {
 // Status: matching
 // Loads the file of a kind of actor: from the event file (type 9, index 2)
 // or, for the kinds the event file marks, from the first enemy file.
+// The marks and the indexes are read as EventInfo's members: EventFile's offsets (0x50 and 0x58) are the Xbox's, and
+// with pointers of 8 bytes the members are elsewhere, so a kind taken from the enemy file (the police running in the
+// scenes of 1,96 and 8,13) was read as one of the event's own, got no animation and crashed NewAnimation.
 void CEventPlayer::LoadActorFile(UINT kind) {
-	EventFile * file = (EventFile *)FileGet(eFILETYPE_EVENT, this->data->eventId, 0, 0);
-	switch (file->fromEnemy[kind]) {
+	EventInfo * file = (EventInfo *)FileGet(eFILETYPE_EVENT, this->data->eventId, 0, 0);
+	switch (file->resourceFetched_MAYBE[kind]) {
 	case 1: {
 		EventEnemyFile * enemy = (EventEnemyFile *)FileGet(eFILETYPE_ENEMY, 0, 0, 0);
 		if (enemy != NULL) {
-			this->data->resources[kind] = enemy->list[file->enemyIndex[kind]];
+			this->data->resources[kind] = enemy->list[file->resourceUnusedB_MAYBE[kind]];
 		}
 		break;
 	}

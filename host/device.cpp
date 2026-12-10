@@ -807,6 +807,9 @@ static unsigned long s_ticks;
 static bool s_ticked;   // HostSkipDraw counted this frame's tick (the port's ActMan); without it Present does
 static double s_playStart = -1;   // the game's clock when play first began (HostPlaying), -1 before
 static const bool s_fast = getenv("JSRF_FAST") && atoi(getenv("JSRF_FAST"));
+// JSRF_FAST=N above 1: N times the real speed, the frames paced as at the real one (tools/tour.py runs many games at once,
+// and as fast as each can go they fight over the graphics card: eight did a frame a second between them)
+static const int s_fastTimes = getenv("JSRF_FAST") ? atoi(getenv("JSRF_FAST")) : 0;
 
 double HostGameSeconds() { return s_ticks / (double)g_options.logic; }
 unsigned long HostTicks() { return s_ticks; }   // the ticks of the game's logic so far (host/inputlog.cpp)
@@ -1492,11 +1495,11 @@ static void Present() {
 	else ScaledCopy(front->texture, front->hostWidth, front->hostHeight, back->texture, back->hostWidth, back->hostHeight);
 	g_gpu->EndFrame(s_hdr ? HdrPicture(back->texture) : back->texture, s_pictureWidth, s_pictureHeight);
 	ShowAtRenderScale();
-	if (!s_fast) WaitUntil(next);
+	if (!s_fast || s_fastTimes > 1) WaitUntil(next);
 	g_gpu->Present();
 	s_hdrShowing = -1;
 	// a frame a tick of the game's logic, at the same pace the Xbox's 59.94 Hz has to 60
-	next += 1.0 / (REFRESH * g_options.logic / 60) * net::Pace();   // (a network session keeps its machines together)
+	next += 1.0 / (REFRESH * g_options.logic / 60) * net::Pace() / (s_fast && s_fastTimes > 1 ? s_fastTimes : 1);   // (a network session keeps its machines together)
 	s_swapCount = s_swapCount + 1;
 	if (s_fast) {
 		// a blank a frame, as the game's waits for one count them (CActMan::IdleSub)
