@@ -1,6 +1,7 @@
 /* The port's own unit: what the host reads of the game's objects, with the offsets the compiler gives them (the
 host does not see the game's headers, and on x64 their layout is not the Xbox's: a vtable pointer is eight bytes). */
 #include "ActSequence.hpp"
+#include "../Files/SaveData.hpp"
 
 // The m_NextMethod of the sequence action (host/start.cpp)
 extern "C" int * HostSequenceMethod(CActBase * sequence) {
@@ -54,3 +55,12 @@ extern "C" int HostHudSide(void) {
 
 // The action whose draw list is being drawn, or 0: what tells one draw of a model from another's (host/device.cpp, DLAA)
 extern "C" void * HostDrawActionObject(void) { return g_hostDrawAction; }
+
+// The save data as the title leaves it (CActSequence::PrepareTitle: CSaveData::Reset, and the default graffiti chosen
+// by ResetSelectedTags), for a test that starts in a step of the main sequence the title would have led to
+// (host/start.cpp's step:N). Without it every graffiti chosen was 0, the small grf_0_01, and the graffiti menu copied
+// that one into the places of the large ones, reading past its end.
+extern "C" void HostNewGameSave(void) {
+	g_SaveData.Reset();
+	g_SaveData.ResetSelectedTags();
+}

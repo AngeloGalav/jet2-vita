@@ -43,6 +43,7 @@ constructor.
 #include "CTalkEvent.hpp"  // PlayerCamera
 #include "../Stage/CSysTagManager.hpp"  // g_lpTagManager
 #include "MissionObjectManager.hpp"  // CMissionObjectManager
+#include "CMissionOverlay.hpp"  // JSRF_BLOCKING clears it
 #include "../Player/PlayerHelpers.hpp"  // the region managers
 #include "../Stage/CStage.hpp"  // CStage
 #include "../Effect/CSparks.hpp"  // StageObjectSpawn
@@ -9833,9 +9834,29 @@ void CMission::RunCmds() {
 				s_talkNext++;
 			}
 		}
+		// and the mission's own loads that are due (their conditions met: a load's writes turn them off once it is done)
+		// are done first, as playing to the command would have: a scene (E3) began before its event file was read (5,13).
+		// At most for 600 frames, if a load never turns its conditions off.
+		static int s_loadWait;
+		if (ready && s_loadWait < 600) {
+			bool loading = hasPendingLoaderCmd != 0 || IsReadPending();
+			Cmd * nb = (Cmd *)layout->nonblockingCmds.offset.p;
+			for (UINT i = 0; i < layout->nonblockingCmds.count && !loading; i++)
+				loading = nb[i].header.opcode >= CMD_LOADCURRENTPLAYER && nb[i].header.opcode <= CMD_LOADCURRENTCHARICON_MAYBE &&
+				          g_SaveData.CheckFlagConditions((DWORD *)nb[i].header.conditions.offset.p, nb[i].header.conditions.count);
+			if (loading) {
+				s_loadWait++;
+				ready = false;
+			}
+		}
 		if (!ready) s_forcedBlocking = (int)forced;
 		else if (forced < layout->blockingCmds.count && calls[forced].header.opcode != 0xF6 && calls[forced].header.opcode != 0xF9) {
 			HostLog("blocking command %u forced (JSRF_BLOCKING)", forced);
+			// the play's overlay (a race's markers, the clocks, the badges) goes, as it does when a scene's window opens
+			// (CMissionWindow, case 16): a scene's resources are what it lists (FreeUnusedResources), and a race's
+			// markers left up drew the icons of the opponents it freed (5,13's scene 67, forced in the middle of the race)
+			if (CMissionOverlay * overlay = (CMissionOverlay *)g_lpActMan->GetAction(eACTID_MISSIONOVERLAY))
+				overlay->SetObjects(0xFFF80001, 0, 0);
 			currentBlockingCmd = calls + forced;
 			returnSwitcherFunction = 0xF;
 			setNextSwitchFuncFromCmdID(calls[forced].header.opcode);

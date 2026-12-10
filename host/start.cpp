@@ -84,6 +84,8 @@ extern "C" void HostStartOnline(int mission) {
 	if (const char * test = getenv("JSRF_NET_MISSION")) s_startMission = atoi(test);
 }
 
+extern "C" void HostNewGameSave(void);   // src/JSRF/Event/HostGlue.cpp: the save data of a new game
+
 void HostSkipToMission() {
 	static const char * value = getenv("JSRF_START");
 	static int step = 0, chapter = 1, mission = 0, character = 6;
@@ -132,6 +134,7 @@ void HostSkipToMission() {
 	// starts in the ending, the stinger, the tutorial or a menu the title leads to
 	if (!strncmp(value, "step:", 5)) {
 		if (method == SEQUENCE_LOADLOGOS) {
+			HostNewGameSave();
 			method = atoi(value + 5);
 			HostLog("test: the main sequence sent to step %d", method);
 			step = 2;
