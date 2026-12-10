@@ -108,8 +108,14 @@ void WideBlockFreed(void * block, size_t size) {
 
 // ---- animation ---------------------------------------------------------------------------------------------------
 
-// Fills motion, with room for its bones' records after it, from disc: the arrays of keys are the file's, the offsets
-// of each bone's three arrays relative to the motion (every one, as RelocateEntries did).
+// A model can have more meshes than the motion it is drawn with has bones (the people of 31,20 that scatter, 11 meshes
+// on a motion of 3): DrawMeshTreeAtKeys takes a record per mesh, so after the bones' records come SPARE_BONES records
+// with no channels, which leave the meshes past the last bone where the model puts them. On the Xbox the records past
+// the last bone are the bytes of the arrays; here they were whatever the heap had next, and pointers out of them crashed.
+static const UINT SPARE_BONES = 32;
+
+// Fills motion, with room for its bones' records (and SPARE_BONES empty ones) after it, from disc: the arrays of keys
+// are the file's, the offsets of each bone's three arrays relative to the motion (every one, as RelocateEntries did).
 static void WideBuildMotion(Motion * motion, const MotionDisc * disc) {
 	UINT bones = disc->bones;
 	const BYTE * base = (const BYTE *)disc;
@@ -125,13 +131,14 @@ static void WideBuildMotion(Motion * motion, const MotionDisc * disc) {
 		keys[i].arrays.rotation = (AngleTriple *)(base + in[i].rotation);
 		keys[i].arrays.scale = (D3DVECTOR *)(base + in[i].scale);
 	}
+	memset(keys + bones, 0, SPARE_BONES * sizeof(BoneKeys));
 }
 
 Motion * WideLoadMotion(const MotionDisc * disc) {
 	if (disc == NULL) {
 		return NULL;
 	}
-	Motion * motion = (Motion *)operator new(sizeof(Motion) + disc->bones * sizeof(BoneKeys));
+	Motion * motion = (Motion *)operator new(sizeof(Motion) + (disc->bones + SPARE_BONES) * sizeof(BoneKeys));
 	if (motion == NULL) {
 		return NULL;
 	}
@@ -145,7 +152,7 @@ Motion * WideLoadMotionCopy(const void * data, UINT size) {
 		return NULL;
 	}
 	UINT bones = ((const MotionDisc *)data)->bones;
-	size_t head = (sizeof(Motion) + bones * sizeof(BoneKeys) + 15) & ~(size_t)15;
+	size_t head = (sizeof(Motion) + (bones + SPARE_BONES) * sizeof(BoneKeys) + 15) & ~(size_t)15;
 	BYTE * block = (BYTE *)operator new(head + size);
 	if (block == NULL) {
 		return NULL;
