@@ -1206,9 +1206,15 @@ public:
 			}
 			// a stage without a texture keeps the sampler it has
 			if (r.textures[i] || !b.any) {
-				if (!b.samplerFor[i] || memcmp(&r.samplers[i], &b.samplerOf[i], sizeof(Sampler))) {
+				if (!r.textures[i]) {
+					// the blank's sampler is not the one its settings make: they are not kept, or a stage with a texture and
+					// the same settings would take it for its own (the sky, the first draw, left Shibuya's tiled ground
+					// clamped to the edge of its texture, one colour)
+					b.samplerFor[i] = nearest;
+					memset(&b.samplerOf[i], 0xFF, sizeof(Sampler));
+				} else if (!b.samplerFor[i] || memcmp(&r.samplers[i], &b.samplerOf[i], sizeof(Sampler))) {
 					b.samplerOf[i] = r.samplers[i];
-					b.samplerFor[i] = r.textures[i] ? SamplerFor(r.samplers[i]) : nearest;
+					b.samplerFor[i] = SamplerFor(r.samplers[i]);
 				}
 				MTLResourceID sampler = b.samplerFor[i].gpuResourceID;
 				if (!b.any || sampler._impl != b.samplers[i]._impl) {
@@ -1265,7 +1271,7 @@ public:
 		    temporal.colorTextureFormat != colour->pixel) {
 			MTLFXTemporalScalerDescriptor * d = [MTLFXTemporalScalerDescriptor new];
 			d.colorTextureFormat = colour->pixel;
-			d.depthTextureFormat = MTLPixelFormatDepth32Float;
+			d.depthTextureFormat = DEPTH_FORMAT;   // (no view of the depth alone: Metal cannot make one of a depth-stencil)
 			d.motionTextureFormat = MTLPixelFormatRG16Float;
 			d.outputTextureFormat = colour->pixel;
 			d.inputWidth = d.outputWidth = colour->width;
@@ -1288,8 +1294,7 @@ public:
 			reset = true;
 			HostLog("metal: MetalFX temporal anti-aliasing at %ux%u", colour->width, colour->height);
 		}
-		if (!temporalDepth || temporalDepth.parentTexture != depth->texture)
-			temporalDepth = [depth->texture newTextureViewWithPixelFormat:MTLPixelFormatDepth32Float];   // its depth alone
+		temporalDepth = depth->texture;
 		FenceForFx();
 		temporal.colorTexture = colour->texture;
 		temporal.depthTexture = temporalDepth;
