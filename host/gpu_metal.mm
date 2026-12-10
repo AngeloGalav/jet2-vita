@@ -35,6 +35,12 @@
 #include <unordered_map>
 #include <vector>
 
+// JSRF_GPUTRACE (Metal::Capture): Metal records only when MTL_CAPTURE_ENABLED is set before its first device, which
+// SDL makes before the renderer does: so before main
+__attribute__((constructor)) static void CaptureEnabled() {
+	if (getenv("JSRF_GPUTRACE")) setenv("MTL_CAPTURE_ENABLED", "1", 1);
+}
+
 namespace gpu {
 
 namespace {
@@ -1406,6 +1412,32 @@ public:
 		SizeLayer();   // the window's size changed
 		frameIndex = (frameIndex + 1) % FRAMES;
 		Restart(true);
+		Capture();
+		}
+	}
+
+	// JSRF_GPUTRACE=N: the Nth frame shown is recorded to jsrf-frameN.gputrace in the working folder, every command of it,
+	// for Xcode (open it: each draw with its textures, samplers, shaders, vertices and the target after it). Run from a
+	// terminal, not a test's background, if the file is to be opened at once.
+	void Capture() {
+		static long frame = getenv("JSRF_GPUTRACE") ? atol(getenv("JSRF_GPUTRACE")) : -1;
+		static long shown;
+		if (frame < 0) return;
+		shown++;
+		MTLCaptureManager * manager = [MTLCaptureManager sharedCaptureManager];
+		if (shown == frame) {
+			MTLCaptureDescriptor * d = [MTLCaptureDescriptor new];
+			d.captureObject = device;
+			d.destination = MTLCaptureDestinationGPUTraceDocument;
+			NSString * path = [NSString stringWithFormat:@"%@/jsrf-frame%ld.gputrace", NSFileManager.defaultManager.currentDirectoryPath, frame];
+			[NSFileManager.defaultManager removeItemAtPath:path error:nil];
+			d.outputURL = [NSURL fileURLWithPath:path];
+			NSError * error = nil;
+			if ([manager startCaptureWithDescriptor:d error:&error]) HostLog("metal: recording frame %ld to %s", frame, path.UTF8String);
+			else HostLog("metal: frame %ld cannot be recorded: %s", frame, error.localizedDescription.UTF8String);
+		} else if (shown == frame + 1 && manager.isCapturing) {
+			[manager stopCapture];
+			HostLog("metal: frame %ld recorded", frame);
 		}
 	}
 
