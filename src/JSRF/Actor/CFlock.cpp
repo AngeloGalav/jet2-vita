@@ -276,7 +276,7 @@ BOOL CFlock::IsInCircleRegion(D3DVECTOR * point) {
 // Status: matching
 // Makes a ring of count steps of a route, all ending the route (-1).
 RouteStep * CFlock::MakeStepRing(int count) {
-	RouteStep * first = (RouteStep *)operator new(count << 4);
+	RouteStep * first = (RouteStep *)operator new(count * sizeof(RouteStep));   // port: count << 4, the x86's 16 bytes a step
 	UINT remaining = count - 1;
 	RouteStep * step = first;
 	for (UINT i = remaining; i > 0; i--) {

@@ -9788,6 +9788,25 @@ void CMission::RunCmds() {
 	}
 	runListenerCmds((Cmd *)layout->listenerCmds.offset.p, layout->listenerCmds.count);
 	runNonblockingCmdsWithWait();
+	// port: a test's JSRF_BLOCKING=N starts the mission's blocking command N the first time the mission is free to,
+	// whatever its conditions: a mission's ending or its scenes without playing to them (tools/test.py --env). The
+	// mission's blocking commands are logged then, to choose from.
+	static int s_forcedBlocking = getenv("JSRF_BLOCKING") ? atoi(getenv("JSRF_BLOCKING")) : -1;
+	if (s_forcedBlocking >= 0) {
+		Cmd * calls = (Cmd *)layout->blockingCmds.offset.p;
+		for (UINT i = 0; i < layout->blockingCmds.count; i++)
+			HostLog("blocking command %u: opcode %x, args %d %d %d", i, calls[i].header.opcode, calls[i].args[0].i,
+			        calls[i].args[1].i, calls[i].args[2].i);
+		UINT forced = (UINT)s_forcedBlocking;
+		s_forcedBlocking = -1;
+		if (forced < layout->blockingCmds.count && calls[forced].header.opcode != 0xF6 && calls[forced].header.opcode != 0xF9) {
+			HostLog("blocking command %u forced (JSRF_BLOCKING)", forced);
+			currentBlockingCmd = calls + forced;
+			returnSwitcherFunction = 0xF;
+			setNextSwitchFuncFromCmdID(calls[forced].header.opcode);
+			return;
+		}
+	}
 	int opcode = startBlockingCall();
 	if (opcode >= 0) {
 		returnSwitcherFunction = 0xF;

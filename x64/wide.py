@@ -1980,6 +1980,9 @@ WIDE = {
          '\t\t\treturn (void *)(size_t)misc->textureKeysFirst[z];'),
     ],
     "JSRF/Files/EventFiles.cpp": [
+        # an event's effect lists are two pointers each, 8 bytes on the Xbox and 16 here
+        ('		info->effectFiles = (EventEffectList *)operator new(info->effectFileCnt * 8);\n		memset(info->effectFiles, 0, info->effectFileCnt * 8);',
+         '		info->effectFiles = (EventEffectList *)operator new(info->effectFileCnt * sizeof(EventEffectList));\n		memset(info->effectFiles, 0, info->effectFileCnt * sizeof(EventEffectList));'),
         ('eventInfo->pathPoints = (void * __ptr32 *)operator new(eventInfo->pathCnt * 4);',
          'eventInfo->pathPoints = (void * __ptr32 *)operator new(eventInfo->pathCnt * sizeof(*eventInfo->pathPoints));'),
         ('eventInfo->pathValues = (void * __ptr32 *)operator new(eventInfo->pathCnt * 4);',
