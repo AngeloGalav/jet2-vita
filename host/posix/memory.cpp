@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -103,14 +104,32 @@ size_t RunBytes(const void * base) {
 }
 
 // The lowest and the highest address handed out (logged when either goes further, by more than a megabyte)
+// Said by NoteSay, outside the heap's lock: the heap takes pages with it held (HeapTake), and the first line logged opens
+// the log, which prunes the old ones and allocates: the heap's lock was waited for by the thread that held it, and the
+// game stopped as it started, now and then (whenever the heap first grew before the log was open).
+static char s_notes[2][96];
+static volatile int s_noted;
 void Note(void * p, size_t bytes) {
 	static volatile unsigned long long lowest = ~0ull, highest = 0;
 	unsigned long long a = (unsigned long long)(uintptr_t)p;
 	bool low = a + (1ull << 20) < lowest, high = a + bytes > highest + (1ull << 20);
 	if (low) lowest = a;
 	if (high) highest = a + bytes;
-	if (low) HostLog("wide: lowest address handed out 0x%llx (%llu bytes)", a, (unsigned long long)bytes);
-	if (high) HostLog("wide: highest address handed out 0x%llx (%llu bytes)", a + bytes, (unsigned long long)bytes);
+	if (low) snprintf(s_notes[0], sizeof s_notes[0], "wide: lowest address handed out 0x%llx (%llu bytes)", a, (unsigned long long)bytes);
+	if (high) snprintf(s_notes[1], sizeof s_notes[1], "wide: highest address handed out 0x%llx (%llu bytes)", a + bytes, (unsigned long long)bytes);
+	if (low || high) s_noted = 1;
+}
+
+static void NoteSay() {
+	if (!s_noted) return;
+	s_noted = 0;
+	for (char * line : s_notes)
+		if (line[0]) {
+			char said[96];
+			memcpy(said, line, sizeof said);
+			line[0] = 0;
+			HostLog("%s", said);
+		}
 }
 
 void * TakePages(size_t bytes) {
@@ -129,7 +148,7 @@ void * TakePages(size_t bytes) {
 	SetBits(s_taken, piece, size / PIECE, true);
 	SetBits(s_first, piece, 1, true);
 	}
-	Note(base, size);   // (outside the lock: logging may allocate)
+	Note(base, size);   // (said outside the locks: logging may allocate)
 	return base;
 }
 #else
@@ -249,7 +268,14 @@ void Remove(Block * block) {
 	block->size &= ~FREE;
 }
 
+static void * HeapTakeLocked(size_t bytes);
 void * HeapTake(size_t bytes) {
+	void * taken = HeapTakeLocked(bytes);
+	NoteSay();   // (the heap's lock let go)
+	return taken;
+}
+
+static void * HeapTakeLocked(size_t bytes) {
 	if (bytes > 0x7FF00000) return nullptr;
 	size_t size = (bytes + HEADER + 15) & ~(size_t)15;
 	if (size < SMALLEST) size = SMALLEST;
