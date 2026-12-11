@@ -292,14 +292,14 @@ def x64_rewrite(rel, text, edits, fixes={}):
     return text
 
 
-def online_defines():
+def online_defines(prefix='/D'):
     """The defines of the online world's server (host/online.cpp), from .local/online.txt's server= and serverkey=
-    lines; none without the file."""
+    lines; none without the file. prefix: /D for cl and clang-cl, -D for clang (link_posix)."""
     path = PORT / '.local' / 'online.txt'
     if not path.exists():
         return []
     lines = dict(l.strip().split('=', 1) for l in path.read_text().splitlines() if '=' in l)
-    return [f'/DMOTHER_SERVER="{lines.get("server", "")}"', f'/DMOTHER_KEY="{lines.get("serverkey", "")}"']
+    return [f'{prefix}MOTHER_SERVER="{lines.get("server", "")}"', f'{prefix}MOTHER_KEY="{lines.get("serverkey", "")}"']
 
 
 def sync_shadow():
@@ -454,7 +454,9 @@ def target_flags(target):
                 # as MSVC, clang stops calling itself GCC, which the SDK's headers ask; and the SDK's checked memcpy
                 # and the like are macros, which the game's own declarations of them cannot be
                 '-fgnuc-version=4.2.1', '-D_FORTIFY_SOURCE=0']
-    return [f'--target={target}', f'--sysroot={SYSROOTS[target]}']
+    # Linux: the libm functions glibc 2.43 versioned anew are taken at their old versions (host/posix/glibc_compat.h),
+    # so the game runs on glibc 2.38 and newer, not only on the sysroot's 2.43 (tools/package.py checks it)
+    return [f'--target={target}', f'--sysroot={SYSROOTS[target]}', '-include', str(HOST / 'posix/glibc_compat.h')]
 
 
 def arm64_includes(target):
@@ -763,7 +765,7 @@ def link_posix(env, target, objs):
     clang = [tool('clang++'), *target_flags(target), '-stdlib=libc++']
     common = [*clang, '-c', '-g', '-O2', '-fPIC', '-std=c++20', '-fms-extensions', '-fdeclspec', '-ffp-contract=off', '-w',
               '-ferror-limit=40', *(['-DJET_WIDE'] if WIDE else ['-DP32_BASED']), *(['-DJET2_COVER'] if COVER else []), '-DNOMINMAX', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"',
-              *arm64_includes(target), f'-I{HOST / "posix"}', f'-I{HOST}',
+              *online_defines('-D'), *arm64_includes(target), f'-I{HOST / "posix"}', f'-I{HOST}',
               *([f'-I{BREW / "include"}', f'-I{BREW / "opt/openssl@3/include"}'] if target == DARWIN else [])]
     headers = max(p.stat().st_mtime for p in [*HOST.glob('*.h'), *(HOST / 'posix').glob('*.h'), PORT / 'build.py'])
     sources = [s for s in sorted(HOST.glob('*.cpp')) if s.name not in WINDOWS_ONLY] + sorted((HOST / 'posix').glob('*.cpp'))

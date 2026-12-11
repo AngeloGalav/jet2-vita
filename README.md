@@ -38,7 +38,7 @@ can't check Jet2 for malware: open **System Settings → Privacy & Security** an
 drop your ISO on the window, or click it to pick the ISO.
 
 **Linux and Steam Deck:** unpack the `linux` archive and run **Jet2** in the `Jet2` folder (on the Deck, in Desktop Mode).
-Everything it needs is in the folder; it needs glibc 2.43 or newer: SteamOS 3.9, or a 2026 distribution.
+Everything it needs is in the folder; it needs glibc 2.38 or newer: SteamOS 3.5, Ubuntu 24.04, Debian 13, Fedora 39 or later.
 
 
 ## Custom music

@@ -4,7 +4,9 @@ in it: the player unpacks it, adds the disc image and plays, and installs nothin
   python tools/package.py windows --hd PATH   dist/Jet2-vV-windows.zip: launcher.exe, jsrf.exe (the --wide build's
                                               jsrf_wide.exe, if there is one, else jsrf.exe), the DLLs
   python tools/package.py linux --hd PATH     dist/Jet2-vV-linux.tar.gz: Jet2 (the launcher), jsrf, libSDL3.so.0 and
-                                              libdxcompiler.so beside it (jsrf and Jet2 look beside themselves first)
+                                              libdxcompiler.so beside it (jsrf and Jet2 look beside themselves first),
+                                              SDL3 the portable one tools/sdl3_linux.py builds; refused unless every
+                                              file runs on glibc 2.38 and links only what every system has
   python3 tools/package.py macos --hd PATH    dist/Jet2-vV-macos.zip: Jet2.app (the launcher), jsrf, and the
                                               libraries Homebrew gave the build (SDL3, libcrypto), libdxcompiler.dylib,
                                               their names made @rpath ones and every file signed again (ad hoc)
@@ -17,6 +19,7 @@ import argparse
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -66,9 +69,14 @@ def linux(hd):
     shutil.copy2(PORT / 'jsrf_wide', folder / 'jsrf')
     shutil.copy2(PORT / 'Jet2', folder / 'Jet2')
     shutil.copy2(PORT / 'libdxcompiler.so', folder / 'libdxcompiler.so')
-    # SDL3 of the system the build is made with (Ubuntu's): every library it links SteamOS has too
-    sdl = PORT / '.local/sysroot-linux-x64/usr/lib/x86_64-linux-gnu/libSDL3.so.0'
+    # SDL3 as SDL builds it by default (tools/sdl3_linux.py), not Ubuntu's: Ubuntu's links X11, Wayland, PulseAudio,
+    # ALSA, libdecor and a dozen more outright, and will not load where any one is missing (libXss on a stock Ubuntu
+    # desktop); SDL's own loads each of them when it is there, and links nothing but the C library
+    sdl = PORT / '.local/sdl3-linux/libSDL3.so.0'
+    if not sdl.exists():
+        sys.exit(f'no {sdl.relative_to(PORT)}: build it on Linux with tools/sdl3_linux.py')
     shutil.copy2(sdl.resolve(), folder / 'libSDL3.so.0')
+    portable(folder)
     common(folder, hd)
     out = DIST / f'{name}.tar.gz'
 
@@ -81,6 +89,69 @@ def linux(hd):
     with tarfile.open(out, 'w:gz') as t:
         t.add(folder, 'Jet2', filter=mode)
     return out
+
+
+# What a Linux release may link outside its own folder: the C library, and what every desktop and SteamOS has
+# (libstdc++ and zlib for libdxcompiler.so, the Vulkan loader with the GPU's driver, OpenSSL 3 for online)
+SYSTEM_LIBRARIES = {'libc.so.6', 'libm.so.6', 'libdl.so.2', 'libpthread.so.0', 'librt.so.1', 'ld-linux-x86-64.so.2',
+                    'libgcc_s.so.1', 'libstdc++.so.6', 'libz.so.1', 'libvulkan.so.1', 'libssl.so.3', 'libcrypto.so.3'}
+GLIBC_FLOOR = (2, 38)   # Ubuntu 24.04, Debian 13, Fedora 39, SteamOS: build.py's host/posix/glibc_compat.h keeps to it
+
+
+def elf_needs(path):
+    """A 64-bit ELF file's DT_NEEDED libraries and the newest GLIBC_ version it asks for; None if not ELF."""
+    data = path.read_bytes()
+    if data[:4] != b'\x7fELF' or data[4] != 2:
+        return None
+    shoff, = struct.unpack_from('<Q', data, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from('<HHH', data, 0x3A)
+    sections = [struct.unpack_from('<IIQQQQIIQQ', data, shoff + i * shentsize) for i in range(shnum)]
+    needed, newest = [], (0, 0)
+    for name, kind, _, _, offset, size, link, info, _, entsize in sections:
+        strings = sections[link][4]
+
+        def text(o):
+            return data[strings + o:data.index(b'\0', strings + o)].decode()
+        if kind == 6:   # SHT_DYNAMIC
+            for i in range(0, size, 16):
+                tag, value = struct.unpack_from('<qQ', data, offset + i)
+                if tag == 0:
+                    break
+                if tag == 1:   # DT_NEEDED
+                    needed.append(text(value))
+        elif kind == 0x6ffffffe:   # SHT_GNU_verneed: the versions asked of each library
+            o = offset
+            for _ in range(info):
+                _, count, _, aux, nxt = struct.unpack_from('<HHIII', data, o)
+                a = o + aux
+                for _ in range(count):
+                    _, _, _, vname, anext = struct.unpack_from('<IHHII', data, a)
+                    m = re.fullmatch(r'GLIBC_(\d+)\.(\d+)(?:\.\d+)?', text(vname))
+                    if m:
+                        newest = max(newest, (int(m[1]), int(m[2])))
+                    a += anext
+                o += nxt
+    return needed, newest
+
+
+def portable(folder):
+    """Refuses a Linux release that would not start everywhere: one linking a library that is neither in it nor on
+    every system (SYSTEM_LIBRARIES), or asking for a glibc newer than GLIBC_FLOOR."""
+    own = {f.name for f in folder.iterdir()}
+    wrong = []
+    for f in sorted(folder.iterdir()):
+        found = f.is_file() and elf_needs(f)
+        if not found:
+            continue
+        needed, newest = found
+        missing = [n for n in needed if n not in SYSTEM_LIBRARIES and n not in own]
+        if missing:
+            wrong.append(f'{f.name} links {", ".join(missing)}, which is neither in the release nor on every system')
+        if newest > GLIBC_FLOOR:
+            wrong.append(f'{f.name} needs glibc {newest[0]}.{newest[1]}, past {GLIBC_FLOOR[0]}.{GLIBC_FLOOR[1]} '
+                         '(host/posix/glibc_compat.h names the old versions of what glibc versions anew)')
+    if wrong:
+        sys.exit('not portable:\n  ' + '\n  '.join(wrong))
 
 
 def run(*args):
