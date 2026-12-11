@@ -4,12 +4,16 @@
 // beside it, which host/files.cpp reads as the disc. From its start it encodes, in the background, the songs of
 // custom/music the cache does not have yet (host/musiccache.h), the Play button filling as it goes; Play pressed before
 // they are done starts the game when they are. The game itself encodes nothing: it plays what is encoded.
+// On macOS and Linux the same launcher is SDL's window (the part under !_WIN32 below) over host/posix's windows.h, as
+// the game's host is: the disc, the settings, the pages and the drawing are the same code.
 #define NOMINMAX
 #include <windows.h>
+#ifdef _WIN32
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,8 +26,10 @@
 #define MUSICCACHE_ENCODER
 #include "../host/musiccache.h"
 #include <thread>
+#include <atomic>
 namespace fs = std::filesystem;
 
+#ifdef _WIN32
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' " \
                         "processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #pragma comment(lib, "comctl32.lib")
@@ -33,6 +39,114 @@ namespace fs = std::filesystem;
 
 #include <gdiplus.h>
 #pragma comment(lib, "gdiplus.lib")
+#else
+#include "../host/posix/sdlkeys.h"
+#include <spawn.h>
+#include <signal.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <dlfcn.h>
+#include <sys/xattr.h>
+#include <CoreFoundation/CoreFoundation.h>
+#endif
+extern char ** environ;
+
+// What the launcher asks of Windows' user interface, done by SDL. The window is s_sdl; HWND is only ever it.
+static SDL_Window * s_sdl;
+static bool s_closed;    // DestroyWindow: the loop ends
+enum { WM_CLOSE = 0x0010, WM_APP = 0x8000, MB_ICONERROR = 0x10, MB_ICONWARNING = 0x30, MB_ICONINFORMATION = 0x40, SM_CXSCREEN = 0, SM_CYSCREEN = 1 };
+static Uint32 s_posted;  // SDL's event type of a message posted to the window (PostMessageW)
+static std::string Narrow(const std::wstring & text) { return HostNativePath(text.c_str()); }   // (UTF-8, whatever the path)
+static std::string Utf8(const std::wstring & text) {
+	std::string out;
+	for (wchar_t c : text) {
+		unsigned u = (unsigned)c;
+		if (u < 0x80) out += (char)u;
+		else if (u < 0x800) out += (char)(0xC0 | u >> 6), out += (char)(0x80 | (u & 63));
+		else if (u < 0x10000) out += (char)(0xE0 | u >> 12), out += (char)(0x80 | (u >> 6 & 63)), out += (char)(0x80 | (u & 63));
+		else out += (char)(0xF0 | u >> 18), out += (char)(0x80 | (u >> 12 & 63)), out += (char)(0x80 | (u >> 6 & 63)), out += (char)(0x80 | (u & 63));
+	}
+	return out;
+}
+static std::wstring Wide(const char * text) {
+	std::wstring out;
+	for (const unsigned char * s = (const unsigned char *)text; *s;) {
+		unsigned c = *s++, more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+		c &= more == 3 ? 7 : more == 2 ? 15 : more == 1 ? 31 : 127;
+		for (; more && (*s & 0xC0) == 0x80; more--) c = c << 6 | (*s++ & 63);
+		out += (wchar_t)c;
+	}
+	return out;
+}
+static int MessageBoxW(HWND, const wchar_t * text, const wchar_t * title, unsigned flags) {
+	SDL_ShowSimpleMessageBox((flags & 0xF0) == MB_ICONERROR ? SDL_MESSAGEBOX_ERROR : (flags & 0xF0) == MB_ICONWARNING ? SDL_MESSAGEBOX_WARNING
+	                         : SDL_MESSAGEBOX_INFORMATION, Utf8(title).c_str(), Utf8(text).c_str(), s_sdl);
+	return 1;
+}
+static void SetWindowTextW(HWND, const wchar_t * text) { if (s_sdl) SDL_SetWindowTitle(s_sdl, Utf8(text).c_str()); }
+static void DestroyWindow(HWND) { s_closed = true; }
+static bool IsWindow(HWND) { return !s_closed; }
+static void PostMessageW(HWND, unsigned message, intptr_t wparam, intptr_t lparam) {
+	SDL_Event event = {};
+	event.type = s_posted;
+	event.user.code = (Sint32)message;
+	event.user.data1 = (void *)wparam;
+	event.user.data2 = (void *)lparam;
+	SDL_PushEvent(&event);
+}
+static void SetCapture(HWND) { SDL_CaptureMouse(true); }
+static void ReleaseCapture() { SDL_CaptureMouse(false); }
+HWND GetForegroundWindow(void) { return s_sdl && SDL_GetKeyboardFocus() == s_sdl ? (HWND)s_sdl : nullptr; }
+SHORT GetKeyState(int key) {
+	SDL_Keymod mod = SDL_GetModState();
+	bool down = key == VK_SHIFT ? (mod & SDL_KMOD_SHIFT) : key == VK_CONTROL ? (mod & SDL_KMOD_CTRL) : key == VK_MENU ? (mod & SDL_KMOD_ALT) : false;
+	return down ? (SHORT)0x8000 : 0;
+}
+// The desktop's size in pixels
+static int GetSystemMetrics(int which) {
+	const SDL_DisplayMode * mode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+	if (!mode) return which == SM_CXSCREEN ? 1280 : 720;
+	float density = mode->pixel_density > 0 ? mode->pixel_density : 1.0f;
+	return (int)((which == SM_CXSCREEN ? mode->w : mode->h) * density + 0.5f);
+}
+static BOOL MoveFileW(const wchar_t * from, const wchar_t * to) {
+	std::string a = Narrow(from), b = Narrow(to);
+	while (!a.empty() && a.back() == '/') a.pop_back();
+	while (!b.empty() && b.back() == '/') b.pop_back();
+	return rename(a.c_str(), b.c_str()) == 0;
+}
+static BOOL GetDiskFreeSpaceExW(const wchar_t * folder, ULARGE_INTEGER * free, void *, void *) {
+	struct statvfs s;
+	if (statvfs(Narrow(folder).c_str(), &s)) return FALSE;
+	free->QuadPart = (unsigned long long)s.f_bavail * s.f_frsize;
+	return TRUE;
+}
+#define _wcsicmp wcscasecmp
+#define _wcsnicmp wcsncasecmp
+
+// What host/posix/kernel.cpp asks of the game's host, which the launcher has not: its memory is the C library's, its
+// log the standard error
+extern "C" void * HostLowAlloc(void *, SIZE_T bytes, DWORD, DWORD) { return calloc(1, bytes); }
+BOOL KernelVirtualFree(void * address, SIZE_T, DWORD) { free(address); return TRUE; }
+void * KernelHeapAlloc(HANDLE, DWORD, SIZE_T bytes) { return calloc(1, bytes ? bytes : 1); }
+BOOL KernelHeapFree(HANDLE, DWORD, void * block) { free(block); return TRUE; }
+void HostLog(const char * format, ...) {
+	va_list args;
+	va_start(args, format);
+	vfprintf(stderr, format, args);
+	va_end(args);
+	fputc('\n', stderr);
+}
+[[noreturn]] void HostFatal(const char * format, ...) {
+	va_list args;
+	va_start(args, format);
+	vfprintf(stderr, format, args);
+	va_end(args);
+	fputc('\n', stderr);
+	exit(1);
+}
+#endif
 
 // from the unpacking thread: progress in tenths of a percent, then the end with an error message or none
 enum { WM_UNPACK_PROGRESS = WM_APP, WM_UNPACK_DONE };
@@ -106,7 +220,11 @@ struct Options {
 	int width = 0, height = 0;
 	bool fullscreen = true, freeLook = true, noFog = false, visibilityList = false;
 	int mouseLook = 1;        // the mouse turns the camera with Freelook; 0 not
+#ifdef _WIN32
 	int renderer = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") ? 2 : 1;   // 0 D3D11, 1 D3D12, 2 Vulkan
+#else
+	int renderer = 2;         // (the other systems have one renderer each, whatever this says: host/window.cpp)
+#endif
 	bool dlaa = false;        // anti-aliasing by DLAA (NVIDIA's DLSS; the D3D12 renderer, an RTX card) in place of MSAA
 	int logic = 240, start = START_INTROS, character = 0, draw = 22000, objects = 5000, anisotropy = 16;
 	int msaa = 4, scale = 100, language = 1, mouseSens = 100;
@@ -127,7 +245,14 @@ static std::wstring Folder() {
 	wchar_t path[MAX_PATH];
 	GetModuleFileNameW(nullptr, path, MAX_PATH);
 	std::wstring s = path;
-	return s.substr(0, s.find_last_of(L'\\') + 1);
+	s = s.substr(0, s.find_last_of(L"\\/") + 1);
+#ifdef __APPLE__
+	// the launcher is Jet2.app's program: the game, its disc and its settings are beside Jet2.app
+	size_t app = s.rfind(L".app\\Contents\\MacOS\\");
+	if (app == std::wstring::npos) app = s.rfind(L".app/Contents/MacOS/");
+	if (app != std::wstring::npos && app + 20 == s.size()) s = s.substr(0, s.find_last_of(L"\\/", app) + 1);
+#endif
+	return s;
 }
 
 static Options Read() {
@@ -215,6 +340,7 @@ static bool Write(const Options & o) {
 	return true;
 }
 
+#ifdef _WIN32
 // The display's modes, smallest first, from 640x480 up; the desktop's own size is always among them.
 static void FindModes() {
 	DEVMODEW mode = { sizeof mode };
@@ -226,6 +352,7 @@ static void FindModes() {
 	std::sort(s_modes.begin(), s_modes.end());
 	s_modes.erase(std::unique(s_modes.begin(), s_modes.end()), s_modes.end());
 }
+#endif
 
 static bool IsFolder(const std::wstring & path) {
 	DWORD attributes = GetFileAttributesW(path.c_str());
@@ -246,7 +373,8 @@ static std::wstring FindDisc() {
 	return s_folder + found.cFileName;
 }
 
-static std::wstring ChooseDisc(HWND window) {
+#ifdef _WIN32
+static std::wstring ChooseDisc(HWND window, bool) {
 	wchar_t path[MAX_PATH] = L"";
 	OPENFILENAMEW dialog = { sizeof dialog };
 	dialog.hwndOwner = window;
@@ -257,6 +385,17 @@ static std::wstring ChooseDisc(HWND window) {
 	dialog.Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;
 	return GetOpenFileNameW(&dialog) ? path : L"";
 }
+#else
+// SDL's dialog answers later, on the window's thread: the disc chosen comes as WM_DISC_CHOSEN, with play
+enum { WM_DISC_CHOSEN = WM_APP + 4 };
+static std::wstring ChooseDisc(HWND window, bool play) {
+	static const SDL_DialogFileFilter filters[] = { { "Disc images", "iso" }, { "All files", "*" } };
+	SDL_ShowOpenFileDialog([](void * play, const char * const * files, int) {
+		if (files && files[0]) PostMessageW(nullptr, WM_DISC_CHOSEN, (intptr_t)play, (intptr_t)new std::wstring(Wide(files[0])));
+	}, (void *)(intptr_t)play, s_sdl, filters, 2, nullptr, false);
+	return L"";
+}
+#endif
 
 // An Xbox disc image (XDVDFS), read and never written. The file system starts at one of a few offsets: 0 in an image of
 // the game partition alone, further in for an image of the whole disc.
@@ -464,7 +603,7 @@ static void FindMissions() {
 		}
 		fclose(file);
 		wchar_t label[200];
-		swprintf(label, 200, text.empty() ? L"%d-%02d  %s" : L"%d-%02d  %s: %s", m.chapter, m.mission, name, text.c_str());
+		swprintf(label, 200, text.empty() ? L"%d-%02d  %ls" : L"%d-%02d  %ls: %ls", m.chapter, m.mission, name, text.c_str());
 		m.name = label;
 		s_missions.push_back(m);
 	} while (FindNextFileW(find, &found));
@@ -483,11 +622,19 @@ static std::wstring KeyName(int key) {
 		{ VK_MBUTTON, L"Mouse middle" }, { VK_XBUTTON1, L"Mouse 4" }, { VK_XBUTTON2, L"Mouse 5" }, { VK_ESCAPE, L"Esc" } };
 	for (auto & n : names) if (n.key == key) return n.name;
 	wchar_t text[64] = {};
+#ifndef _WIN32
+	SDL_Scancode place = ScancodeOf(key);
+	const char * name = place == SDL_SCANCODE_UNKNOWN ? nullptr : SDL_GetKeyName(SDL_GetKeyFromScancode(place, SDL_KMOD_NONE, false));
+	if (name && name[0]) return Wide(name);
+	swprintf(text, 64, L"Key %d", key);
+	return text;
+#else
 	UINT scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC);
 	bool extended = key == VK_INSERT || key == VK_DELETE || key == VK_HOME || key == VK_END || key == VK_PRIOR || key == VK_NEXT;
 	if (scan && GetKeyNameTextW((LONG)(scan << 16 | (extended ? 1 << 24 : 0)), text, 64)) return text;
 	swprintf(text, 64, L"Key %d", key);
 	return text;
+#endif
 }
 
 // The icon is the game's title image (host/titleicon.h), read from the player's unpacked disc and given to this window
@@ -498,11 +645,23 @@ static void GiveIcons(HWND window) {
 	wchar_t data[MAX_PATH];
 	if (s_title.empty() && !ReadTitleImage(GetEnvironmentVariableW(L"JSRF_DATA", data, MAX_PATH) ? std::wstring(data) + L"\\default.xbe" : s_folder + L"game\\default.xbe"))
 		return;
+#ifdef _WIN32
 	for (int big = 1; big >= 0; big--) {
 		int size = GetSystemMetrics(big ? SM_CXICON : SM_CXSMICON);
 		if (HICON icon = TitleIcon(size))
 			SendMessageW(window, WM_SETICON, big ? ICON_BIG : ICON_SMALL, (LPARAM)icon);
 	}
+#else
+	// (as the game's window has it, host/posix/window.cpp: the image is BGRA from the bottom up, after 40 bytes)
+	const int size = 256;
+	std::vector<BYTE> image = IconImage(size);
+	if (SDL_Surface * surface = SDL_CreateSurface(size, size, SDL_PIXELFORMAT_BGRA32)) {
+		for (int y = 0; y < size; y++)
+			memcpy((BYTE *)surface->pixels + (size_t)y * surface->pitch, &image[40 + (size_t)(size - 1 - y) * size * 4], (size_t)size * 4);
+		SDL_SetWindowIcon(s_sdl, surface);
+		SDL_DestroySurface(surface);
+	}
+#endif
 }
 
 // Updates: at start the launcher asks GitHub for the latest release; if its tag is newer than JET2_VERSION (the VERSION
@@ -516,6 +675,7 @@ static void GiveIcons(HWND window) {
 #define JET2_W(x) JET2_W2(x)
 #define JET2_WVERSION JET2_W(JET2_VERSION)
 
+#ifdef _WIN32
 static bool ParseVersion(const std::string & s, int v[3]) {
 	size_t i = s.find_first_of("0123456789");
 	return i != std::string::npos && sscanf(s.c_str() + i, "%d.%d.%d", &v[0], &v[1], &v[2]) == 3;
@@ -580,6 +740,9 @@ static bool Update() {
 	DeleteFileW((self + L".old").c_str());
 	int have[3];
 	if (!ParseVersion(JET2_VERSION, have)) return false;
+	// a pre-release (a VERSION with a suffix, as 0.9.0-native.1) never updates itself: it is not the line the latest
+	// release is of (and GitHub's latest is never a pre-release, so no release updates itself to one)
+	if (strchr(JET2_VERSION, '-')) return false;
 	wchar_t temp[MAX_PATH];
 	GetTempPathW(MAX_PATH, temp);
 	std::wstring json = std::wstring(temp) + L"jet2_latest.json", zip = std::wstring(temp) + L"jet2_update.zip";
@@ -635,6 +798,9 @@ static bool Update() {
 	CloseHandle(pi.hProcess);
 	return true;
 }
+#else
+static bool Update() { return false; }   // (a release of the other systems is unpacked by the player)
+#endif
 
 // The window. It looks like the game's load and save screen: a yellow and orange ground, black bars with white text,
 // and a teal box with a black edge that holds the settings, in the game's text font (its two pages in hd/, laid out
@@ -642,7 +808,9 @@ static bool Update() {
 // scaled to the display. The settings are in pages (Game, Display, Graphics, Controls), a row each. The mouse, the
 // keyboard (arrows, Space, Enter plays) and a pad (D-pad, A, LB and RB the pages, Start plays) all work it. The
 // settings are written to jsrf.ini by Play and as the window closes.
+#ifdef _WIN32
 using namespace Gdiplus;
+#endif
 
 // The window is as tall as its page (Fit), with MARGIN of the ground around what it holds
 static const float W = 744, MARGIN = 12;
@@ -681,7 +849,12 @@ static uint16_t s_padBefore = 0xFFFF;
 
 static HWND s_window;
 static float s_scale = 1;
+#ifdef _WIN32
 static HDC s_memory;           // the window's picture
+#else
+static bool s_dirty = true;    // drawn again before the next frame is shown
+static float s_density = 1;    // pixels of the window to SDL's unit
+#endif
 static uint32_t * s_pixels;
 static int s_width, s_height;
 static int s_page, s_focus = -1;
@@ -758,8 +931,12 @@ static void BuildPages() {
 		{ L"Update Rate", &s_set.logic, (int)std::size(s_logics), LogicText },
 		{ L"VSync", &s_set.vsync, 2, OnOff },
 		{ L"HDR", &s_set.hdr, 2, OnOff },
+#ifdef _WIN32
 		{ L"Renderer", &s_set.renderer, 3, RendererText, IT_RENDERER },
 		{ L"Anti-aliasing", &s_set.msaa, DLAA + 1, MsaaText, IT_MSAA, 12 },
+#else   // (one renderer each, Metal on macOS and Vulkan on Linux, and no DLAA, NVIDIA's for D3D12)
+		{ L"Anti-aliasing", &s_set.msaa, DLAA, MsaaText, IT_MSAA, 12 },
+#endif
 		{ L"Anisotropic Filtering", &s_set.anisotropy, ANISOTROPIES, AnisotropyText },
 		{ L"Draw Distance", &s_set.draw, DRAWS, DrawTimes },
 		{ L"Object Draw Distance", &s_set.objects, OBJECTS, ObjectTimes },
@@ -805,14 +982,22 @@ static void Fit() {
 	if (height == s_height) return;
 	s_height = height;
 	if (!s_window) return;
+#ifdef _WIN32
 	RECT rect = { 0, 0, s_width, s_height };
 	AdjustWindowRect(&rect, (DWORD)GetWindowLongW(s_window, GWL_STYLE), FALSE);
 	SetWindowPos(s_window, nullptr, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+#else
+	SDL_SetWindowSize(s_sdl, (int)(s_width / s_density + 0.5f), (int)(s_height / s_density + 0.5f));
+#endif
 }
 
 static void Redraw() {
 	Fit();
+#ifdef _WIN32
 	InvalidateRect(s_window, nullptr, FALSE);
+#else
+	s_dirty = true;
+#endif
 }
 
 // The mouse's sensitivity is typed: a click on its row (or Space) begins a number, the digits are its percent, Enter or
@@ -873,6 +1058,7 @@ static bool LoadFont() {
 		HANDLE search = FindFirstFileW((s_folder + L"hd\\" + names[page] + L"*.png").c_str(), &found);
 		if (search == INVALID_HANDLE_VALUE) return false;
 		FindClose(search);
+#ifdef _WIN32
 		Bitmap image((s_folder + L"hd\\" + found.cFileName).c_str());
 		int side = (int)image.GetWidth();
 		if (image.GetLastStatus() != Ok || side < 256 || side != (int)image.GetHeight() || (page && side != s_sheetSide)) return false;
@@ -885,6 +1071,19 @@ static bool LoadFont() {
 			for (int x = 0; x < side; x++) s_sheet[page][(size_t)y * side + x] = row[x * 4 + 3];
 		}
 		image.UnlockBits(&data);
+#else
+		uint32_t * bgra = nullptr;
+		UINT width = 0, height = 0;
+		if (!HostPngLoad((s_folder + L"hd\\" + found.cFileName).c_str(), &bgra, &width, &height)) return false;
+		int side = (int)width;
+		bool fits = side >= 256 && side == (int)height && !(page && side != s_sheetSide);
+		if (fits) {
+			s_sheet[page].resize((size_t)side * side);
+			for (size_t i = 0; i < (size_t)side * side; i++) s_sheet[page][i] = (BYTE)(bgra[i] >> 24);
+		}
+		free(bgra);
+		if (!fits) return false;
+#endif
 		s_sheetSide = side;
 	}
 	return true;
@@ -915,6 +1114,7 @@ static Face & FaceOf(int cell) {
 	return s_faces.back();
 }
 
+#ifdef _WIN32
 static HFONT WindowsFont(int cell) {
 	static std::vector<std::pair<int, HFONT>> fonts;
 	for (auto & f : fonts) if (f.first == cell) return f.second;
@@ -922,6 +1122,7 @@ static HFONT WindowsFont(int cell) {
 	fonts.push_back({ cell, font });
 	return font;
 }
+#endif
 
 static uint32_t Mix(uint32_t under, uint32_t over, int alpha) {   // alpha of 256
 	uint32_t rb = ((under & 0xFF00FF) * (256 - alpha) + (over & 0xFF00FF) * alpha) >> 8 & 0xFF00FF;
@@ -933,6 +1134,9 @@ static uint32_t Mix(uint32_t under, uint32_t over, int alpha) {   // alpha of 25
 // alpha is 0 (its width alone).
 static float Line(const std::wstring & text, float x, int y, int cell, uint32_t colour, int alpha) {
 	if (s_sheet[0].empty()) {
+#ifndef _WIN32
+		return 0;   // (never: the other systems' launcher does not start without hd's font)
+#else
 		HGDIOBJ before = SelectObject(s_memory, WindowsFont(cell));
 		SIZE size = {};
 		GetTextExtentPoint32W(s_memory, text.c_str(), (int)text.size(), &size);
@@ -944,6 +1148,7 @@ static float Line(const std::wstring & text, float x, int y, int cell, uint32_t 
 		}
 		SelectObject(s_memory, before);
 		return (float)size.cx;
+#endif
 	}
 	const Face & face = FaceOf(cell);
 	float texel = cell / 34.0f, unit = cell / (34 * 0.76f), pen = x;
@@ -1297,7 +1502,7 @@ static void Click(HWND window, const Hot & hot) {
 		s_padBefore = 0xFFFF;
 		break;
 	case A_SETUP: {
-		std::wstring disc = s_disc.empty() ? ChooseDisc(window) : s_disc;
+		std::wstring disc = s_disc.empty() ? ChooseDisc(window, false) : s_disc;
 		if (!disc.empty()) StartUnpack(window, disc, false);
 		break;
 	}
@@ -1305,13 +1510,18 @@ static void Click(HWND window, const Hot & hot) {
 }
 
 // A button of the mouse pressed while a key's box waits is its key
-static bool WaitMouse(UINT message, WPARAM wparam) {
+static bool WaitMouse(int key) {
 	if (s_waitRow < 0 || s_waitColumn >= 2) return false;
-	s_controlKeys[s_waitRow][s_waitColumn] = message == WM_MBUTTONDOWN ? VK_MBUTTON : message == WM_RBUTTONDOWN ? VK_RBUTTON :
-		message == WM_XBUTTONDOWN ? (GET_XBUTTON_WPARAM(wparam) == XBUTTON2 ? VK_XBUTTON2 : VK_XBUTTON1) : VK_LBUTTON;
+	s_controlKeys[s_waitRow][s_waitColumn] = key;
 	s_waitRow = -1;
 	return true;
 }
+#ifdef _WIN32
+static int MouseKey(UINT message, WPARAM wparam) {
+	return message == WM_MBUTTONDOWN ? VK_MBUTTON : message == WM_RBUTTONDOWN ? VK_RBUTTON :
+		message == WM_XBUTTONDOWN ? (GET_XBUTTON_WPARAM(wparam) == XBUTTON2 ? VK_XBUTTON2 : VK_XBUTTON1) : VK_LBUTTON;
+}
+#endif
 
 static void Key(HWND window, int key) {
 	if (s_waitRow >= 0) {   // the key for the box that waits; Esc leaves it
@@ -1580,7 +1790,7 @@ static void Play(HWND window) {
 	if (s_unpacking || s_playWhenEncoded) return;
 	if (!HaveGame()) {
 		std::wstring disc = FindDisc();
-		if (disc.empty()) disc = ChooseDisc(window);
+		if (disc.empty()) disc = ChooseDisc(window, true);
 		if (!disc.empty()) StartUnpack(window, disc, true);
 		return;
 	}
@@ -1604,6 +1814,20 @@ static void Play(HWND window) {
 		Redraw();
 		return;
 	}
+#ifndef _WIN32
+	std::string exe = Narrow((s_folder + L"jsrf").c_str()), folder = Narrow(s_folder.c_str());
+	if (chdir(folder.c_str())) {}
+	char * argv[] = { (char *)exe.c_str(), nullptr };
+	pid_t pid;
+	int error = posix_spawn(&pid, exe.c_str(), nullptr, nullptr, argv, environ);
+	if (error) {
+		std::wstring text = L"Could not start jsrf.\n\n" + Wide(strerror(error));
+		if (error == ENOENT) text += L"\n\njsrf is not beside the launcher.";
+		MessageBoxW(window, text.c_str(), L"Jet Set Radio Future", MB_ICONERROR);
+		return;
+	}
+	DestroyWindow(window);
+#else
 	std::wstring name = L"jsrf.exe";
 	std::wstring exe = s_folder + name;
 	STARTUPINFOW si = { sizeof si };
@@ -1622,6 +1846,7 @@ static void Play(HWND window) {
 	CloseHandle(pi.hThread);
 	CloseHandle(pi.hProcess);
 	DestroyWindow(window);
+#endif
 }
 
 // Whether the disc is unpacked, else the disc image beside the launcher
@@ -1630,6 +1855,58 @@ static void LookForGame() {
 	s_disc = s_haveGame ? L"" : FindDisc();
 }
 
+// What the threads post to the window: the custom music's and the unpacking's progress and ends
+static void Posted(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+	switch (message) {
+	case WM_MUSIC_PROGRESS:
+		s_musicProgress = (int)wparam;
+		Redraw();
+		break;
+	case WM_MUSIC_DONE: {
+		auto * failed = (std::vector<std::wstring> *)lparam;
+		s_musicFailed.insert(s_musicFailed.end(), failed->begin(), failed->end());
+		delete failed;
+		s_encoding = false;
+		Redraw();
+		if (s_playWhenEncoded) {
+			s_playWhenEncoded = false;
+			Play(window);
+		}
+		break;
+	}
+	case WM_UNPACK_PROGRESS:
+		s_progress = (int)wparam;
+		Redraw();
+		break;
+	case WM_UNPACK_DONE:
+		s_unpacking = false;
+		SetWindowTextW(window, L"Jet Set Radio Future");
+		LookForGame();
+		if (!lparam) {
+			GiveIcons(window);
+			FindMissions();
+			s_set.language = 0;
+			for (size_t i = 0; i < s_languagesHere.size(); i++) if (s_languagesHere[i] == 1) s_set.language = (int)i;
+			BuildPages();
+		}
+		Redraw();
+		if (lparam) MessageBoxW(window, (const wchar_t *)lparam, L"Jet Set Radio Future", MB_ICONERROR);
+		else if (s_playWhenUnpacked) Play(window);
+		break;
+	}
+}
+
+// The window is closing: the settings are written. False while the disc is unpacked, which finishes first, or
+// game.partial is left half written.
+static bool Closing() {
+	if (s_unpacking) return false;
+	Options o;
+	int start;
+	Save(o, start);
+	return true;
+}
+
+#ifdef _WIN32
 static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
 	switch (message) {
 	case WM_PAINT: {
@@ -1660,12 +1937,12 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 		return 0;
 	case WM_MBUTTONDOWN:
 	case WM_XBUTTONDOWN:
-		if (!WaitMouse(message, wparam)) break;
+		if (!WaitMouse(MouseKey(message, wparam))) break;
 		Redraw();
 		return message == WM_XBUTTONDOWN ? TRUE : 0;
 	case WM_LBUTTONDOWN:
 	case WM_LBUTTONDBLCLK:
-		if (WaitMouse(message, wparam)) { Redraw(); return 0; }
+		if (WaitMouse(MouseKey(message, wparam))) { Redraw(); return 0; }
 		s_mouseX = (short)LOWORD(lparam) / s_scale, s_mouseY = (short)HIWORD(lparam) / s_scale;
 		FindHover();
 		Click(window, s_hover);
@@ -1676,7 +1953,7 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 		s_dragging = false;
 		return 0;
 	case WM_RBUTTONDOWN:   // a key's box: no key
-		if (WaitMouse(message, wparam)) { Redraw(); return 0; }
+		if (WaitMouse(MouseKey(message, wparam))) { Redraw(); return 0; }
 		if (s_hover.action == A_CELL && s_hover.b < 2) s_controlKeys[s_hover.a][s_hover.b] = 0;
 		s_waitRow = -1;
 		Redraw();
@@ -1703,62 +1980,30 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 		return 0;
 	}
 	case WM_MUSIC_PROGRESS:
-		s_musicProgress = (int)wparam;
-		Redraw();
-		return 0;
-	case WM_MUSIC_DONE: {
-		auto * failed = (std::vector<std::wstring> *)lparam;
-		s_musicFailed.insert(s_musicFailed.end(), failed->begin(), failed->end());
-		delete failed;
-		s_encoding = false;
-		Redraw();
-		if (s_playWhenEncoded) {
-			s_playWhenEncoded = false;
-			Play(window);
-		}
-		return 0;
-	}
+	case WM_MUSIC_DONE:
 	case WM_UNPACK_PROGRESS:
-		s_progress = (int)wparam;
-		Redraw();
-		return 0;
 	case WM_UNPACK_DONE:
-		s_unpacking = false;
-		SetWindowTextW(window, L"Jet Set Radio Future");
-		LookForGame();
-		if (!lparam) {
-			GiveIcons(window);
-			FindMissions();
-			s_set.language = 0;
-			for (size_t i = 0; i < s_languagesHere.size(); i++) if (s_languagesHere[i] == 1) s_set.language = (int)i;
-			BuildPages();
-		}
-		Redraw();
-		if (lparam) MessageBoxW(window, (const wchar_t *)lparam, L"Jet Set Radio Future", MB_ICONERROR);
-		else if (s_playWhenUnpacked) Play(window);
+		Posted(window, message, wparam, lparam);
 		return 0;
-	case WM_CLOSE: {
-		if (s_unpacking) return 0;  // the unpack finishes first, or game.partial is left half written
-		Options o;
-		int start;
-		Save(o, start);
+	case WM_CLOSE:
+		if (!Closing()) return 0;
 		break;
-	}
 	case WM_DESTROY:
 		PostQuitMessage(0);
 		return 0;
 	}
 	return DefWindowProcW(window, message, wparam, lparam);
 }
+#endif
 
 // For looking at the window without opening it (as tools/test.py does the game): with JSRF_LAUNCHER_SHOT=file.png the
 // launcher draws itself into that file and ends. JSRF_LAUNCHER_VIEW="page list setup x y" picks what is drawn:
 // the page, the row whose list is open (-1 none), the no-disc screen (2: unpacking, 3: no disc image found;
 // 4: the pages, with the custom music being encoded),
 // and where the mouse is. JSRF_LAUNCHER_SCALE is the display's scale to draw at, in percent.
-static bool Shoot(HBITMAP bitmap) {
-	wchar_t path[MAX_PATH], view[64];
-	if (!GetEnvironmentVariableW(L"JSRF_LAUNCHER_SHOT", path, MAX_PATH)) return false;
+static bool ShotDraw() {
+	wchar_t view[64];
+	if (!GetEnvironmentVariableW(L"JSRF_LAUNCHER_SHOT", nullptr, 0)) return false;
 	int page = 0, list = -1, setup = 0, x = -1, y = -1;
 	if (GetEnvironmentVariableW(L"JSRF_LAUNCHER_VIEW", view, 64)) swscanf(view, L"%d %d %d %d %d", &page, &list, &setup, &x, &y);
 	BuildPages();
@@ -1774,6 +2019,13 @@ static bool Shoot(HBITMAP bitmap) {
 		FindHover();
 		if (pass == 0 && list >= 0 && list < (int)Items().size()) OpenDrop(list);
 	}
+	return true;
+}
+
+#ifdef _WIN32
+static bool Shoot(HBITMAP bitmap) {
+	wchar_t path[MAX_PATH];
+	if (!GetEnvironmentVariableW(L"JSRF_LAUNCHER_SHOT", path, MAX_PATH) || !ShotDraw()) return false;
 	Bitmap whole(bitmap, nullptr);
 	Bitmap & image = *whole.Clone(0, 0, s_width, s_height, PixelFormat32bppRGB);   // the bitmap is as tall as the tallest page (the launcher ends here)
 	UINT count = 0, size = 0;
@@ -1859,3 +2111,256 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *, int show) {
 	}
 	return 0;
 }
+
+#else  // !_WIN32: SDL's window
+
+static bool Shoot() {
+	wchar_t path[MAX_PATH];
+	if (!GetEnvironmentVariableW(L"JSRF_LAUNCHER_SHOT", path, MAX_PATH) || !ShotDraw()) return true;
+	std::vector<uint32_t> opaque(s_pixels, s_pixels + (size_t)s_width * s_height);
+	for (uint32_t & pixel : opaque) pixel |= 0xFF000000;
+	HostPngSave(path, opaque.data(), (UINT)s_width, (UINT)s_height, true);
+	return true;
+}
+
+#ifdef __APPLE__
+// A Jet2 downloaded and unpacked is in quarantine: macOS asks once whether Jet2.app may open (Open Anyway, in Privacy &
+// Security), and until then it runs it from a copy of its own in a random folder (App Translocation), where nothing
+// is beside it. Once it runs, the launcher takes the quarantine off its own folder: off the game, which it starts and
+// which macOS would refuse, and off its libraries. A launcher run as a translocated copy does so to the folder it was
+// copied from, opens that one and ends.
+static void Unquarantine(const fs::path & folder) {
+	std::error_code error;
+	for (auto & entry : fs::directory_iterator(folder, error)) {
+		std::string name = entry.path().filename().string();
+		if (name == "game" || name == "game.partial" || name == "save" || name == "custom") continue;   // (none of them is run)
+		removexattr(entry.path().c_str(), "com.apple.quarantine", XATTR_NOFOLLOW);
+		if (entry.is_directory(error))
+			for (auto & inner : fs::recursive_directory_iterator(entry.path(), error))
+				removexattr(inner.path().c_str(), "com.apple.quarantine", XATTR_NOFOLLOW);
+	}
+}
+
+// true when the original was opened and this copy is to end
+static bool LeaveTranslocation() {
+	CFURLRef bundle = CFBundleCopyBundleURL(CFBundleGetMainBundle());
+	if (!bundle) return false;
+	char path[4096] = "";
+	CFURLGetFileSystemRepresentation(bundle, true, (UInt8 *)path, sizeof path);
+	bool moved = false;
+	if (strstr(path, "/AppTranslocation/")) {
+		void * security = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY);
+		auto original = security ? (CFURLRef (*)(CFURLRef, CFErrorRef *))dlsym(security, "SecTranslocateCreateOriginalPathForURL") : nullptr;
+		if (CFURLRef from = original ? original(bundle, nullptr) : nullptr) {
+			char app[4096] = "";
+			CFURLGetFileSystemRepresentation(from, true, (UInt8 *)app, sizeof app);
+			CFRelease(from);
+			Unquarantine(fs::path(app).parent_path());
+			char open[] = "/usr/bin/open", n[] = "-n";
+			char * argv[] = { open, n, app, nullptr };
+			pid_t pid;
+			moved = !posix_spawn(&pid, open, nullptr, nullptr, argv, environ);
+		}
+	}
+	CFRelease(bundle);
+	return moved;
+}
+#endif
+
+static float MouseUnit(float x) { return x * s_density / s_scale; }
+
+static void Frame(SDL_Renderer * renderer, SDL_Texture *& texture) {
+	if (!s_dirty) return;
+	s_dirty = false;
+	Render();
+	if (!texture || texture->w != s_width || texture->h < s_height) {
+		if (texture) SDL_DestroyTexture(texture);
+		texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, s_width, s_height);
+	}
+	SDL_Rect part = { 0, 0, s_width, s_height };
+	SDL_UpdateTexture(texture, &part, s_pixels, s_width * 4);
+	SDL_FRect from = { 0, 0, (float)s_width, (float)s_height };
+	SDL_RenderTexture(renderer, texture, &from, nullptr);
+	SDL_RenderPresent(renderer);
+	FindHover();   // what was drawn may have moved under the mouse
+}
+
+int main(int, char **) {
+	SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+	if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS)) {
+		fprintf(stderr, "launcher: SDL could not start: %s\n", SDL_GetError());
+		return 1;
+	}
+	s_folder = Folder();
+#ifdef __APPLE__
+	if (LeaveTranslocation()) return 0;
+	Unquarantine(fs::path(Narrow(s_folder.c_str())));
+#endif
+	s_posted = SDL_RegisterEvents(1);
+	// for tests (tools/test.py's way): JSRF_LAUNCHER_UNPACK=image unpacks it beside the launcher, says why it failed if
+	// it did, and ends
+	wchar_t image[MAX_PATH];
+	if (GetEnvironmentVariableW(L"JSRF_LAUNCHER_UNPACK", image, MAX_PATH)) {
+		const wchar_t * error = Unpack(image, nullptr);
+		if (error) fprintf(stderr, "launcher: %s\n", Utf8(error).c_str());
+		return error ? 1 : 0;
+	}
+	bool shooting = GetEnvironmentVariableW(L"JSRF_LAUNCHER_SHOT", nullptr, 0) != 0;
+	if (!LoadFont()) {
+		MessageBoxW(nullptr, L"The hd folder is not beside the launcher. Unpack the whole release again.", L"Jet Set Radio Future", MB_ICONERROR);
+		return 1;
+	}
+
+	std::vector<std::pair<int, int>> modes;
+	int count = 0;
+	SDL_DisplayMode ** list = SDL_GetFullscreenDisplayModes(SDL_GetPrimaryDisplay(), &count);
+	for (int i = 0; list && i < count; i++) {
+		float density = list[i]->pixel_density > 0 ? list[i]->pixel_density : 1.0f;
+		int width = (int)(list[i]->w * density + 0.5f), height = (int)(list[i]->h * density + 0.5f);
+		if (width >= 640 && height >= 480) s_modes.push_back({ width, height });
+	}
+	SDL_free(list);
+	s_modes.push_back({ GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) });
+	s_modes.push_back({ 640, 480 });
+	std::sort(s_modes.begin(), s_modes.end());
+	s_modes.erase(std::unique(s_modes.begin(), s_modes.end()), s_modes.end());
+	FindMissions();
+	Options o = Read();
+	if (!o.width) {
+		o.width = GetSystemMetrics(SM_CXSCREEN);
+		o.height = GetSystemMetrics(SM_CYSCREEN);
+	}
+	LoadSettings(o);
+	BuildPages();
+	LookForGame();
+
+	// the window: hidden until its size is known, at the desktop's scale and half as large again, as far as there is room
+	s_sdl = SDL_CreateWindow("Jet Set Radio Future", (int)W, 400, SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+	if (!s_sdl) {
+		fprintf(stderr, "launcher: no window: %s\n", SDL_GetError());
+		return 1;
+	}
+	s_window = (HWND)s_sdl;
+	s_density = SDL_GetWindowPixelDensity(s_sdl);
+	if (s_density <= 0) s_density = 1;
+	float display = SDL_GetWindowDisplayScale(s_sdl);
+	s_scale = (display > 0 ? display : 1) * 1.5f;
+	float most = 0;
+	for (int page = 0; page < PAGES; page++) most = (std::max)(most, WindowHeight(BoxHeight(page, false)));
+	SDL_Rect usable;
+	if (SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(s_sdl), &usable))
+		s_scale = (std::min)(s_scale, (std::min)(usable.w * s_density * 0.95f / W, usable.h * s_density * 0.85f / most));
+	wchar_t percent[16];
+	if (shooting && GetEnvironmentVariableW(L"JSRF_LAUNCHER_SCALE", percent, 16)) s_scale = _wtoi(percent) / 100.0f;
+	int tallest = (int)(most * s_scale + 0.5f) + 1;
+	s_width = (int)(W * s_scale + 0.5f);
+	s_pixels = (uint32_t *)calloc((size_t)s_width * tallest, 4);
+	Fit();
+	SDL_SetWindowSize(s_sdl, (int)(s_width / s_density + 0.5f), (int)(s_height / s_density + 0.5f));
+	if (shooting) return Shoot() ? 0 : 1;
+	SDL_SetWindowPosition(s_sdl, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+	SDL_Renderer * renderer = SDL_CreateRenderer(s_sdl, nullptr);
+	if (!renderer) {
+		fprintf(stderr, "launcher: no renderer: %s\n", SDL_GetError());
+		return 1;
+	}
+	SDL_Texture * texture = nullptr;
+	GiveIcons(s_window);
+	pads::Start();
+	StartMusic(s_window);   // the custom music's songs the cache lacks, from now, whatever the setting (one turned on later finds them done)
+	SDL_ShowWindow(s_sdl);
+	SDL_RaiseWindow(s_sdl);
+
+	Uint64 padNext = 0;
+	while (!s_closed) {
+		SDL_Event event;
+		Uint64 now = SDL_GetTicks();
+		if (now >= padNext) {
+			Pad(s_window);
+			padNext = now + 33;
+		}
+		Frame(renderer, texture);
+		if (!SDL_WaitEventTimeout(&event, (Sint32)(padNext > now ? padNext - now : 1))) continue;
+		do {
+			switch (event.type) {
+			case SDL_EVENT_QUIT:
+			case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+				if (Closing()) s_closed = true;
+				break;
+			case SDL_EVENT_WINDOW_EXPOSED:
+			case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+				s_dirty = true;
+				break;
+			case SDL_EVENT_MOUSE_MOTION:
+				s_mouseX = MouseUnit(event.motion.x), s_mouseY = MouseUnit(event.motion.y);
+				if (s_dragging) DragScroll(), Redraw();
+				FindHover();
+				break;
+			case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+				s_mouseX = s_mouseY = -1;
+				FindHover();
+				break;
+			case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+				s_mouseX = MouseUnit(event.button.x), s_mouseY = MouseUnit(event.button.y);
+				int button = event.button.button;
+				int key = button == SDL_BUTTON_LEFT ? VK_LBUTTON : button == SDL_BUTTON_RIGHT ? VK_RBUTTON : button == SDL_BUTTON_MIDDLE ? VK_MBUTTON
+				          : button == SDL_BUTTON_X1 ? VK_XBUTTON1 : VK_XBUTTON2;
+				if (WaitMouse(key)) { Redraw(); break; }
+				if (button == SDL_BUTTON_LEFT) {
+					FindHover();
+					Click(s_window, s_hover);
+				} else if (button == SDL_BUTTON_RIGHT) {   // a key's box: no key
+					if (s_hover.action == A_CELL && s_hover.b < 2) s_controlKeys[s_hover.a][s_hover.b] = 0;
+					s_waitRow = -1;
+				}
+				Redraw();
+				break;
+			}
+			case SDL_EVENT_MOUSE_BUTTON_UP:
+				if (event.button.button == SDL_BUTTON_LEFT) {
+					if (s_dragging) ReleaseCapture();
+					s_dragging = false;
+				}
+				break;
+			case SDL_EVENT_MOUSE_WHEEL:
+				if (s_drop >= 0) {
+					s_dropScroll -= (int)(event.wheel.y * 3);
+					Redraw();
+				}
+				break;
+			case SDL_EVENT_KEY_DOWN: {
+				int key = KeyOf(event.key);
+				if (key) Key(s_window, key);
+				Redraw();
+				break;
+			}
+			case SDL_EVENT_DROP_FILE:
+				if (event.drop.data) {
+					if (HaveGame()) MessageBoxW(s_window, L"The game is already unpacked. Press Play.", L"Jet Set Radio Future", MB_OK);
+					else StartUnpack(s_window, Wide(event.drop.data), false);
+				}
+				break;
+			default:
+				if (event.type == s_posted) {
+					UINT message = (UINT)event.user.code;
+					if (message == WM_CLOSE) {
+						if (Closing()) s_closed = true;
+					} else if (message == WM_DISC_CHOSEN) {
+						std::wstring * disc = (std::wstring *)event.user.data2;
+						if (!HaveGame()) StartUnpack(s_window, *disc, event.user.data1 != nullptr);
+						delete disc;
+					} else {
+						Posted(s_window, message, (WPARAM)(intptr_t)event.user.data1, (LPARAM)(intptr_t)event.user.data2);
+					}
+				}
+				break;
+			}
+		} while (!s_closed && SDL_PollEvent(&event));
+	}
+	if (texture) SDL_DestroyTexture(texture);
+	SDL_DestroyRenderer(renderer);
+	SDL_DestroyWindow(s_sdl);
+	SDL_Quit();
+	return 0;
+}
+#endif

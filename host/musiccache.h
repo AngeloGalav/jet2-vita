@@ -52,12 +52,19 @@ struct Source {
 	bool Open(const fs::path & path) {
 		std::wstring ext = path.extension().wstring();
 		for (auto & c : ext) c = (wchar_t)towlower(c);
+#ifdef _WIN32
 		const wchar_t * name = path.c_str();
-		if (ext == L".wav" && drwav_init_file_w(&wav, name, nullptr)) {
+#define MUSICCACHE_OPEN(f) f##_w
+#else   // (the other systems' paths are UTF-8 already: the _w functions would take the C locale's)
+		std::string utf8 = path.string();
+		const char * name = utf8.c_str();
+#define MUSICCACHE_OPEN(f) f
+#endif
+		if (ext == L".wav" && MUSICCACHE_OPEN(drwav_init_file)(&wav, name, nullptr)) {
 			kind = 1; channels = wav.channels; rate = wav.sampleRate;
-		} else if (ext == L".flac" && (flac = drflac_open_file_w(name, nullptr)) != nullptr) {
+		} else if (ext == L".flac" && (flac = MUSICCACHE_OPEN(drflac_open_file)(name, nullptr)) != nullptr) {
 			kind = 2; channels = flac->channels; rate = flac->sampleRate;
-		} else if (ext == L".mp3" && drmp3_init_file_w(&mp3, name, nullptr)) {
+		} else if (ext == L".mp3" && MUSICCACHE_OPEN(drmp3_init_file)(&mp3, name, nullptr)) {
 			kind = 3; channels = mp3.channels; rate = mp3.sampleRate;
 		}
 		return kind && channels >= 1 && rate >= 1000 && rate <= 384000;
@@ -225,7 +232,7 @@ bool Encode(const fs::path & path, const fs::path & dest, std::atomic<long long>
 		bool resample = source.rate != 44100;
 		if (resample) resampler.Init(source.rate);
 		if (pass == 1) {
-			file = enc.file = _wfopen(dest.c_str(), L"wb");
+			file = enc.file = _wfopen(dest.wstring().c_str(), L"wb");
 			if (!file) {
 				source.Close();
 				return false;
@@ -349,7 +356,7 @@ bool Ready(const SongFile & song) {
 bool Prepare(const SongFile & song, std::atomic<long long> * progress = nullptr) {
 	std::error_code e;
 	fs::create_directories(song.cached.parent_path(), e);
-	SetFileAttributesW(song.cached.parent_path().c_str(), FILE_ATTRIBUTE_HIDDEN);
+	SetFileAttributesW(song.cached.parent_path().wstring().c_str(), FILE_ATTRIBUTE_HIDDEN);
 	fs::path temp = song.cached;
 	temp += L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
 	if (!Encode(song.source, temp, progress)) {

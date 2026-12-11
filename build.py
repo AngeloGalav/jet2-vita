@@ -853,7 +853,8 @@ def link_posix(env, target, objs):
         inputs = [*hosts, str(out / 'real.o'), commons, *objs]
         defsym = lambda name, to: f'-Wl,-alias,{to},{name}'
     else:
-        link = [*clang, '-fuse-ld=lld', '-static-libstdc++', '-o', str(exe), '-Wl,--allow-multiple-definition', '-Wl,--error-limit=0', '-Wl,--no-demangle',
+        # (the libraries a release has beside the program, SDL3, are found there first: -rpath $ORIGIN)
+        link = [*clang, '-fuse-ld=lld', '-static-libstdc++', '-o', str(exe), '-Wl,-rpath,$ORIGIN', '-Wl,--allow-multiple-definition', '-Wl,--error-limit=0', '-Wl,--no-demangle',
                 *[f'-Wl,--wrap={n}' for n in ('malloc', 'free', 'calloc', 'realloc')]]
         libs = ['-lSDL3', '-lvulkan', '-lssl', '-lcrypto', '-lm']
         inputs = [*hosts, str(out / 'commons.o'), *objs]
@@ -931,6 +932,34 @@ def link_posix(env, target, objs):
     else:
         shutil.copy2(PORT / '.local/dxc-linux/lib/libdxcompiler.so', PORT / 'libdxcompiler.so')
     print(f'linked {exe.name}, {len(extra)} aliases, {len(missing)} stubbed')
+    if not COVER:
+        build_posix_launcher(target, out, clang)
+
+
+def build_posix_launcher(target, out, clang):
+    """Jet2, the launcher, in the repository root: launcher/launcher.cpp as SDL's window, over host/posix's kernel (its threads and
+    files), pads and PNG files, as the game's host has them."""
+    mac = target == DARWIN
+    flags = [*clang, '-c', '-g', '-O2', '-fPIC', '-std=c++20', '-fms-extensions', '-fdeclspec', '-w', '-DNOMINMAX', '-DUNICODE',
+             '-DJET_WIDE', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *arm64_includes(target), f'-I{HOST / "posix"}',
+             f'-I{HOST}', *([f'-I{BREW / "include"}'] if mac else [])]
+    objs = []
+    for src in [PORT / 'launcher/launcher.cpp', HOST / 'posix/kernel.cpp', HOST / 'posix/pads.cpp', HOST / 'posix/png.cpp']:
+        obj = out / f'launcher_{src.stem}.o'
+        r = subprocess.run([*flags, '-o', str(obj), str(src)], capture_output=True, text=True, errors='replace')
+        if r.returncode:
+            sys.exit(f'{src.name}:\n' + (r.stdout + r.stderr)[-6000:])
+        objs.append(str(obj))
+    if mac:
+        link = [*clang, f'--ld-path={tool("ld64.lld")}', '-o', str(PORT / 'Jet2'), *objs, f'-L{BREW / "lib"}',
+                f'-Wl,-rpath,{BREW / "lib"}', '-Wl,-rpath,@executable_path', '-Wl,-rpath,@executable_path/../Frameworks', '-lSDL3',
+                '-framework', 'CoreFoundation']
+    else:
+        link = [*clang, '-fuse-ld=lld', '-static-libstdc++', '-o', str(PORT / 'Jet2'), *objs, "-Wl,-rpath,$ORIGIN", '-lSDL3', '-lpthread']
+    r = subprocess.run(link, capture_output=True, text=True, errors='replace')
+    if r.returncode:
+        sys.exit('launcher:\n' + r.stderr[-6000:])
+    print('linked launcher')
 
 
 def stub_args(name):
