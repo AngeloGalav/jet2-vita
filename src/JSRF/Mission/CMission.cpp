@@ -32,6 +32,7 @@ wait for RebuildSlotTables, and the command runners behind them for the
 constructor.
 */
 
+#include <stdio.h>   // sprintf (JSRF_BLOCKING's mission file name)
 #include <string.h>
 #include "../Stage/CSysTagManager.hpp"
 #include "CMission.hpp"
@@ -9858,7 +9859,7 @@ void CMission::RunCmds() {
 					char path[64];
 				// (the name as FileManager's readMissionBin makes it, a digit each: 925 is mission 25)
 				UINT c = g_lpActMan->GetGlobal(eGLOBAL_CHAPTER), m = (UINT)exit->args[0].i;
-				snprintf(path, sizeof path, "D:\\Media\\Mission\\mssn%u%u%u%u.bin", c / 10 % 10, c % 10, m / 10 % 10, m % 10);
+				sprintf(path, "D:\\Media\\Mission\\mssn%u%u%u%u.bin", c / 10 % 10, c % 10, m / 10 % 10, m % 10);
 				if (!HostDiscFileExists(path)) {
 					HostLog("blocking command %u not forced: its ending goes to %s, which the disc does not have", forced, path);
 					forced = (UINT)-1;
