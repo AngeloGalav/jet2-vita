@@ -3,7 +3,8 @@
 ### Not an emulator. Not a recompilation. A source port.
 
 [Jet2Decomp](https://github.com/2Jet2Set/Jet2Decomp) is Jet Set Radio Future decompiled: all 7,735 functions, linking back into
-the retail Xbox executable byte for byte. Jet2 compiles that source into a native 64-bit Windows game.
+the retail Xbox executable byte for byte. Jet2 compiles that source into a native 64-bit game for Windows, macOS
+(Apple silicon) and Linux.
 
 **[⬇ Download the latest release](https://github.com/2Jet2Set/Jet2/releases)** · bring your own ISO · press Play
 
@@ -19,7 +20,7 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 - **The Xbox sound chip, emulated.** The game's own DSP effects program runs on a DSP56300 interpreter.
 - **HDR**
 - **DLAA** (DLSS 4), 8x MSAA, 200% supersampling
-- **DirectX 11, DirectX 12, Vulkan**
+- **DirectX 11, DirectX 12, Vulkan**, and **Metal** on macOS
 - **4x draw distance**, any resolution, widescreen
 - **HD font, HUD and menus**, redrawn from the original pixels
 - **Custom music.** Your own songs play on the radio.
@@ -32,10 +33,17 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 2. Drop your Jet Set Radio Future ISO in the folder.
 3. Run `launcher.exe`. Press **Play**.
 
+**macOS** (Apple silicon, macOS 27 or newer): unzip the `macos` zip and open **Jet2.app**. The first time, macOS says it
+can't check Jet2 for malware: open **System Settings → Privacy & Security** and press **Open Anyway** beside Jet2. Then
+drop your ISO on the window, or click it to pick the ISO.
+
+**Linux and Steam Deck:** unpack the `linux` archive and run **Jet2** in the `Jet2` folder (on the Deck, in Desktop Mode).
+Everything it needs is in the folder; it needs glibc 2.43 or newer: SteamOS 3.9, or a 2026 distribution.
+
 
 ## Custom music
 
-Put songs (`.mp3`, `.flac` or `.wav`) in a `custom/music` folder beside `jsrf.exe`. They play on the radio with the game's own. **N** or a click of the right stick skips a song.
+Put songs (`.mp3`, `.flac` or `.wav`) in the `custom/music` folder beside the game. They play on the radio with the game's own. **N** or a click of the right stick skips a song.
 
 
 ## Multiplayer
@@ -50,4 +58,4 @@ Graffiti you spray stays yours on the server after you leave, until someone spra
 
 ## Reporting a problem
 
-Send `jsrf.log` from beside `jsrf.exe`. After a crash, send the `-crashed` log from the `logs` folder and the `.dmp` beside it.
+Send `jsrf.log` from beside the game (`jsrf.exe`, or `jsrf` on macOS and Linux). After a crash, send the `-crashed` log from the `logs` folder and the `.dmp` beside it.
