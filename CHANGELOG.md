@@ -8,6 +8,8 @@
 - The launcher is one fixed size with larger text, and its Game page has **Music Volume**, **Effect Volume** and **Music Shuffle**. They are the same settings as in the game's menus.
 - **F10** saves the next 90 frames to the `reports` folder, for problems that only show in motion. F12 reports list more about each texture.
 - The game's maths no longer copies the Xbox CPU's rough reciprocals and square roots.
+- The game is now `Jet2.exe` (`Jet2` on macOS and Linux) and the launcher is `launcher` everywhere. Updating on Windows removes the old `jsrf.exe`.
+- Every build has Online.
 
 ## v0.8.7 (2026-12-09)
 
