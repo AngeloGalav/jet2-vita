@@ -42,8 +42,7 @@
 // them from .local/online.txt (server= and serverkey= lines, as in jsrf.ini) and a build without that file has none,
 // so its Online shows only when jsrf.ini names a server.
 #ifndef MOTHER_SERVER
-#define MOTHER_SERVER ""
-#define MOTHER_KEY ""
+#error "every build is online: build.py gives MOTHER_SERVER and MOTHER_KEY from .local/online.txt"
 #endif
 
 using namespace wire;

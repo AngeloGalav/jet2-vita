@@ -33,11 +33,11 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 2. Drop your Jet Set Radio Future ISO in the folder.
 3. Run `launcher.exe`. Press **Play**.
 
-**macOS** (Apple silicon, macOS 27 or newer): unpack the `macos` archive and open **Jet2.app**. The first time, macOS says it
+**macOS** (Apple silicon, macOS 27 or newer): unpack the `macos` archive and open **launcher**. The first time, macOS says it
 can't check Jet2 for malware: open **System Settings → Privacy & Security** and press **Open Anyway** beside Jet2. Then
 drop your ISO on the window, or click it to pick the ISO.
 
-**Linux and Steam Deck:** unpack the `linux` archive and run **Jet2** in the `Jet2` folder (on the Deck, in Desktop Mode).
+**Linux and Steam Deck:** unpack the `linux` archive and run **launcher** in the `Jet2` folder (on the Deck, in Desktop Mode).
 Everything it needs is in the folder; it needs glibc 2.38 or newer: SteamOS 3.5, Ubuntu 24.04, Debian 13, Fedora 39 or later.
 
 
@@ -58,4 +58,4 @@ Graffiti you spray stays yours on the server after you leave, until someone spra
 
 ## Reporting a problem
 
-Send `jsrf.log` from beside the game (`jsrf.exe`, or `jsrf` on macOS and Linux). After a crash, send the `-crashed` log from the `logs` folder and the `.dmp` beside it.
+Send `jsrf.log` from beside the game (`Jet2.exe`, or `Jet2` on macOS and Linux). After a crash, send the `-crashed` log from the `logs` folder and the `.dmp` beside it.

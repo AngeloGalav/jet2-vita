@@ -83,7 +83,7 @@ Samples of an animation at a fractional frame are fine: the model code interpola
 
 `python tools/tickbuild.py` builds the Modern game one caller at a time (it waits for other passes' builds) and
 prints the failing units with their errors. Your files must compile. Errors in files that are not yours, a link error
-because `jsrf.exe` is in use, and anything in `host/` are not yours: ignore them. Build after each few files rather
+because `Jet2.exe` is in use, and anything in `host/` are not yours: ignore them. Build after each few files rather
 than once at the end. A build takes from 20 seconds to a few minutes.
 
 Before you finish, re-read each converted Exec once asking: at g_step == 1 and g_frame TRUE, is this the same

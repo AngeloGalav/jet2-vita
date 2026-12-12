@@ -1,13 +1,12 @@
 """A release of the game for one system, from what build.py made in the repository root, with every library it needs
 in it: the player unpacks it, adds the disc image and plays, and installs nothing.
 
-  python tools/package.py windows --hd PATH   dist/Jet2-vV-windows.zip: launcher.exe, jsrf.exe (the --wide build's
-                                              jsrf_wide.exe, if there is one, else jsrf.exe), the DLLs
-  python tools/package.py linux --hd PATH     dist/Jet2-vV-linux.tar.gz: Jet2 (the launcher), jsrf, libSDL3.so.0 and
-                                              libdxcompiler.so beside it (jsrf and Jet2 look beside themselves first),
+  python tools/package.py windows --hd PATH   dist/Jet2-vV-windows.zip: launcher.exe, Jet2.exe (the game), the DLLs
+  python tools/package.py linux --hd PATH     dist/Jet2-vV-linux.tar.gz: launcher, Jet2 (the game), libSDL3.so.0 and
+                                              libdxcompiler.so beside it (both look beside themselves first),
                                               SDL3 the portable one tools/sdl3_linux.py builds; refused unless every
                                               file runs on glibc 2.38 and links only what every system has
-  python3 tools/package.py macos --hd PATH    dist/Jet2-vV-macos.tar.gz: Jet2.app (the launcher), jsrf, and the
+  python3 tools/package.py macos --hd PATH    dist/Jet2-vV-macos.tar.gz: launcher.app, Jet2 (the game), and the
                                               libraries Homebrew gave the build (SDL3, libcrypto), libdxcompiler.dylib,
                                               their names made @rpath ones and every file signed again (ad hoc)
 
@@ -48,8 +47,7 @@ def fresh(name):
 def windows(hd):
     name = f'Jet2-v{VERSION}-windows'
     folder = fresh(name)
-    game = PORT / 'jsrf_wide.exe' if (PORT / 'jsrf_wide.exe').exists() else PORT / 'jsrf.exe'
-    shutil.copy2(game, folder / 'jsrf.exe')
+    shutil.copy2(PORT / 'Jet2.exe', folder / 'Jet2.exe')
     shutil.copy2(PORT / 'launcher.exe', folder / 'launcher.exe')
     for dll in ('dxcompiler.dll', 'dxil.dll', 'nvngx_dlss.dll'):
         if (PORT / dll).exists():
@@ -66,8 +64,8 @@ def linux(hd):
     name = f'Jet2-v{VERSION}-linux'
     folder = fresh(name) / 'Jet2'
     folder.mkdir()
-    shutil.copy2(PORT / 'jsrf_wide', folder / 'jsrf')
     shutil.copy2(PORT / 'Jet2', folder / 'Jet2')
+    shutil.copy2(PORT / 'launcher', folder / 'launcher')
     shutil.copy2(PORT / 'libdxcompiler.so', folder / 'libdxcompiler.so')
     # SDL3 as SDL builds it by default (tools/sdl3_linux.py), not Ubuntu's: Ubuntu's links X11, Wayland, PulseAudio,
     # ALSA, libdecor and a dozen more outright, and will not load where any one is missing (libXss on a stock Ubuntu
@@ -82,7 +80,7 @@ def linux(hd):
 
     def mode(info):
         # the programs runnable, whatever Windows' file system said of them
-        info.mode = 0o755 if info.isdir() or info.name.split('/')[-1] in ('Jet2', 'jsrf') else 0o644
+        info.mode = 0o755 if info.isdir() or info.name.split('/')[-1] in ('Jet2', 'launcher') else 0o644
         info.uid = info.gid = 0
         info.uname = info.gname = ''
         return info
@@ -175,13 +173,13 @@ def macos(hd):
     name = f'Jet2-v{VERSION}-macos'
     folder = fresh(name) / 'Jet2'
     folder.mkdir()
-    app = folder / 'Jet2.app/Contents'
+    app = folder / 'launcher.app/Contents'
     (app / 'MacOS').mkdir(parents=True)
-    shutil.copy2(PORT / 'jsrf_wide', folder / 'jsrf')
-    shutil.copy2(PORT / 'Jet2', app / 'MacOS/Jet2')
+    shutil.copy2(PORT / 'Jet2', folder / 'Jet2')
+    shutil.copy2(PORT / 'launcher', app / 'MacOS/launcher')
     shutil.copy2(PORT / 'libdxcompiler.dylib', folder / 'libdxcompiler.dylib')
-    programs = [folder / 'jsrf', app / 'MacOS/Jet2']
-    # every Homebrew library they link, and those those link, beside jsrf, each by its @rpath name
+    programs = [folder / 'Jet2', app / 'MacOS/launcher']
+    # every Homebrew library they link, and those those link, beside Jet2, each by its @rpath name
     todo, have = list(programs), {}
     while todo:
         binary = todo.pop()
@@ -199,8 +197,8 @@ def macos(hd):
         for rpath in rpaths:
             if rpath.startswith('/opt/homebrew'):
                 run('install_name_tool', '-delete_rpath', rpath, str(binary))
-    # the launcher finds them three folders up, beside Jet2.app; jsrf and the libraries beside themselves
-    launcher = app / 'MacOS/Jet2'
+    # the launcher finds them three folders up, beside launcher.app; Jet2 and the libraries beside themselves
+    launcher = app / 'MacOS/launcher'
     if '@executable_path/../../..' not in run('otool', '-l', str(launcher)):
         run('install_name_tool', '-add_rpath', '@executable_path/../../..', str(launcher))
     for lib in have.values():
@@ -210,7 +208,7 @@ def macos(hd):
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleExecutable</key><string>Jet2</string>
+	<key>CFBundleExecutable</key><string>launcher</string>
 	<key>CFBundleIdentifier</key><string>io.github.2jet2set.jet2</string>
 	<key>CFBundleName</key><string>Jet2</string>
 	<key>CFBundleDisplayName</key><string>Jet2</string>
@@ -225,7 +223,7 @@ def macos(hd):
     common(folder, hd)
     for binary in [*have.values(), folder / 'libdxcompiler.dylib', *programs]:
         run('codesign', '--force', '--sign', '-', str(binary))
-    run('codesign', '--force', '--sign', '-', str(folder / 'Jet2.app'))
+    run('codesign', '--force', '--sign', '-', str(folder / 'launcher.app'))
     # (not a zip: the Windows launcher updates itself from the first .zip of the latest release, which is Windows' alone)
     out = DIST / f'{name}.tar.gz'
     out.unlink(missing_ok=True)

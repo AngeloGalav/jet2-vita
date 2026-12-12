@@ -1,5 +1,5 @@
 // Windows' numbers of the keys and SDL's, both ways: for the game's window (host/posix/window.cpp) and the launcher's
-// (launcher/launcher.cpp), which write and read the same numbers in jsrf.ini. A letter or a digit is the key that types
+// (launch/launcher.cpp), which write and read the same numbers in jsrf.ini. A letter or a digit is the key that types
 // it on the keyboard's layout, as on Windows (where the layout has no such key, the one in its place on an American
 // keyboard); every other key is the one in its place.
 #pragma once

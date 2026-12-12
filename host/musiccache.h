@@ -1,4 +1,4 @@
-// The custom music's cache, shared by the launcher (launcher/launcher.cpp), which encodes the songs, and the game
+// The custom music's cache, shared by the launcher (launch/launcher.cpp), which encodes the songs, and the game
 // (host/music.cpp), which plays what is encoded: each song in custom/music (.mp3, .flac, .wav, in folders too) is
 // decoded, brought to 44.1 kHz stereo and written as a 16-bit WAV into custom/music/.cache, which the game's ADX
 // player plays as it does its ADX songs (CRI's library reads WAV: ADXB_DecodeHeaderWav, src/CRI/adx_bwav.c). Not ADX:

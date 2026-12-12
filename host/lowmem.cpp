@@ -32,7 +32,7 @@ bool LetGo() {
 extern "C" void HostHoldLow() {
 #ifdef JET_WIDE
 	{
-	// the wide build (build.py --wide): the whole address range below 4 GB is held, so that nothing the game is handed
+	// the build with native pointers (build.py's own; not --ptr32): the whole address range below 4 GB is held, so that nothing the game is handed
 	// has an upper half of zero; a truncation to 32 bits is then a fault at once
 	MEMORY_BASIC_INFORMATION m;
 	for (char * p = (char *)0x10000; (unsigned long long)p < 0x100000000ull && VirtualQuery(p, &m, sizeof m); p = (char *)m.BaseAddress + m.RegionSize) {

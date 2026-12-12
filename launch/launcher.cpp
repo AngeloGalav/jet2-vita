@@ -1,5 +1,5 @@
 // launcher.exe: the game's settings in a window that looks like the game's own Settings screen (pages of them), written to
-// jsrf.ini, and Play, which starts jsrf.exe beside it, at the title or straight in
+// jsrf.ini, and Play, which starts Jet2.exe (the game) beside it, at the title or straight in
 // a stage (JSRF_START, see host/start.cpp). The first time, it unpacks the player's disc image into the game folder
 // beside it, which host/files.cpp reads as the disc. From its start it encodes, in the background, the songs of
 // custom/music the cache does not have yet (host/musiccache.h), the Play button filling as it goes; Play pressed before
@@ -250,7 +250,7 @@ static std::wstring Folder() {
 	std::wstring s = path;
 	s = s.substr(0, s.find_last_of(L"\\/") + 1);
 #ifdef __APPLE__
-	// the launcher is Jet2.app's program: the game, its disc and its settings are beside Jet2.app
+	// the launcher is launcher.app's program: the game, its disc and its settings are beside launcher.app
 	size_t app = s.rfind(L".app\\Contents\\MacOS\\");
 	if (app == std::wstring::npos) app = s.rfind(L".app/Contents/MacOS/");
 	if (app != std::wstring::npos && app + 20 == s.size()) s = s.substr(0, s.find_last_of(L"\\/", app) + 1);
@@ -746,6 +746,8 @@ static bool Download(const wchar_t * url, const std::wstring & path) {
 static bool Update() {
 	std::wstring self = s_folder + L"launcher.exe";
 	DeleteFileW((self + L".old").c_str());
+	// the game was jsrf.exe before 0.9.0: an update over such a folder leaves the old one, which nothing starts
+	if (GetFileAttributesW((s_folder + L"Jet2.exe").c_str()) != INVALID_FILE_ATTRIBUTES) DeleteFileW((s_folder + L"jsrf.exe").c_str());
 	int have[3];
 	if (!ParseVersion(JET2_VERSION, have)) return false;
 	// a pre-release (a VERSION with a suffix, as 0.9.0-native.1) never updates itself: it is not the line the latest
@@ -773,7 +775,7 @@ static bool Update() {
 	}
 	if (url.empty()) return false;
 	// the game holds its exes open while it runs
-	if (!Writable(s_folder + L"jsrf.exe")) return false;
+	if (!Writable(s_folder + L"Jet2.exe")) return false;
 
 	std::wstring wtag(tag.begin(), tag.end());
 	if (MessageBoxW(nullptr, (L"Jet2 " + wtag + L" is out (you have v" JET2_WVERSION L").\n\nInstall it now? Your saves and settings are kept.").c_str(),
@@ -1809,24 +1811,20 @@ static void Play(HWND window) {
 		return;
 	}
 #ifndef _WIN32
-	std::string exe = Narrow((s_folder + L"jsrf").c_str()), folder = Narrow(s_folder.c_str());
-	if (access(exe.c_str(), X_OK)) {   // (a build's own name for it, beside the launcher it built: a release has it as jsrf)
-		std::string built = exe + "_wide";
-		if (!access(built.c_str(), X_OK)) exe = built;
-	}
+	std::string exe = Narrow((s_folder + L"Jet2").c_str()), folder = Narrow(s_folder.c_str());
 	if (chdir(folder.c_str())) {}
 	char * argv[] = { (char *)exe.c_str(), nullptr };
 	pid_t pid;
 	int error = posix_spawn(&pid, exe.c_str(), nullptr, nullptr, argv, environ);
 	if (error) {
-		std::wstring text = L"Could not start jsrf.\n\n" + Wide(strerror(error));
-		if (error == ENOENT) text += L"\n\njsrf is not beside the launcher.";
+		std::wstring text = L"Could not start Jet2.\n\n" + Wide(strerror(error));
+		if (error == ENOENT) text += L"\n\nJet2 is not beside the launcher.";
 		MessageBoxW(window, text.c_str(), L"Jet Set Radio Future", MB_ICONERROR);
 		return;
 	}
 	DestroyWindow(window);
 #else
-	std::wstring name = L"jsrf.exe";
+	std::wstring name = L"Jet2.exe";
 	std::wstring exe = s_folder + name;
 	STARTUPINFOW si = { sizeof si };
 	PROCESS_INFORMATION pi;
@@ -2116,7 +2114,7 @@ static bool Shoot() {
 }
 
 #ifdef __APPLE__
-// A Jet2 downloaded and unpacked is in quarantine: macOS asks once whether Jet2.app may open (Open Anyway, in Privacy &
+// A Jet2 downloaded and unpacked is in quarantine: macOS asks once whether launcher.app may open (Open Anyway, in Privacy &
 // Security), and until then it runs it from a copy of its own in a random folder (App Translocation), where nothing
 // is beside it. Once it runs, the launcher takes the quarantine off its own folder: off the game, which it starts and
 // which macOS would refuse, and off its libraries. A launcher run as a translocated copy does so to the folder it was

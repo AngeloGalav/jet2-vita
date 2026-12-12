@@ -20,7 +20,7 @@
 //
 // Format, a line each, text:
 //   JET2 INPUT LOG 2 ("JET2PC INPUT LOG" before 0.5.2)
-//   version 0.3.8 / exe jsrf.exe <bytes> / recorded <date> / env JSRF_X=... / ini <a line of jsrf.ini>
+//   version 0.3.8 / exe Jet2.exe <bytes> / recorded <date> / env JSRF_X=... / ini <a line of jsrf.ini>
 //   file <path under save\> <bytes> <hex>
 //   start
 //   s <tick> <segment> <flow state>                                 a segment begins

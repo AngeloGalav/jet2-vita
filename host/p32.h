@@ -32,7 +32,7 @@ inline uint32_t P32Encode(const void * pointer) {
 	return p32_bad((void *)pointer);
 }
 #elif defined(JET_WIDE)
-// The wide builds (build.py --wide): the game's pointers are native, whole; nothing is converted
+// The builds with native pointers (build.py's own; not --ptr32): the game's pointers are native, whole; nothing is converted
 inline void * P32Decode(uintptr_t value) { return (void *)value; }
 inline uintptr_t P32Encode(const void * pointer) { return (uintptr_t)pointer; }
 extern "C" bool HostOwns(const void * address);   // host/posix/memory.cpp: is the address in memory the game's allocations were made of

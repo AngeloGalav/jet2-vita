@@ -1,7 +1,7 @@
 // The icon is the game's own title image, the 128x128 DXT1 picture in default.xbe's $$XTIMAGE section that the Xbox
 // dashboard shows beside the game's saves. A release carries nothing of the game: the picture comes from the player's
 // unpacked disc, and the launcher's window and the game's each make their icon of it as they start
-// (launcher/launcher.cpp, GiveIcons; host/window.cpp). It is never written into an executable.
+// (launch/launcher.cpp, GiveIcons; host/window.cpp). It is never written into an executable.
 #pragma once
 #include <windows.h>
 #include <math.h>

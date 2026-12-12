@@ -41,7 +41,7 @@ namespace {
 
 const size_t PIECE = 0x10000;
 #ifdef JET_WIDE
-// The wide build (build.py --wide, JET_WIDE): no arena. Each run of pieces is a mapping of its own, wherever the
+// The build with native pointers (build.py's own, JET_WIDE): no arena. Each run of pieces is a mapping of its own, wherever the
 // system puts it (above 4 GB, from the top of the address space down). Which pieces are the game's is two bitmaps
 // over the 47 bits of address (mapped when first used): one bit a piece that is taken, one at each run's first.
 const uint64_t PIECES = 1ull << (47 - 16);

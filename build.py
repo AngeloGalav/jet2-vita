@@ -1,6 +1,6 @@
 r"""Builds Jet Set Radio Future for Windows: the game, MUSASHI and CRI from Jet2's source (the Jet2Decomp submodule),
 compiled by the XDK's VC7 and MASM 6.15 with the flags Jet2 gives each unit, and the host layer in host/ in place of the Xbox
-libraries, linked with the current MSVC linker into jsrf.exe in the repository root. A library function the host does not define yet
+libraries, linked with the current MSVC linker into Jet2.exe in the repository root. A library function the host does not define yet
 gets a stub that reports its first call.
 
 src/ holds the port's own versions of files of Jet2's src, at the same paths. Jet2's tree is copied to build/src with
@@ -294,10 +294,10 @@ def x64_rewrite(rel, text, edits, fixes={}):
 
 def online_defines(prefix='/D'):
     """The defines of the online world's server (host/online.cpp), from .local/online.txt's server= and serverkey=
-    lines; none without the file. prefix: /D for cl and clang-cl, -D for clang (link_posix)."""
+    lines: every build has them, and none is made without the file. prefix: /D for cl and clang-cl, -D for clang (link_posix)."""
     path = PORT / '.local' / 'online.txt'
     if not path.exists():
-        return []
+        sys.exit('.local/online.txt is missing (server= and serverkey= of the online world): every build is online')
     lines = dict(l.strip().split('=', 1) for l in path.read_text().splitlines() if '=' in l)
     return [f'{prefix}MOTHER_SERVER="{lines.get("server", "")}"', f'{prefix}MOTHER_KEY="{lines.get("serverkey", "")}"']
 
@@ -426,10 +426,11 @@ CLANG_CL = [f'/clang:{f}' for f in (
     '-fno-strict-aliasing', '-fwrapv', '-fno-delete-null-pointer-checks', '-fno-strict-return', '-ffp-contract=off',
     '-fno-vectorize', '-fno-slp-vectorize', '-Wno-c++11-narrowing', '-Wno-incompatible-pointer-types',
     '-Wno-implicit-function-declaration', '-Wno-int-conversion', '-w')]
-# --wide: no __ptr32 anywhere (x64/wide/ptr32.h); its objects, host and link outputs are in build/wide, apart from the normal build's
+# The build: no __ptr32 anywhere (x64/wide/ptr32.h), native pointers; its objects, host and link outputs are in build/wide.
+# False with --ptr32, --clang or --based: the older builds that keep the game's pointers 32-bit, in build/ itself.
 WIDE = False
 # --cover (on a Mac): the game's units with clang's line coverage (tools/tour.py), in objects of their own, linked to
-# jsrf_cover beside jsrf_wide; the host's units are the same as the normal build's
+# Jet2_cover beside Jet2; the host's units are the same as the normal build's
 COVER = False
 COVER_FLAGS = ['-fprofile-instr-generate', '-fcoverage-mapping']
 OUT = BUILD
@@ -472,7 +473,7 @@ def posix_command(target, suffix, flags):
     """clang's command for a unit of the game on another system: the language as build.py's clang-cl has it for
     Windows, and VC7's flags of the unit (as x64_flags made them) in clang's words."""
     own = []
-    wide = [f'-I{X64_FUNCS / "wide"}'] if WIDE else []   # --wide: its ptr32.h is found before x64/include's
+    wide = [f'-I{X64_FUNCS / "wide"}'] if WIDE else []   # its ptr32.h is found before x64/include's
     for f in flags:
         own += {'/O2': ['-O2'], '/O1': ['-Os'], '/Ob0': ['-fno-inline'], '/Ob1': ['-finline-hint-functions'],
                 '/Zp4': ['-fpack-struct=4']}.get(f, [])
@@ -526,7 +527,7 @@ def compile_game(env, clang=False, based=False, target=None):
     xdk64_headers()
     include = [p for p in env.get('INCLUDE', '').split(';') if p and not re.search(r'[\\/](um|shared|winrt|cppwinrt)[\\/]?$', p)]
     # x64/include: the port's own headers for x64 (ptr32.h), searched first
-    # (--wide: x64/wide/ptr32.h in place of x64/include's)
+    # (WIDE: x64/wide/ptr32.h in place of x64/include's)
     wide_dir = [str(X64_FUNCS / 'wide')] if WIDE else []
     cl_env = dict(env, INCLUDE=';'.join(wide_dir + [str(X64_FUNCS / 'include')] + include + [str(XDK64)]), TMP=str(out), TEMP=str(out))
     own_headers = b''.join(f.read_bytes() for f in sorted([*(X64_FUNCS / 'include').glob('*'), *(X64_FUNCS / 'posix').glob('*')])) + (b''.join(f.read_bytes() for f in sorted((X64_FUNCS / 'wide').glob('*'))) if WIDE else b'')
@@ -560,7 +561,7 @@ def compile_game(env, clang=False, based=False, target=None):
         key = digest.hexdigest()
         if based:
             return build_based(unit, rel, obj, key, command)
-        if target:   # --wide with a target: clang's code generation of the unit as it is, no p32pass
+        if target:   # WIDE with a target: clang's code generation of the unit as it is, no p32pass
             if obj.exists() and stamp.exists() and stamp.read_text() == key:
                 return obj, False
             r = subprocess.run([*command, *to(obj), str(unit)], cwd=unit.parent, env=cl_env, capture_output=True, text=True, errors='replace')
@@ -757,7 +758,7 @@ def virtual_aliases():
 
 
 def link_posix(env, target, objs):
-    """The host's units for another system and the link: jsrf in the repository root."""
+    """The host's units for another system and the link: Jet2 in the repository root."""
     sysroot = SYSROOTS[target]
     out = BUILD / (f'wide/host-{target}' + ('-cover' if COVER else '') if WIDE else f'host-{target}')
     out.mkdir(parents=True, exist_ok=True)
@@ -782,7 +783,7 @@ def link_posix(env, target, objs):
             # that only Apple's linker makes
             r = subprocess.run(['xcrun', 'clang++', *common[1:], '-x', 'objective-c++', '-fobjc-arc', '-o', str(obj), str(src)],
                                capture_output=True, text=True, errors='replace')
-        elif WIDE or (src.parent.name == 'posix' and src.name in POSIX_NATIVE):   # --wide: nothing is converted
+        elif WIDE or (src.parent.name == 'posix' and src.name in POSIX_NATIVE):   # WIDE: nothing is converted
             r = subprocess.run([*common, '-o', str(obj), str(src)], capture_output=True, text=True, errors='replace')
         else:
             ir, bc = obj.with_suffix('.ll'), obj.with_suffix('.bc')
@@ -819,7 +820,7 @@ def link_posix(env, target, objs):
     # The first definition of a name is the one linked, and the host's units come first: the host has its own of
     # some functions the game defines. malloc and free are the host's (crt.cpp) for the program's own objects, and
     # the C library's for the system's libraries.
-    exe = PORT / ('jsrf_cover' if COVER else 'jsrf_wide' if WIDE else 'jsrf')
+    exe = PORT / ('Jet2_cover' if COVER else 'Jet2' if WIDE else 'jsrf_ptr32')
     mac = target == DARWIN
     if mac:
         # ld64 has neither --allow-multiple-definition nor --wrap. The game's objects are copies with every name they
@@ -939,25 +940,25 @@ def link_posix(env, target, objs):
 
 
 def build_posix_launcher(target, out, clang):
-    """Jet2, the launcher, in the repository root: launcher/launcher.cpp as SDL's window, over host/posix's kernel (its threads and
+    """launcher, in the repository root: launch/launcher.cpp as SDL's window, over host/posix's kernel (its threads and
     files), pads and PNG files, as the game's host has them."""
     mac = target == DARWIN
     flags = [*clang, '-c', '-g', '-O2', '-fPIC', '-std=c++20', '-fms-extensions', '-fdeclspec', '-w', '-DNOMINMAX', '-DUNICODE',
              '-DJET_WIDE', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *arm64_includes(target), f'-I{HOST / "posix"}',
              f'-I{HOST}', *([f'-I{BREW / "include"}'] if mac else [])]
     objs = []
-    for src in [PORT / 'launcher/launcher.cpp', HOST / 'posix/kernel.cpp', HOST / 'posix/pads.cpp', HOST / 'posix/png.cpp']:
+    for src in [PORT / 'launch/launcher.cpp', HOST / 'posix/kernel.cpp', HOST / 'posix/pads.cpp', HOST / 'posix/png.cpp']:
         obj = out / f'launcher_{src.stem}.o'
         r = subprocess.run([*flags, '-o', str(obj), str(src)], capture_output=True, text=True, errors='replace')
         if r.returncode:
             sys.exit(f'{src.name}:\n' + (r.stdout + r.stderr)[-6000:])
         objs.append(str(obj))
     if mac:
-        link = [*clang, f'--ld-path={tool("ld64.lld")}', '-o', str(PORT / 'Jet2'), *objs, f'-L{BREW / "lib"}',
+        link = [*clang, f'--ld-path={tool("ld64.lld")}', '-o', str(PORT / 'launcher'), *objs, f'-L{BREW / "lib"}',
                 f'-Wl,-rpath,{BREW / "lib"}', '-Wl,-rpath,@executable_path', '-Wl,-rpath,@executable_path/../Frameworks', '-lSDL3',
                 '-framework', 'CoreFoundation']
     else:
-        link = [*clang, '-fuse-ld=lld', '-static-libstdc++', '-o', str(PORT / 'Jet2'), *objs, "-Wl,-rpath,$ORIGIN", '-lSDL3', '-lpthread']
+        link = [*clang, '-fuse-ld=lld', '-static-libstdc++', '-o', str(PORT / 'launcher'), *objs, "-Wl,-rpath,$ORIGIN", '-lSDL3', '-lpthread']
     r = subprocess.run(link, capture_output=True, text=True, errors='replace')
     if r.returncode:
         sys.exit('launcher:\n' + r.stderr[-6000:])
@@ -1042,28 +1043,31 @@ def write_stubs(names):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Builds jsrf.exe and launcher.exe in the repository root, beside game, as in a release.')
+    parser = argparse.ArgumentParser(description='Builds Jet2.exe (the game) and launcher.exe in the repository root, beside game, as in a release; on a Mac, Jet2 and launcher.')
     parser.add_argument('--xdk', help='the XDK 4361 installation, copied to .local/xdk the first time')
     parser.add_argument('--masm', help='ml.exe of MASM 6.15.8803, copied to .local/masm the first time')
     parser.add_argument('--clang', action='store_true', help='compile the game with clang (.local/llvm) in place of MSVC')
     parser.add_argument('--based', action='store_true', help="with clang, the game's 32-bit pointers as offsets from the host's bases (tools/p32pass)")
     parser.add_argument('--target', choices=sorted(SYSROOTS), help='build for another system, with clang and the pointers as offsets')
-    parser.add_argument('--wide', action='store_true', help='64-bit Windows with no __ptr32 marking: native pointers everywhere, the game above 4 GB (jsrf_wide.exe, build/wide)')
-    parser.add_argument('--cover', action='store_true', help='on a Mac, with --wide: jsrf_cover, the game with line coverage for tools/tour.py (LLVM_PROFILE_FILE)')
-    parser.add_argument('--exe', help='link the game to this name in the repository root (jsrf_music.exe) and build nothing else: a test build beside a jsrf.exe that is running')
+    parser.add_argument('--ptr32', action='store_true', help="the older build, the game's pointers kept 32-bit (jsrf_ptr32.exe, build/): as --clang and --based are")
+    parser.add_argument('--cover', action='store_true', help='on a Mac: Jet2_cover, the game with line coverage for tools/tour.py (LLVM_PROFILE_FILE)')
+    parser.add_argument('--exe', help='link the game to this name in the repository root (Jet2_music.exe) and build nothing else: a test build beside a Jet2.exe that is running')
     args = parser.parse_args()
+    if MAC and not args.target:
+        args.target = DARWIN
+    args.wide = not (args.ptr32 or args.clang or args.based)
+    global WIDE, OUT, EXE
     if args.wide:
-        if args.clang or args.based:
-            sys.exit('--wide is its own build: with MSVC (or, with --target, clang), without --clang and --based')
-        global WIDE, OUT, EXE
         global XDK64
-        WIDE, OUT, EXE, XDK64 = True, BUILD / 'wide', 'jsrf_wide.exe', BUILD / 'wide/xdk64'
+        WIDE, OUT, EXE, XDK64 = True, BUILD / 'wide', 'Jet2.exe', BUILD / 'wide/xdk64'
         OUT.mkdir(parents=True, exist_ok=True)
+    else:
+        EXE = 'jsrf_ptr32.exe'
     if args.exe:
         EXE = args.exe
     if args.cover:
         if not MAC:
-            sys.exit('--cover is the Mac\'s (on Windows host/cover.cpp measures jsrf_wide.exe as it is)')
+            sys.exit('--cover is the Mac\'s (on Windows host/cover.cpp measures Jet2.exe as it is)')
         global COVER
         COVER = True
     args.based |= bool(args.target) and not args.wide
@@ -1075,7 +1079,7 @@ def main():
         setup_masm(args.masm)
     if MAC:
         if args.target != DARWIN or not args.wide:
-            sys.exit(f'On a Mac the build is --wide --target {DARWIN}')
+            sys.exit(f'On a Mac the build is the one for {DARWIN}, with no --ptr32, --clang or --based')
         if not (XDK_INCLUDE / 'XTL.h').exists():
             sys.exit('The XDK 4361 is not set up: its include folder goes in .local/xdk/include')
         env = dict(os.environ)
@@ -1186,16 +1190,16 @@ def main():
         print('\n'.join(r.stdout.splitlines()[-40:]))
         sys.exit(1)
     print(f'linked, {len(missing)} stubbed')
-    if WIDE or EXE != 'jsrf.exe':
-        return   # (no launcher, server, DLLs or x86 build: the normal build's)
+    if EXE != 'Jet2.exe':
+        return   # (no launcher, server or DLLs: the build's own)
     version = (PORT / 'VERSION').read_text().strip()
     numbers = (re.findall(r'\d+', version) + ['0', '0', '0'])[:3]
     r = run(env, ['rc', '/nologo', *[f'/dV{i + 1}={n}' for i, n in enumerate(numbers)], f'/dVS="{version}"',
-                  f'/fo{BUILD / "launcher.res"}', str(PORT / 'launcher/launcher.rc')])
+                  f'/fo{BUILD / "launcher.res"}', str(PORT / 'launch/launcher.rc')])
     if r.returncode:
         sys.exit(r.stdout[-3000:])
     r = run(env, ['cl', '/nologo', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20', '/DUNICODE', f'/DJET2_VERSION="{version}"', f'/Fo{BUILD / "launcher.obj"}',
-                  f'/Fe{PORT / "launcher.exe"}', str(PORT / 'launcher/launcher.cpp'), str(BUILD / 'launcher.res'), '/link', '/subsystem:windows',
+                  f'/Fe{PORT / "launcher.exe"}', str(PORT / 'launch/launcher.cpp'), str(BUILD / 'launcher.res'), '/link', '/subsystem:windows',
                   '/manifest:embed', 'user32.lib', 'gdi32.lib', 'wininet.lib'])
     if r.returncode:
         sys.exit(r.stdout[-3000:])
@@ -1206,9 +1210,9 @@ def main():
                   str(PORT / 'server/server.cpp'), str(HOST / 'monocypher.cpp')])
     if r.returncode:
         sys.exit(r.stdout[-3000:])
-    # Vulkan's runtime HLSL compiler (Microsoft's DXC, HLSL to SPIR-V), loaded beside jsrf.exe
+    # Vulkan's runtime HLSL compiler (Microsoft's DXC, HLSL to SPIR-V), loaded beside Jet2.exe
     shutil.copy2(DXC / 'bin/x64/dxcompiler.dll', PORT / 'dxcompiler.dll')
-    # DLAA's network (NVIDIA's DLSS), loaded beside jsrf.exe by the library linked into it
+    # DLAA's network (NVIDIA's DLSS), loaded beside Jet2.exe by the library linked into it
     shutil.copy2(DLSS / 'lib/Windows_x86_64/rel/nvngx_dlss.dll', PORT / 'nvngx_dlss.dll')
 
 
