@@ -506,9 +506,16 @@ void CSaveData::SetTagCovered(DWORD dwStageId, DWORD dwTagIndex, BOOL bRivalTag,
 
 // Address: 0x0003A4A0
 // Status: matching
+// port: the volumes and the shuffle are jsrf.ini's too (host/window.cpp's HostSoundSetting), where the launcher sets
+// them: what a menu sets goes there as well, and what is there is the setting whatever the save has.
+extern "C" int HostSoundSetting(int which);
+extern "C" void HostSoundSettingSet(int which, int value);
+
 void CSaveData::SetVolumeSettings(float fVolMusic, float fVolSfx) {
 	this->m_SaveData.m_Settings.m_fVolumeMusic = fVolMusic;
 	this->m_SaveData.m_Settings.m_fVolumeSfx = fVolSfx;
+	HostSoundSettingSet(0, (int)(fVolMusic * 100.0f + 0.5f));
+	HostSoundSettingSet(1, (int)(fVolSfx * 100.0f + 0.5f));
 
 }
 
@@ -517,6 +524,8 @@ void CSaveData::SetVolumeSettings(float fVolMusic, float fVolSfx) {
 void CSaveData::GetVolumeSettings(float * lpfOutMusic, float * lpfOutSfx) {
 	*lpfOutMusic = m_SaveData.m_Settings.m_fVolumeMusic;
 	*lpfOutSfx = m_SaveData.m_Settings.m_fVolumeSfx;
+	if (HostSoundSetting(0) >= 0) *lpfOutMusic = HostSoundSetting(0) / 100.0f;
+	if (HostSoundSetting(1) >= 0) *lpfOutSfx = HostSoundSetting(1) / 100.0f;
 }
 
 // Address: 0x0003A4E0
@@ -535,10 +544,12 @@ BOOL CSaveData::GetRumbleEnabled() {
 void CSaveData::SetMusicShuffle(DWORD mode) {
 	if (mode > 2) mode = 0;
 	this->m_SaveData.m_Settings.m_dwUnused[0] = mode;
+	HostSoundSettingSet(2, (int)mode);
 }
 
 DWORD CSaveData::GetMusicShuffle() {
 	DWORD mode = this->m_SaveData.m_Settings.m_dwUnused[0];
+	if (HostSoundSetting(2) >= 0) mode = (DWORD)HostSoundSetting(2);
 	return mode <= 2 ? mode : 0;
 }
 

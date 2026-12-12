@@ -33,7 +33,7 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 2. Drop your Jet Set Radio Future ISO in the folder.
 3. Run `launcher.exe`. Press **Play**.
 
-**macOS** (Apple silicon, macOS 27 or newer): unzip the `macos` zip and open **Jet2.app**. The first time, macOS says it
+**macOS** (Apple silicon, macOS 27 or newer): unpack the `macos` archive and open **Jet2.app**. The first time, macOS says it
 can't check Jet2 for malware: open **System Settings → Privacy & Security** and press **Open Anyway** beside Jet2. Then
 drop your ISO on the window, or click it to pick the ISO.
 

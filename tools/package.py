@@ -7,7 +7,7 @@ in it: the player unpacks it, adds the disc image and plays, and installs nothin
                                               libdxcompiler.so beside it (jsrf and Jet2 look beside themselves first),
                                               SDL3 the portable one tools/sdl3_linux.py builds; refused unless every
                                               file runs on glibc 2.38 and links only what every system has
-  python3 tools/package.py macos --hd PATH    dist/Jet2-vV-macos.zip: Jet2.app (the launcher), jsrf, and the
+  python3 tools/package.py macos --hd PATH    dist/Jet2-vV-macos.tar.gz: Jet2.app (the launcher), jsrf, and the
                                               libraries Homebrew gave the build (SDL3, libcrypto), libdxcompiler.dylib,
                                               their names made @rpath ones and every file signed again (ad hoc)
 
@@ -226,9 +226,10 @@ def macos(hd):
     for binary in [*have.values(), folder / 'libdxcompiler.dylib', *programs]:
         run('codesign', '--force', '--sign', '-', str(binary))
     run('codesign', '--force', '--sign', '-', str(folder / 'Jet2.app'))
-    out = DIST / f'{name}.zip'
+    # (not a zip: the Windows launcher updates itself from the first .zip of the latest release, which is Windows' alone)
+    out = DIST / f'{name}.tar.gz'
     out.unlink(missing_ok=True)
-    run('ditto', '-c', '-k', '--keepParent', str(folder), str(out))
+    run('tar', '-czf', str(out), '-C', str(folder.parent), folder.name)
     return out
 
 

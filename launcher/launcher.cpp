@@ -233,6 +233,9 @@ struct Options {
 	int stickSens = 100, stickDead = 20;   // the right stick's turn rate and both sticks' dead zone, percent
 	bool hrtf = false;        // jsrf.ini's hrtf, kept as it is: no setting now (the 3D sounds are panned, host/sound.cpp)
 	int customMusic = 1;      // the songs in custom/music (host/music.cpp): 0 off, 1 mixed with the game's, 2 only them
+	// the game's own sound settings, jsrf.ini's as well as the save's (host/window.cpp's HostSoundSetting): the volumes,
+	// percent, and the music shuffle (0 normal, 1 the chapter's songs, 2 all of them); the game's own when new
+	int musicVolume = 85, effectVolume = 100, musicShuffle = 0;
 	int missionChapter = -1, missionNumber = 0;   // start: the mission chosen from the list of them all (start = STARTS)
 	std::string pad, keys;    // the Controls window's (host/input.cpp), empty the usual ones
 	std::vector<std::string> others;   // the lines of jsrf.ini the launcher does not set (freelook, ...), kept as they are
@@ -294,6 +297,9 @@ static Options Read() {
 		else if (!strcmp(line, "vsync")) o.vsync = value != 0;
 		else if (!strcmp(line, "hrtf")) o.hrtf = value != 0;
 		else if (!strcmp(line, "custommusic")) o.customMusic = value < 0 ? 0 : value > 2 ? 2 : value;
+		else if (!strcmp(line, "musicvolume")) o.musicVolume = value < 0 ? 0 : value > 100 ? 100 : value;
+		else if (!strcmp(line, "effectvolume")) o.effectVolume = value < 0 ? 0 : value > 100 ? 100 : value;
+		else if (!strcmp(line, "musicshuffle")) o.musicShuffle = value < 0 ? 0 : value > 2 ? 2 : value;
 		else if (!strcmp(line, "hdr")) o.hdr = value != 0;
 		else if (!strcmp(line, "language")) o.language = value;
 		else if (!strcmp(line, "mission")) sscanf(equals + 1, "%d,%d", &o.missionChapter, &o.missionNumber);
@@ -329,9 +335,11 @@ static bool Write(const Options & o) {
 	if (!file) return false;
 	fprintf(file, "width=%d\nheight=%d\nfullscreen=%d\nlogic=%d\nfarplane=%d\nobjectdistance=%d\nvisibilitylist=%d\nstart=%d\n"
 	              "character=%d\nfreelook=%d\nnofog=%d\nanisotropy=%d\nrenderer=%s\n"
-	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\nmouselook=%d\nmousesens=%d\nhrtf=%d\ncustommusic=%d\ncamerarecenter=%d\nsticksens=%d\nstickdead=%d\n", o.width, o.height, o.fullscreen,
+	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\nmouselook=%d\nmousesens=%d\nhrtf=%d\ncustommusic=%d\ncamerarecenter=%d\nsticksens=%d\nstickdead=%d\n"
+	              "musicvolume=%d\neffectvolume=%d\nmusicshuffle=%d\n", o.width, o.height, o.fullscreen,
 	        o.logic, o.draw, o.objects, o.visibilityList, o.start, o.character, o.freeLook, o.noFog, o.anisotropy,
-	        o.renderer == 2 ? "vulkan" : o.renderer == 1 ? "d3d12" : "d3d11", o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens, o.hrtf, o.customMusic, o.cameraRecenter, o.stickSens, o.stickDead);
+	        o.renderer == 2 ? "vulkan" : o.renderer == 1 ? "d3d12" : "d3d11", o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens, o.hrtf, o.customMusic, o.cameraRecenter, o.stickSens, o.stickDead,
+	        o.musicVolume, o.effectVolume, o.musicShuffle);
 	if (o.missionChapter >= 0) fprintf(file, "mission=%d,%d\n", o.missionChapter, o.missionNumber);
 	if (!o.pad.empty()) fprintf(file, "pad=%s\n", o.pad.c_str());
 	if (!o.keys.empty()) fprintf(file, "keys=%s\n", o.keys.c_str());
@@ -812,23 +820,26 @@ static bool Update() { return false; }   // (a release of the other systems is u
 using namespace Gdiplus;
 #endif
 
-// The window is as tall as its page (Fit), with MARGIN of the ground around what it holds
-static const float W = 744, MARGIN = 12;
-static float H, BOX_H;   // the window's height and the box's, as the page shown has them
+// The window is one size, 1280 x 800 at the display's scale (W x H of the units drawn in, a unit 4/3 of a pixel), whatever
+// page it shows: the box is as tall as the tallest page (Controls) needs, with MARGIN of the ground around what it holds
+static const float W = 960, H = 600, MARGIN = 12;
+static const int WINDOW_W = 1280, WINDOW_H = 800;
 // the load screen's colours: its ground, its bars and text, its message box, a slot not chosen
 static const uint32_t YELLOW = 0xFFBE00, ORANGE = 0xEE9D00, BAND = 0xF8AE00, BLACK = 0x000000, WHITE = 0xFFFFFF, GREY = 0x8C8C8C,
                       TEAL = 0x009B9E, DEEP = 0x004E3E;
 static const float BOX_X = MARGIN, BOX_Y = 44, BOX_W = W - 2 * MARGIN, EDGE = 7;   // the box of the settings, and its black edge
-static const float ROW_Y = BOX_Y + 16, ROW_PITCH = 26;   // a page's rows
+static const float ROW_Y = BOX_Y + 16, ROW_PITCH = 31;   // a page's rows
 // the Controls page: its list's rows, and the row under them (Reset Controls)
 static const int CONTROL_ROWS = 23;
 static const float CONTROL_TOP = BOX_Y + 29, CONTROL_PITCH = 18, CONTROL_RESET = CONTROL_TOP + CONTROL_ROWS * CONTROL_PITCH + 6, CONTROL_RESET_PITCH = 22;
 static const float PLAY_GAP = 10, PLAY_H = 44;   // the Play bar under the box
+static const float BOX_H = H - BOX_Y - PLAY_GAP - PLAY_H - MARGIN;
 
 // What the window shows, each an index into its list (s_modes, s_logics, ...) or 0 and 1
 static struct Settings {
 	int resolution, fullscreen, logic, vsync, hdr, msaa, scale, anisotropy, draw, objects, fog, renderer, visibility,
-	    camera, mouseSens, stickSens, stickDead, start, character, language, hrtf, customMusic;
+	    camera, mouseSens, stickSens, stickDead, start, character, language, hrtf, customMusic,
+	    musicVolume, effectVolume, musicShuffle;   // the volumes in steps of 5%
 } s_set;
 static const int DLAA = (int)std::size(s_samples);   // the anti-aliasing list's last entry, after the MSAA ones
 
@@ -883,6 +894,8 @@ static std::wstring Number(const wchar_t * format, int a, int b = 0) {
 }
 static std::wstring OnOff(int i) { return i ? L"On" : L"Off"; }
 static std::wstring CustomMusicText(int i) { return i == 2 ? L"Only" : i == 1 ? L"Mixed" : L"Off"; }
+static std::wstring VolumeText(int i) { return Number(L"%d%%", i * 5); }
+static std::wstring ShuffleText(int i) { return i == 2 ? L"Shuffle All Music" : i == 1 ? L"Shuffle Chapter Music" : L"Normal"; }
 static std::wstring ResolutionText(int i) {
 	bool desktop = s_modes[i].first == GetSystemMetrics(SM_CXSCREEN) && s_modes[i].second == GetSystemMetrics(SM_CYSCREEN);
 	return Number(desktop ? L"%d x %d  (desktop)" : L"%d x %d", s_modes[i].first, s_modes[i].second);
@@ -922,6 +935,9 @@ static void BuildPages() {
 		{ L"Freelook", &s_set.camera, 3, CameraText, 0, 12 },
 		{ L"Mouse Sensitivity", &s_set.mouseSens, SENS_MOST, MouseSensText, IT_SENS },
 		{ L"Stick Sensitivity", &s_set.stickSens, 79, StickSensText, IT_LOOK },
+		{ L"Music Volume", &s_set.musicVolume, 21, VolumeText, 0, 12 },   // the game's own sound settings
+		{ L"Effect Volume", &s_set.effectVolume, 21, VolumeText },
+		{ L"Music Shuffle", &s_set.musicShuffle, 3, ShuffleText },
 		{ L"Custom Music", &s_set.customMusic, 3, CustomMusicText },   // the songs in custom/music, beside the game
 	};
 	s_pages[PAGE_GRAPHICS] = {
@@ -964,35 +980,7 @@ static int Shown(const Item & item) {
 	return value >= 0 && value < item.count ? value : 0;
 }
 
-// The box's height for a page (setup: the no-disc screen in its place), and the window's with it
-static float BoxHeight(int page, bool setup) {
-	if (setup) return 126;
-	if (page == PAGE_CONTROLS) return CONTROL_RESET + CONTROL_RESET_PITCH + 3 + EDGE - BOX_Y;
-	float rows = 0;
-	for (const Item & item : s_pages[page]) rows += item.gap + ROW_PITCH;
-	return 2 * (ROW_Y - BOX_Y) + rows;
-}
-static float WindowHeight(float box) { return BOX_Y + box + PLAY_GAP + PLAY_H + MARGIN; }
-
-// The window as tall as what it shows now
-static void Fit() {
-	BOX_H = BoxHeight(s_page, !s_haveGame || s_forceSetup);
-	H = WindowHeight(BOX_H);
-	int height = (int)(H * s_scale + 0.5f);
-	if (height == s_height) return;
-	s_height = height;
-	if (!s_window) return;
-#ifdef _WIN32
-	RECT rect = { 0, 0, s_width, s_height };
-	AdjustWindowRect(&rect, (DWORD)GetWindowLongW(s_window, GWL_STYLE), FALSE);
-	SetWindowPos(s_window, nullptr, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-#else
-	SDL_SetWindowSize(s_sdl, (int)(s_width / s_density + 0.5f), (int)(s_height / s_density + 0.5f));
-#endif
-}
-
 static void Redraw() {
-	Fit();
 #ifdef _WIN32
 	InvalidateRect(s_window, nullptr, FALSE);
 #else
@@ -1233,7 +1221,7 @@ static float DrawBar() {
 	Fill(12, BAR_Y, 42, 24, BLACK);
 	Fill(62, BAR_Y, 4, 24, BLACK);
 	Fill(70, BAR_Y, 10, 24, BLACK);
-	Fill(88, BAR_Y, 494, 24, BLACK);
+	Fill(88, BAR_Y, W - 250, 24, BLACK);
 	return 96;
 }
 
@@ -1257,8 +1245,8 @@ static void Box(float x, float y, float w, float h) {
 // A page's rows: the name, the value after it; the chosen one white on a black band, with arrows either side of
 // its value
 struct Column { float x, value, y, pitch, size, right, band, bandWidth; };
-static const Column s_column = { 38, 362, ROW_Y, ROW_PITCH, 22, 716, BOX_X + EDGE, BOX_W - 2 * EDGE },
-                    s_controlColumn = { 30, 272, CONTROL_RESET, CONTROL_RESET_PITCH, 18, 716, BOX_X + EDGE, BOX_W - 2 * EDGE };
+static const Column s_column = { 38, 470, ROW_Y, ROW_PITCH, 27, W - 28, BOX_X + EDGE, BOX_W - 2 * EDGE },
+                    s_controlColumn = { 30, 272, CONTROL_RESET, CONTROL_RESET_PITCH, 18, W - 28, BOX_X + EDGE, BOX_W - 2 * EDGE };
 
 static void DrawRows(const Column & c) {
 	std::vector<Item> & items = Items();
@@ -1316,16 +1304,16 @@ static_assert(std::size(s_controlRows) == CONTROL_ROWS, "the Controls page's hei
 
 static void DrawControls() {
 	static const struct { const wchar_t * text; float x; } heads[] = {
-		{ L"Action", 30 }, { L"Controller", 222 }, { L"Key", 402 }, { L"2nd Key", 562 } };
+		{ L"Action", 30 }, { L"Controller", 290 }, { L"Key", 520 }, { L"2nd Key", 730 } };
 	for (auto & h : heads) Text(h.text, h.x, BOX_Y + 10, 15, BLACK, 0.55f);
 	for (int n = 0; n < (int)std::size(s_controlRows); n++) {
 		int i = s_controlRows[n];
 		float y = CONTROL_TOP + n * CONTROL_PITCH;
-		Text(s_actions[i], 30, y, 18, BLACK, 1, 0, 184);
-		if (i < pads::BUTTONS) DrawCell(222, y, 174, i, 2, pads::BUTTON_NAMES[s_controlPad[i]], false);
-		else Text(s_stickNames[i - pads::BUTTONS], 222, y, 18, BLACK, 0.4f, 0, 168);
+		Text(s_actions[i], 30, y, 18, BLACK, 1, 0, 250);
+		if (i < pads::BUTTONS) DrawCell(290, y, 220, i, 2, pads::BUTTON_NAMES[s_controlPad[i]], false);
+		else Text(s_stickNames[i - pads::BUTTONS], 290, y, 18, BLACK, 0.4f, 0, 214);
 		for (int column = 0; column < 2; column++)
-			DrawCell(402.f + column * 160, y, 154, i, column, KeyName(s_controlKeys[i][column]), false);
+			DrawCell(520.f + column * 210, y, 200, i, column, KeyName(s_controlKeys[i][column]), false);
 	}
 	DrawRows(s_controlColumn);
 }
@@ -1337,10 +1325,10 @@ static void DrawSetup() {
 	const float x = 38, y = BOX_Y + 20;
 	if (s_unpacking) {
 		Text(Number(L"Unpacking  %d%%", s_progress / 10), x, y, 24);
-		Fill(x, y + 40, 668, 14, DEEP);
-		Fill(x, y + 40, 668 * s_progress / 1000.f, 14, BLACK);
+		Fill(x, y + 40, W - 76, 14, DEEP);
+		Fill(x, y + 40, (W - 76) * s_progress / 1000.f, 14, BLACK);
 	} else if (!s_disc.empty()) {
-		Text(s_disc.substr(s_disc.find_last_of(L'\\') + 1), x, y, 24, BLACK, 1, 0, 660);
+		Text(s_disc.substr(s_disc.find_last_of(L'\\') + 1), x, y, 24, BLACK, 1, 0, W - 84);
 		Text(L"Press Unpack.", x, y + 30, 24);
 	} else {
 		Text(L"Drop your Jet Set Radio Future disc image here,", x, y, 24);
@@ -1366,7 +1354,7 @@ static void DrawPlay() {
 static void DrawDrop() {
 	Item & item = Items()[s_drop];
 	const Column & c = s_page == PAGE_CONTROLS ? s_controlColumn : s_column;
-	const float pitch = 24, size = 22;
+	const float pitch = 29, size = 26;
 	s_dropRows = (std::min)(item.count, (std::min)(14, (int)((BOX_H - 2 * EDGE - 8) / pitch)));   // no taller than the box under it
 	s_dropScroll = (std::max)(0, (std::min)(s_dropScroll, item.count - s_dropRows));
 	bool bar = item.count > s_dropRows;
@@ -1430,7 +1418,7 @@ static void OpenDrop(int index) {
 	s_dropPick = Shown(item);
 	s_dropScroll = s_dropPick - 6;
 	s_dropWidth = 0;   // as wide as its longest entry
-	for (int i = 0; i < item.count; i++) s_dropWidth = (std::max)(s_dropWidth, Width(item.text(i), 22));
+	for (int i = 0; i < item.count; i++) s_dropWidth = (std::max)(s_dropWidth, Width(item.text(i), 26));
 }
 
 // The list's entry lit, kept in sight
@@ -1625,6 +1613,9 @@ static void LoadSettings(const Options & o) {
 	s.vsync = o.vsync;
 	s.hrtf = o.hrtf;
 	s.customMusic = o.customMusic;
+	s.musicVolume = (o.musicVolume + 2) / 5;
+	s.effectVolume = (o.effectVolume + 2) / 5;
+	s.musicShuffle = o.musicShuffle;
 	s.hdr = o.hdr;
 	for (int i = 0; i < (int)std::size(s_samples); i++) if (s_samples[i] <= o.msaa) s.msaa = i;
 	if (o.dlaa && o.renderer == 1) s.msaa = DLAA;
@@ -1690,6 +1681,9 @@ static bool Save(Options & o, int & start) {
 	o.vsync = s.vsync != 0;
 	o.hrtf = s.hrtf != 0;
 	o.customMusic = s.customMusic;
+	o.musicVolume = s.musicVolume * 5;
+	o.effectVolume = s.effectVolume * 5;
+	o.musicShuffle = s.musicShuffle;
 	o.hdr = s.hdr != 0;
 	if (s.language >= 0 && s.language < (int)s_languagesHere.size()) o.language = s_languagesHere[s.language];
 	o.renderer = s.renderer;
@@ -1816,6 +1810,10 @@ static void Play(HWND window) {
 	}
 #ifndef _WIN32
 	std::string exe = Narrow((s_folder + L"jsrf").c_str()), folder = Narrow(s_folder.c_str());
+	if (access(exe.c_str(), X_OK)) {   // (a build's own name for it, beside the launcher it built: a release has it as jsrf)
+		std::string built = exe + "_wide";
+		if (!access(built.c_str(), X_OK)) exe = built;
+	}
 	if (chdir(folder.c_str())) {}
 	char * argv[] = { (char *)exe.c_str(), nullptr };
 	pid_t pid;
@@ -2013,7 +2011,6 @@ static bool ShotDraw() {
 	if (setup == 4) s_encoding = true, s_musicProgress = 420;
 	if (setup == 3) s_disc.clear(), s_haveGame = false;
 	s_mouseX = (float)x, s_mouseY = (float)y;
-	Fit();
 	for (int pass = 0; pass < 3; pass++) {   // the first finds what is under the mouse, the second opens the list
 		Render();
 		FindHover();
@@ -2027,7 +2024,7 @@ static bool Shoot(HBITMAP bitmap) {
 	wchar_t path[MAX_PATH];
 	if (!GetEnvironmentVariableW(L"JSRF_LAUNCHER_SHOT", path, MAX_PATH) || !ShotDraw()) return false;
 	Bitmap whole(bitmap, nullptr);
-	Bitmap & image = *whole.Clone(0, 0, s_width, s_height, PixelFormat32bppRGB);   // the bitmap is as tall as the tallest page (the launcher ends here)
+	Bitmap & image = *whole.Clone(0, 0, s_width, s_height, PixelFormat32bppRGB);   // (the launcher ends here)
 	UINT count = 0, size = 0;
 	GetImageEncodersSize(&count, &size);
 	std::vector<BYTE> buffer(size);
@@ -2061,14 +2058,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *, int show) {
 	LookForGame();
 
 	HDC screen = GetDC(nullptr);
-	// half as large again as the display's own scale would have it, as far as the desktop has room
-	s_scale = GetDeviceCaps(screen, LOGPIXELSY) / 96.0f * 1.5f;
+	// 1280 x 800 at the display's own scale, smaller only on a desktop without the room for it
+	s_scale = GetDeviceCaps(screen, LOGPIXELSY) / 96.0f * WINDOW_W / W;
 	ReleaseDC(nullptr, screen);
 	RECT desk;
-	float most = 0;   // the tallest the window gets
-	for (int page = 0; page < PAGES; page++) most = (std::max)(most, WindowHeight(BoxHeight(page, false)));
 	if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &desk, 0))
-		s_scale = (std::min)(s_scale, (std::min)((desk.right - desk.left) * 0.95f / W, (desk.bottom - desk.top) * 0.9f / most));
+		s_scale = (std::min)(s_scale, (std::min)((desk.right - desk.left) * 0.95f / W, (desk.bottom - desk.top) * 0.9f / H));
 	wchar_t percent[16];
 	if (shooting && GetEnvironmentVariableW(L"JSRF_LAUNCHER_SCALE", percent, 16)) s_scale = _wtoi(percent) / 100.0f;
 	WNDCLASSW wc = {};
@@ -2081,18 +2076,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *, int show) {
 	if (!wc.hIcon) wc.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
 	RegisterClassW(&wc);
 	DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-	// placed where the tallest page is in the middle of the screen: a shorter page's window ends higher
-	int tallest = (int)(most * s_scale + 0.5f) + 1;
 	s_width = (int)(W * s_scale + 0.5f);
-	Fit();
-	RECT rect = { 0, 0, s_width, s_height }, room = { 0, 0, s_width, tallest };
+	s_height = (int)(H * s_scale + 0.5f);
+	RECT rect = { 0, 0, s_width, s_height };
 	AdjustWindowRect(&rect, style, FALSE);
-	AdjustWindowRect(&room, style, FALSE);
 	int w = rect.right - rect.left, h = rect.bottom - rect.top;
 	HWND window = s_window = CreateWindowW(wc.lpszClassName, L"Jet Set Radio Future", style, (GetSystemMetrics(SM_CXSCREEN) - w) / 2,
-	                                       (GetSystemMetrics(SM_CYSCREEN) - (room.bottom - room.top)) / 2, w, h, nullptr, nullptr, instance, nullptr);
-	// the window's picture: a bitmap of its own pixels, as tall as the tallest page
-	BITMAPINFO info = { { sizeof(BITMAPINFOHEADER), s_width, -tallest, 1, 32, BI_RGB } };
+	                                       (GetSystemMetrics(SM_CYSCREEN) - h) / 2, w, h, nullptr, nullptr, instance, nullptr);
+	// the window's picture: a bitmap of its own pixels
+	BITMAPINFO info = { { sizeof(BITMAPINFOHEADER), s_width, -s_height, 1, 32, BI_RGB } };
 	s_memory = CreateCompatibleDC(nullptr);
 	HBITMAP bitmap = CreateDIBSection(s_memory, &info, DIB_RGB_COLORS, (void **)&s_pixels, nullptr, 0);
 	SelectObject(s_memory, bitmap);
@@ -2234,8 +2226,15 @@ int main(int, char **) {
 	BuildPages();
 	LookForGame();
 
-	// the window: hidden until its size is known, at the desktop's scale and half as large again, as far as there is room
-	s_sdl = SDL_CreateWindow("Jet Set Radio Future", (int)W, 400, SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+	// the window: 1280 x 800 of the desktop's units, drawn at its pixels' density; smaller only on a desktop without
+	// the room for it. Never resized after.
+	int windowW = WINDOW_W, windowH = WINDOW_H;
+	SDL_Rect usable;
+	if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable) && (usable.w < windowW || usable.h * 0.92f < windowH)) {
+		float fit = (std::min)((float)usable.w / windowW, usable.h * 0.92f / windowH);
+		windowW = (int)(windowW * fit), windowH = (int)(windowH * fit);
+	}
+	s_sdl = SDL_CreateWindow("Jet Set Radio Future", windowW, windowH, SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 	if (!s_sdl) {
 		fprintf(stderr, "launcher: no window: %s\n", SDL_GetError());
 		return 1;
@@ -2243,20 +2242,12 @@ int main(int, char **) {
 	s_window = (HWND)s_sdl;
 	s_density = SDL_GetWindowPixelDensity(s_sdl);
 	if (s_density <= 0) s_density = 1;
-	float display = SDL_GetWindowDisplayScale(s_sdl);
-	s_scale = (display > 0 ? display : 1) * 1.5f;
-	float most = 0;
-	for (int page = 0; page < PAGES; page++) most = (std::max)(most, WindowHeight(BoxHeight(page, false)));
-	SDL_Rect usable;
-	if (SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(s_sdl), &usable))
-		s_scale = (std::min)(s_scale, (std::min)(usable.w * s_density * 0.95f / W, usable.h * s_density * 0.85f / most));
+	s_scale = windowW * s_density / W;
 	wchar_t percent[16];
 	if (shooting && GetEnvironmentVariableW(L"JSRF_LAUNCHER_SCALE", percent, 16)) s_scale = _wtoi(percent) / 100.0f;
-	int tallest = (int)(most * s_scale + 0.5f) + 1;
 	s_width = (int)(W * s_scale + 0.5f);
-	s_pixels = (uint32_t *)calloc((size_t)s_width * tallest, 4);
-	Fit();
-	SDL_SetWindowSize(s_sdl, (int)(s_width / s_density + 0.5f), (int)(s_height / s_density + 0.5f));
+	s_height = (int)(H * s_scale + 0.5f);
+	s_pixels = (uint32_t *)calloc((size_t)s_width * s_height, 4);
 	if (shooting) return Shoot() ? 0 : 1;
 	SDL_SetWindowPosition(s_sdl, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 	SDL_Renderer * renderer = SDL_CreateRenderer(s_sdl, nullptr);

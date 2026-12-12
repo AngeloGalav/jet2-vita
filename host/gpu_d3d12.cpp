@@ -916,7 +916,7 @@ class D3D12 : public Device {
 		create.Feature.InWidth = create.Feature.InTargetWidth = width;
 		create.Feature.InHeight = create.Feature.InTargetHeight = height;
 		create.Feature.InPerfQualityValue = NVSDK_NGX_PerfQuality_Value_DLAA;
-		create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
+		create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;   // (device.cpp ReverseDepth)
 		static const char * linear = getenv("JSRF_DLSS_HDR");
 		if (format == FLOAT_FORMAT && !(linear && !atoi(linear))) create.InFeatureCreateFlags |= NVSDK_NGX_DLSS_Feature_Flags_IsHDR;
 		NVSDK_NGX_Parameter_SetUI(ngxParameters, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, NVSDK_NGX_DLSS_Hint_Render_Preset_K);

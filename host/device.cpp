@@ -265,7 +265,7 @@ static Target * DepthTarget(const XPixelContainer * surface, UINT hostWidth, UIN
 	desc.samples = samples;
 	t->texture = g_gpu->CreateTexture(desc, nullptr);
 	if (!t->texture) HostFatal("depth buffer %ux%u failed", hostWidth, hostHeight);
-	g_gpu->ClearDepth(t->texture, true, true, 1.0f, 0);
+	g_gpu->ClearDepth(t->texture, true, true, 0.0f, 0);   // (the far plane: ReverseDepth)
 	s_depthTargets[key] = t;
 	return t;
 }
@@ -719,9 +719,48 @@ static void Capture(gpu::Texture * texture) {
 	fflush(file);
 }
 
+// F10: the next BURST frames drawn, one after another, as reports/burstNNN.bin, for a fault that shows only in motion:
+// the width, height and count (three 32-bit words), then each frame's BGRA pixels, top row first. Kept in memory and
+// written at the end, so the frames are the ones the player saw.
+volatile bool g_burstRequested;
+static void Burst(gpu::Texture * texture) {
+	enum { BURST = 90 };
+	static std::vector<std::vector<uint8_t>> frames;
+	static UINT width, height;
+	// JSRF_BURST=seconds: a burst at that time of the game's clock, as F10 would, for testing
+	static const char * at = getenv("JSRF_BURST");
+	if (at && HostGameSeconds() >= atof(at)) at = nullptr, g_burstRequested = true;
+	if (g_burstRequested && frames.empty()) frames.reserve(BURST);
+	if (!g_burstRequested) return;
+	frames.emplace_back();
+	if (!g_gpu->Read(texture, frames.back(), width, height)) frames.pop_back();
+	if (frames.size() < BURST) return;
+	g_burstRequested = false;
+	wchar_t folder[MAX_PATH], path[MAX_PATH];
+	GetModuleFileNameW(nullptr, folder, MAX_PATH);
+	*(wcsrchr(folder, L'\\') + 1) = 0;
+	wcscat_s(folder, L"reports");
+	CreateDirectoryW(folder, nullptr);
+	for (int n = 0; n < 1000; n++) {
+		swprintf_s(path, L"%ls\\burst%03d.bin", folder, n);
+		if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) break;
+	}
+	if (FILE * file = _wfopen(path, L"wb")) {
+		UINT head[3] = { width, height, (UINT)frames.size() };
+		fwrite(head, sizeof head, 1, file);
+		for (auto & frame : frames) fwrite(frame.data(), 1, frame.size(), file);
+		fclose(file);
+		HostLog("burst saved: %ls", path);
+		MessageBeep(MB_OK);
+	}
+	frames.clear();
+	frames.shrink_to_fit();
+}
+
 // JSRF_SHOT=n saves the picture every n seconds of the game's clock as shotNNN.bmp.
 static void Screenshot(gpu::Texture * texture) {
 	ReportFrameEnd(texture);
+	Burst(texture);
 	Capture(texture);
 	static double every = -1, next;
 	static int number;
@@ -1460,7 +1499,7 @@ static void ShowAtPictureSize() {
 	back->hostHeight = s_pictureHeight;
 	s_targetEpoch++;
 	Bound b = CurrentTargets();
-	if (b.colour == back && b.depth) g_gpu->ClearDepth(b.depth, true, true, 1.0f, 0);
+	if (b.colour == back && b.depth) g_gpu->ClearDepth(b.depth, true, true, 0.0f, 0);
 }
 
 // The target has its own textures again (it is let go, or the frame is shown)
@@ -1961,7 +2000,7 @@ void __stdcall D3DDevice_Clear(DWORD count, const XRect * rects, DWORD flags, DW
 			g_gpu->ClearColour(b.colour->texture, rgba.data(), list.data(), (UINT)list.size());
 		}
 	}
-	if ((flags & 3) && b.depth) g_gpu->ClearDepth(b.depth, (flags & 1) != 0, (flags & 2) != 0, z, (uint8_t)stencil);
+	if ((flags & 3) && b.depth) g_gpu->ClearDepth(b.depth, (flags & 1) != 0, (flags & 2) != 0, 1 - z, (uint8_t)stencil);
 }
 
 void __stdcall D3DDevice_CopyRects(XPixelContainer * source, const RECT * rects, UINT count, XPixelContainer * destination,
@@ -2517,6 +2556,7 @@ struct VertexHeader {
 	float screen[4];
 	float screenView[4];
 	float depthRange[4];
+	float reverse[4];
 	float defaults[16][4];
 };
 
@@ -2637,6 +2677,25 @@ static uint8_t BlendOp(DWORD v) {
 
 static uint8_t Compare(DWORD v) { return (uint8_t)(v & 7); }
 
+// The depth is reversed: 1 at the near plane and 0 at the far one, in a buffer of floats where the card has one
+// (Metal's). The Xbox's depth, 0 near and 1 far in 24 bits, has all but a few parts in ten million of its range
+// behind the first hundred units, so two walls a tenth of a unit apart are one depth a thousand units away, and which
+// of them is seen changes with every move of the camera: a building's windows flicker between its layers. Reversed, a
+// float's own precision near 0 is where the far depths are, and the layers stay apart at any distance. A projection
+// with a perspective takes clip z = a w + b, so the reversed depth times w is C w + D with C = 1 - m33 / m34 and
+// D = -m43: the shaders make it from w (shaders.cpp), the fixed pipeline's and a program's alike. The comparisons turn
+// with it, a clear to z is one to 1 - z, and the z bias, which the Xbox counts in steps of its 24 bits, is added by
+// the shaders as that much depth (towards the viewer).
+static uint8_t ReverseCompare(uint8_t f) { return f == 1 ? 4 : f == 4 ? 1 : f == 3 ? 6 : f == 6 ? 3 : f; }   // less and greater
+static void ReverseDepth(float out[4]) {
+	const XMatrix & p = s_transforms[TS_PROJECTION];
+	bool perspective = p.m[0][2] == 0 && p.m[1][2] == 0 && p.m[0][3] == 0 && p.m[1][3] == 0 && p.m[3][3] == 0 && p.m[2][3] != 0;
+	out[0] = perspective ? (float)(1.0 - (double)p.m[2][2] / p.m[2][3]) : 0;
+	out[1] = perspective ? -p.m[3][2] : 0;
+	out[2] = perspective;
+	out[3] = (float)((int32_t)D3D__RenderState[RS_ZBIAS] * 16 / 16777216.0);
+}
+
 static uint8_t StencilOp(DWORD v) {
 	switch (v) {
 	case 0: return gpu::STENCIL_ZERO;
@@ -2673,7 +2732,7 @@ static void FixedState(bool hasDepth, bool programmed, gpu::Draw & r) {
 	// that depth covered them and left a black box
 	if (!programmed && rs[RS_ALPHABLENDENABLE] && rs[RS_DESTBLEND] == 1 /* D3DBLEND_ONE */)
 		s.depthWrite = 0;
-	s.depthFunc = Compare(rs[RS_ZFUNC]);
+	s.depthFunc = ReverseCompare(Compare(rs[RS_ZFUNC]));
 	s.stencilEnable = hasDepth && rs[RS_STENCILENABLE] != 0;
 	s.stencilRead = (uint8_t)rs[RS_STENCILMASK];
 	s.stencilWrite = (uint8_t)rs[RS_STENCILWRITEMASK];
@@ -2684,7 +2743,7 @@ static void FixedState(bool hasDepth, bool programmed, gpu::Draw & r) {
 	r.stencilRef = (uint8_t)(rs[RS_STENCILREF] & 255);
 	s.wireframe = rs[RS_FILLMODE] == 0x1B01;
 	s.cull = rs[RS_CULLMODE] == 0x900 ? gpu::CULL_FRONT : rs[RS_CULLMODE] == 0x901 ? gpu::CULL_BACK : gpu::CULL_NONE;
-	s.depthBias = -(int32_t)rs[RS_ZBIAS] * 16;
+	s.depthBias = 0;   // (the shaders': ReverseDepth)
 }
 
 // hd: an HD replacement (textures.cpp), larger than the game's texture: filtered, and minified through its mipmaps,
@@ -2825,11 +2884,17 @@ static void DumpDraw(const VertexShaderObject * program, const uint32_t * fixed,
 				snprintf(what, sizeof what, "render target %ux%u (drawn at %ux%u%s)", it->second->width, it->second->height,
 				         it->second->hostWidth, it->second->hostHeight, it->second->wide ? ", widened" : "");
 			else if (t)
-				snprintf(what, sizeof what, "texture %ux%u format %x%s", info.width, info.height, info.format, info.linear ? " linear" : "");
+				snprintf(what, sizeof what, "texture %ux%u format %x%s levels %u filter %u %u %u bias %g", info.width, info.height, info.format, info.linear ? " linear" : "", info.levels,
+				         (unsigned)ts[TSS_MINFILTER], (unsigned)ts[TSS_MAGFILTER], (unsigned)ts[TSS_MIPFILTER], AsFloat(ts[TSS_MIPMAPLODBIAS]));
 			out("  stage %d %s | colour %u %x %x alpha %u %x %x | address %u %u | coordinates %x transform %x | bump %g %g %g %g",
 			        i, what, ts[TSS_COLOROP], ts[TSS_COLORARG1], ts[TSS_COLORARG2], ts[TSS_ALPHAOP], ts[TSS_ALPHAARG1],
 			        ts[TSS_ALPHAARG2], ts[TSS_ADDRESSU], ts[TSS_ADDRESSV], ts[TSS_TEXCOORDINDEX], ts[TSS_TEXTURETRANSFORMFLAGS],
 			        AsFloat(ts[TSS_BUMPENVMAT00]), AsFloat(ts[TSS_BUMPENVMAT01]), AsFloat(ts[TSS_BUMPENVMAT10]), AsFloat(ts[TSS_BUMPENVMAT11]));
+			if (ts[TSS_TEXTURETRANSFORMFLAGS]) {
+				const XMatrix & m = s_transforms[TS_TEXTURE0 + i];
+				out("    texture matrix %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g", m.m[0][0], m.m[0][1], m.m[0][2], m.m[0][3],
+				    m.m[1][0], m.m[1][1], m.m[1][2], m.m[1][3], m.m[2][0], m.m[2][1], m.m[2][2], m.m[2][3], m.m[3][0], m.m[3][1], m.m[3][2], m.m[3][3]);
+			}
 		}
 		std::string line = "  vertex 0:";
 		const float * v = s_fetched.data();
@@ -3245,6 +3310,7 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 	// whole picture moves down and right and leaves a gap at the top and left
 	head.depthRange[2] = 1.0f / b.colour->hostWidth;
 	head.depthRange[3] = 1.0f / b.colour->hostHeight;
+	ReverseDepth(head.reverse);
 	memcpy(head.defaults, s_vertexData, sizeof head.defaults);
 
 	uint32_t fixed[4] = {};

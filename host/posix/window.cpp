@@ -25,6 +25,7 @@ extern "C" void objc_msgSend(void);
 
 std::wstring HostDataFolder();                                        // host/files.cpp
 extern "C" int HostNetKey(unsigned message, unsigned long long key);  // host/net.cpp: the chat's keys
+extern "C" int HostNetTyping(void);                                    // host/online.cpp: a line is being typed
 void HostReadOptions();                                               // host/window.cpp
 void HostFitWindow();
 void HostMouseMoved(int x, int y);
@@ -222,7 +223,6 @@ void HostCreateWindow() {
 			SDL_DestroySurface(icon);
 		}
 	}
-	if (!HostBackground()) SDL_StartTextInput(Window());
 	HostResizeWindow();
 	SDL_ShowWindow(Window());
 	SDL_SyncWindow(Window());
@@ -270,11 +270,16 @@ static void KeyDown(const SDL_KeyboardEvent & event) {
 		if (key == VK_RETURN && !event.repeat) HostToggleFullscreen();
 		return;
 	}
+	int typing = HostNetTyping();
 	if (key && !HostNetKey(WM_KEYDOWN, key)) {
 		if (key == VK_F12) g_dumpRequested = true;
+		if (key == VK_F10) g_burstRequested = true;
 		if (key == VK_F11 && !event.repeat) HostToggleFullscreen();
 	}
 	// the keys that are characters to a window on Windows and none to SDL: the chat ends and corrects a line by them
+	// T opened a line of chat: its own character, which the chat leaves out, is not typed (SDL gives characters only
+	// while a line is open, see HostPumpMessages)
+	if (!typing && HostNetTyping() && key == 'T') Typed('t');
 	if (event.mod & SDL_KMOD_CTRL) return;
 	if (key == VK_BACK) Typed('\b');
 	if (key == VK_TAB) Typed('\t');
@@ -322,6 +327,15 @@ void HostPumpMessages() {
 			Text(event.text.text);
 			break;
 		}
+	}
+	// characters are asked of the system only while a line is typed: with them on, macOS holds a key to offer its
+	// accents (W held to skate brings the picker up, and the game stalls under it)
+	static int typed = 0;
+	int type = HostNetTyping() != 0 && !HostBackground();
+	if (type != typed) {
+		typed = type;
+		if (type) SDL_StartTextInput(Window());
+		else SDL_StopTextInput(Window());
 	}
 	// no pointer over the picture in fullscreen, nor with mouse look
 	static int hidden = -1;

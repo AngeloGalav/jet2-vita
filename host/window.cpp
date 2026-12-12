@@ -141,6 +141,7 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 		return 0;
 	case WM_KEYDOWN:
 		if (wparam == VK_F12) g_dumpRequested = true;
+		if (wparam == VK_F10) g_burstRequested = true;
 		if (wparam == VK_F11 && !(lparam & 0x40000000)) HostToggleFullscreen();
 		break;
 	}
@@ -208,6 +209,9 @@ static void ReadOptions() {
 		else if (!strcmp(line, "vsync")) g_options.vsync = value != 0;
 		else if (!strcmp(line, "hrtf")) g_options.hrtf = value != 0;
 		else if (!strcmp(line, "custommusic")) g_options.customMusic = std::clamp(value, 0, 2);
+		else if (!strcmp(line, "musicvolume")) g_options.musicVolume = std::clamp(value, 0, 100);
+		else if (!strcmp(line, "effectvolume")) g_options.effectVolume = std::clamp(value, 0, 100);
+		else if (!strcmp(line, "musicshuffle")) g_options.musicShuffle = std::clamp(value, 0, 2);
 		else if (!strcmp(line, "language")) g_options.language = value;
 		else if (!strcmp(line, "nofog")) g_options.noFog = value != 0;
 		else if (!strcmp(line, "anisotropy")) g_options.anisotropy = value;
@@ -484,6 +488,20 @@ static void SetIniValue(const char * key, int value) {
 	char text[16];
 	snprintf(text, sizeof text, "%d", value);
 	HostSetIniText(key, text);
+}
+
+// The game's sound settings (0 the music's volume and 1 the effects', percent; 2 the music shuffle), which jsrf.ini
+// has beside the save so that the launcher sets them too: -1 where it has none yet, and the save's is the setting.
+// The game's own menus set them through here (JSRF/Files/SaveData.cpp).
+extern "C" int HostSoundSetting(int which) {
+	return which == 0 ? g_options.musicVolume : which == 1 ? g_options.effectVolume : g_options.musicShuffle;
+}
+extern "C" void HostSoundSettingSet(int which, int value) {
+	int & setting = which == 0 ? g_options.musicVolume : which == 1 ? g_options.effectVolume : g_options.musicShuffle;
+	value = std::clamp(value, 0, which == 2 ? 2 : 100);
+	if (setting == value) return;
+	setting = value;
+	SetIniValue(which == 0 ? "musicvolume" : which == 1 ? "effectvolume" : "musicshuffle", value);
 }
 
 // The graphics settings on the pause screen's settings (src/JSRF/Menu/PauseSettings.cpp), as the launcher offers them:

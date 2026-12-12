@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.9.0 (2026-12-12)
+
+- **Native 64-bit game** on Windows, and new **macOS** (Apple silicon, Metal) and **Linux / Steam Deck** builds, each its own download.
+- **Fixed:** distant doors, windows and signs flickering between two looks as you move. Glass and window reflections far away now show as they should.
+- **Fixed (macOS):** holding a key no longer brings up the accent picker and stalls the game.
+- The launcher is one fixed size with larger text, and its Game page has **Music Volume**, **Effect Volume** and **Music Shuffle**. They are the same settings as in the game's menus.
+- **F10** saves the next 90 frames to the `reports` folder, for problems that only show in motion. F12 reports list more about each texture.
+- The game's maths no longer copies the Xbox CPU's rough reciprocals and square roots.
+
 ## v0.8.7 (2026-12-09)
 
 - **Clearer sound effects:** they're panned straight to your speakers or headphones, left to right, instead of going through the Xbox's filters that muffled everything. The HRTF setting is gone.

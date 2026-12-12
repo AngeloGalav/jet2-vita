@@ -44,6 +44,7 @@ cbuffer VSC : register(b0) {
 	float4 screen;       // 2 / target width, 2 / target height, widescreen x scale, x shift after the scale
 	float4 screenView;   // x, y, width, height of the guest viewport
 	float4 depthRange;   // MinZ, MaxZ, 1 / target width and height in host pixels
+	float4 reverse;      // the depth is reversed (ReverseDepth, device.cpp): C, D, whether they are known, the z bias
 	float4 defaults[16];
 )";
 static const char * VertexConstantsTransform = R"(
@@ -181,7 +182,16 @@ float4 Mul(float4 a, float4 b) { return float4(a.x == 0 || b.x == 0 ? 0 : a.x * 
 	if (w == 0) w = 1;
 	if (abs(w) < 1e-10) w = 1e-10;
 	float2 ndc = float2(r12.x * screen.x - 1 + depthRange.z, 1 - r12.y * screen.y - depthRange.w);
-	o.pos = float4((ndc.x * screen.z + screen.w) * w, ndc.y * w, r12.z * w, w);
+	// the depth, reversed (1 near, 0 far: device.cpp's ReverseDepth). The program's own z is 1 less a few parts in ten
+	// million far away, all a float keeps of it; where it is the projection's (within what that rounding is), the
+	// depth is made from w instead, which keeps it whole. What else a program did to its z stays, as a difference.
+	float range = depthRange.y - depthRange.x, zr;
+	if (reverse.z != 0) {
+		float moved = r12.z - (depthRange.x + range * (1 - reverse.x - reverse.y / w));
+		if (abs(moved) < 2e-6) moved = 0;
+		zr = w * (1 - depthRange.y) + range * (reverse.x * w + reverse.y) - moved * w;
+	} else zr = (1 - r12.z) * w;
+	o.pos = float4((ndc.x * screen.z + screen.w) * w, ndc.y * w, zr + reverse.w * w, w);
 	o.d0 = saturate(oD0);
 	o.d1 = saturate(oD1);
 	o.t0 = oT0; o.t1 = oT1; o.t2 = oT2; o.t3 = oT3;
@@ -386,7 +396,7 @@ std::string FixedVertexSource(const uint32_t fixed[4], uint16_t attributes) {
 	// edge on the middle of the first row or column, which antialiasing then covers by half (a light line over the top
 	// of the event scenes' black bars)
 	float2 ndc = float2(v0.x * screen.x - 1 + (v0.x <= 0 ? 0 : depthRange.z), 1 - v0.y * screen.y - (v0.y <= 0 ? 0 : depthRange.w));
-	o.pos = float4((ndc.x * screen.z + screen.w) * w, ndc.y * w, saturate(v0.z) * w, w);
+	o.pos = float4((ndc.x * screen.z + screen.w) * w, ndc.y * w, (1 - saturate(v0.z) + reverse.w) * w, w);
 	o.d0 = v3;
 	o.d1 = v4;
 	o.fog = v4.a;
@@ -404,7 +414,9 @@ std::string FixedVertexSource(const uint32_t fixed[4], uint16_t attributes) {
 	float sy = -clip.y * screenView.w * 0.5 + clip.w * (screenView.y + screenView.w * 0.5);
 	float cx = sx * screen.x - clip.w;
 	float cy = clip.w - sy * screen.y;
-	float z = clip.z * (depthRange.y - depthRange.x) + clip.w * depthRange.x;
+	// the depth, reversed (device.cpp's ReverseDepth): of a perspective projection from w, as a program's
+	float zr = reverse.z != 0 ? reverse.x * clip.w + reverse.y : clip.w - clip.z;
+	float z = clip.w * (1 - depthRange.y) + (depthRange.y - depthRange.x) * zr + reverse.w * clip.w;
 	o.pos = float4(cx * screen.z + screen.w * clip.w, cy, z, clip.w);
 )";
 		if (flags & FIXED_NORMALIZE) s += "\teyeNormal = normalize(eyeNormal);\n";

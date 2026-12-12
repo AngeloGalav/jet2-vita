@@ -1314,7 +1314,7 @@ public:
 		temporal.motionVectorScaleX = (float)colour->width;
 		temporal.motionVectorScaleY = (float)colour->height;
 		temporal.reset = reset;
-		temporal.depthReversed = NO;
+		temporal.depthReversed = YES;   // (device.cpp ReverseDepth)
 		temporal.fence = fxFence;
 		[temporal encodeToCommandBuffer:cb];
 		CopyTexture(colour->texture, temporalOutput);   // the smoothed picture is the scene's

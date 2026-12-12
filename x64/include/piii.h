@@ -6,6 +6,7 @@
 #define PIII_H
 
 #include <intrin.h>
+#include <math.h>
 
 static const unsigned short g_piiiRcp[2048] = {
 	0x7FF0, 0x7FD0, 0x7FB0, 0x7F90, 0x7F70, 0x7F50, 0x7F30, 0x7F10, 0x7EF0, 0x7ED0, 0x7EB0, 0x7E90, 0x7E70, 0x7E50, 0x7E30, 0x7E10,
@@ -286,15 +287,12 @@ static __inline unsigned PiiiRsqrtBits(unsigned u) {
 	return (unsigned)(0x7E - (((int)e - 0x7F) >> 1)) << 23 | (unsigned)g_piiiRsqrt[e & 1][f >> 13] << 8;
 }
 
-static __inline float PiiiRcp(float x) {
-	unsigned u = *(unsigned *)&x, r = PiiiRcpBits(u);
-	return *(float *)&r;
-}
+// port: the true reciprocal and root. The Xbox's estimates (PiiiRcpBits, PiiiRsqrtBits, kept above) are right to 12
+// bits and move in steps: the view's rotation was a part in a few thousand off true size and jumped by as much when
+// the eye turned a little, which on a screen of today shimmers every fine texture far away.
+static __inline float PiiiRcp(float x) { return 1.0f / x; }
 
-static __inline float PiiiRsqrt(float x) {
-	unsigned u = *(unsigned *)&x, r = PiiiRsqrtBits(u);
-	return *(float *)&r;
-}
+static __inline float PiiiRsqrt(float x) { return 1.0f / sqrtf(x); }
 
 // _mm_rcp_ss and _mm_rsqrt_ss: the low lane estimated, the others a's
 static __inline __m128 PiiiRcpSS(__m128 a) { return _mm_move_ss(a, _mm_set_ss(PiiiRcp(_mm_cvtss_f32(a)))); }
