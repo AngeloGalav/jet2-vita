@@ -50,6 +50,11 @@ static void AlignedFree(void * p) {
 	if (p) free(((void **)p)[-1]);
 }
 
+// The stage's sky and skyline are being drawn (JSRF/Files/StageBin.cpp, DrawStatic): shells round the camera, 3700 to 5000
+// units away, drawn before anything else. With the draw distance past the original's they leave no depth, or they would
+// hide all of the stage that is farther than they are.
+static bool s_backdrop;
+extern "C" void HostBackdrop(int on) { s_backdrop = on && g_options.drawDistance > 5000; }
 static bool s_menu;   // the HUD of play is not up (HostPlaying), as of the last frame: the 2D stays 4:3
 static bool s_stage;  // a stage is up, a menu over it or not (HostStageUp), as of the last frame
 bool HostStageUp();   // host/start.cpp
@@ -2723,7 +2728,7 @@ static void FixedState(bool hasDepth, bool programmed, gpu::Draw & r) {
 	s.writeMask = (mask & (1 << 16) ? 1 : 0) | (mask & (1 << 8) ? 2 : 0) | (mask & 1 ? 4 : 0) | (mask & (1 << 24) ? 8 : 0);
 	Unpack(rs[RS_BLENDCOLOR], r.blendFactor);
 	s.depthEnable = hasDepth && rs[RS_ZENABLE] != 0;
-	s.depthWrite = rs[RS_ZWRITEENABLE] != 0;
+	s.depthWrite = rs[RS_ZWRITEENABLE] != 0 && !s_backdrop;
 	// an additive draw of the stage's own geometry (fixed function, blended onto the screen with ONE) adds light and
 	// hides nothing, so it leaves the depth as it is: Skyscraper District's searchlight beams are drawn so with z
 	// write on, before the chain-link floor and the buildings behind them, which then failed the depth test and were

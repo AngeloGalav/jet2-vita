@@ -202,8 +202,8 @@ static const int s_logics[] = { 60, 120, 240, 480 };
 
 // the distances offered, in units, the original's first: the draw distance (the far plane, past which nothing is drawn) and
 // the object draw distance
-static const int s_draws[] = { 5000, 10000, 15000, 22000 };
-static const int s_objects[] = { 500, 1000, 2500, 5000, 10000, 22000 };
+static const int s_draws[] = { 5000, 10000 };
+static const int s_objects[] = { 500, 1000, 2500, 5000, 10000 };
 static const int DRAWS = (int)(sizeof s_draws / sizeof *s_draws), OBJECTS = (int)(sizeof s_objects / sizeof *s_objects);
 // the anisotropic filtering offered: off, the original's, to 16x
 static const int s_anisotropies[] = { 1, 2, 4, 8, 16 };
@@ -216,9 +216,9 @@ static const int ANISOTROPIES = (int)(sizeof s_anisotropies / sizeof *s_anisotro
 
 struct Options {
 	// as a new player has them (and host/video.h): the desktop's size in fullscreen, D3D12 (Vulkan under Wine, on
-	// Linux), 240 Hz, everything drawn to the farthest, 4x MSAA
+	// Linux), 240 Hz, drawn as far as on the Xbox, 4x MSAA
 	int width = 0, height = 0;
-	bool fullscreen = true, freeLook = true, noFog = false, visibilityList = false;
+	bool fullscreen = true, freeLook = true, noFog = false, visibilityList = true;
 	int mouseLook = 1;        // the mouse turns the camera with Freelook; 0 not
 #ifdef _WIN32
 	int renderer = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") ? 2 : 1;   // 0 D3D11, 1 D3D12, 2 Vulkan
@@ -226,7 +226,7 @@ struct Options {
 	int renderer = 2;         // (the other systems have one renderer each, whatever this says: host/window.cpp)
 #endif
 	bool dlaa = false;        // anti-aliasing by DLAA (NVIDIA's DLSS; the D3D12 renderer, an RTX card) in place of MSAA
-	int logic = 240, start = START_INTROS, character = 0, draw = 22000, objects = 5000, anisotropy = 16;
+	int logic = 240, start = START_INTROS, character = 0, draw = 5000, objects = 500, anisotropy = 16;
 	int msaa = 4, scale = 100, language = 1, mouseSens = 100;
 	bool vsync = false, hdr = false;
 	bool cameraRecenter = true;   // freelook gives the camera back to the game once the view is left alone (PlayerCameraModes)
@@ -317,8 +317,8 @@ static Options Read() {
 	}
 	fclose(file);
 	if (percent >= 0) {   // v0.3's one distance: the objects' and the far plane's
-		o.objects = percent ? percent * 5 : 22000;
-		o.draw = percent ? percent * 50 : 22000;
+		o.objects = percent ? percent * 5 : 10000;
+		o.draw = percent ? percent * 50 : 10000;
 	}
 	// a distance between those offered takes the one below it
 	int draw = o.draw, objects = o.objects == 2000 ? 2500 : o.objects;   // 2000 was offered before 2500
@@ -958,7 +958,7 @@ static void BuildPages() {
 		{ L"Anisotropic Filtering", &s_set.anisotropy, ANISOTROPIES, AnisotropyText },
 		{ L"Draw Distance", &s_set.draw, DRAWS, DrawTimes },
 		{ L"Object Draw Distance", &s_set.objects, OBJECTS, ObjectTimes },
-		{ L"Draw Whole Stage", &s_set.visibility, 2, OnOff },   // on: every region of the stage is drawn, the visibility list not used
+		{ L"Draw Whole Stage (Experimental)", &s_set.visibility, 2, OnOff },   // on: every region of the stage is drawn, the visibility list not used
 		{ L"Fog", &s_set.fog, 2, OnOff },
 	};
 	s_pages[PAGE_CONTROLS] = {
@@ -1288,7 +1288,7 @@ static void DrawCell(float x, float y, float width, int row, int column, const s
 // The Controls page: one list, a row an action: what it does, the controller's button that does it (set by
 // pressing one; the sticks are the sticks), and its two keys (a key, or a button of the mouse).
 static const wchar_t * const s_actions[pads::CONTROLS] = {
-	L"Jump", L"Boost", L"Trick 1", L"Trick 2", L"White Button", L"Black Button", L"Center Camera", L"Spray", L"Back", L"Pause",
+	L"Jump", L"Boost", L"Trick 1", L"Trick 2", L"Free Camera", L"Black Button", L"Center Camera", L"Spray", L"Back", L"Pause",
 	L"Slide", L"Right Stick Click", L"D-Pad Up", L"D-Pad Down", L"D-Pad Left", L"D-Pad Right",
 	L"Move Forward", L"Move Back", L"Move Left", L"Move Right", L"Camera Up", L"Camera Down", L"Camera Left", L"Camera Right" };
 static const wchar_t * const s_stickNames[pads::CONTROLS - pads::BUTTONS] = {
@@ -1299,8 +1299,8 @@ static const wchar_t * const s_stickNames[pads::CONTROLS - pads::BUTTONS] = {
 static const int s_controlRows[] = {
 	pads::MOVE_UP, pads::MOVE_DOWN, pads::MOVE_LEFT, pads::MOVE_RIGHT,
 	pads::A, pads::B, pads::X, pads::Y, pads::RT, pads::L3, pads::LT,
-	pads::LOOK_UP, pads::LOOK_DOWN, pads::LOOK_LEFT, pads::LOOK_RIGHT, pads::START,
-	pads::UP, pads::DOWN, pads::LEFT, pads::RIGHT, pads::BACK, pads::LB, pads::RB };   // not the right stick's click: the game has nothing on it (a pad's can still be given an action)
+	pads::LOOK_UP, pads::LOOK_DOWN, pads::LOOK_LEFT, pads::LOOK_RIGHT, pads::LB, pads::START,
+	pads::UP, pads::DOWN, pads::LEFT, pads::RIGHT, pads::BACK, pads::RB };   // not the right stick's click: the game has nothing on it (a pad's can still be given an action)
 
 static_assert(std::size(s_controlRows) == CONTROL_ROWS, "the Controls page's height is CONTROL_ROWS rows");
 

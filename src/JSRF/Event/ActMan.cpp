@@ -74,6 +74,17 @@ static void SkipPromptText() {
 	HostForceHudSide(0);
 }
 
+// port: the free camera was just turned on or off (host/input.cpp)
+extern "C" int HostFreeCam(void);
+extern "C" float HostFreeCamNotice(void);
+static void FreeCamText() {
+	float alpha = HostFreeCamNotice();
+	if (alpha <= 0.0f) return;
+	static char on[] = "Free Camera On", off[] = "Free Camera Off";
+	char * label = HostFreeCam() ? on : off;
+	drawText(320.0f - TextStringWidth(0.6f, label) * 0.5f, 436.0f, 1.1f, ((DWORD)(alpha * 255.0f) << 24) | 0xFFFFFF, 0.6f, 0.6f, label);
+}
+
 // port: the chat of the online world (host/online.cpp), up the left edge of the picture from above the bottom: the line
 // being typed, then the lines said, newest lowest
 extern "C" int HostNetChatLine(int line, char * text, int size, float * alpha);
@@ -1060,6 +1071,7 @@ void CActMan::draw() {
 
 	if (!this->m_bSkipDraw) {
 		SkipPromptText();
+		FreeCamText();
 		NetChatText();
 		this->drawSub();
 		SkipPromptRing();

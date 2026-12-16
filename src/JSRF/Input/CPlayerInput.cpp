@@ -27,6 +27,7 @@ inline void CopyVector(D3DVECTOR * dst, D3DVECTOR * src) {
 }
 
 extern int g_searchNodeCount;
+extern "C" int HostFreeCam(void);   // host/input.cpp
 
 // Address: 0x000A6980
 // Status: matching
@@ -729,6 +730,10 @@ void CPlayerInput::Exec0Default() {
 		}
 		break;
 	}
+	}
+	if (HostFreeCam()) {   // port: the free camera has the pad
+		input.stickMagnitude = 0;
+		input.buttons = 0;
 	}
 	this->stickAngle = input.stickAngle;
 	this->stickMagnitude = (int)input.stickMagnitude * 1.52590219e-05f;

@@ -4,6 +4,13 @@ them to build/src. Changes of a function written in assembly are whole functions
 changes that fit every file are X64_REWRITES of build.py."""
 
 EDITS = {
+    # A combo's level goes to 8, the ninth row, and the table has eight: the Xbox's linker had the pair behind it there,
+    # { 8, 16 }, which nothing names. The Windows build has another table behind it, and a turnaround combo fell from
+    # 16 times to 7 at its top. The row is the table's own.
+    'JSRF/Player/PlayerCombo.hpp': [('extern int comboMultipliers[8][2];', 'extern int comboMultipliers[9][2];')],
+    'JSRF/Player/PlayerCombo.cpp': [(
+        'int comboMultipliers[8][2] = { { 1, 1 }, { 2, 2 }, { 4, 4 }, { 8, 8 }, { 8, 0x10 }, { 8, 0x10 }, { 8, 0x10 }, { 8, 0x10 } };',
+        'int comboMultipliers[9][2] = { { 1, 1 }, { 2, 2 }, { 4, 4 }, { 8, 8 }, { 8, 0x10 }, { 8, 0x10 }, { 8, 0x10 }, { 8, 0x10 }, { 8, 0x10 } };')],
     # The sun's glare through walls (an original bug, Modern fixes it): the line from the camera to the sun is cut into
     # pieces, each kept as its box, and the test then ran from the box's smallest corner to its largest: the piece
     # itself only when the sun is ahead on all three axes, else its mirror image, which can miss a wall the real line
@@ -139,18 +146,42 @@ EDITS = {
     # logic keeps to the lists (g_regionsInSight, for a stage car's collision and sound); with the camera in no region (an
     # event shot from far away shows no stage), none, as the original
     'JSRF/Files/StageBin.cpp': [
-        ('#include <string.h>\n', '#include <string.h>\n#include "../Core/DrawDistance.hpp"\nunsigned g_regionsInSight[8];\n'),
+        ('#include <string.h>\n', '#include <string.h>\n#include "../Core/DrawDistance.hpp"\nunsigned g_regionsInSight[8];\nextern "C" void HostBackdrop(int on);\nextern "C" int HostFreeCam(void);\n'),
+        # every region that some list shows marked: the visibility list off, or the free camera, which goes where no region
+        # is (the original then shows nothing of the stage)
+        ('void CStageRegions::UpdateVisibleRegions(D3DVECTOR * position) {\n',
+         'static void MarkAll(CStageRegions * regions) {\n'
+         '\tfor (UINT r = 0; r < regions->visuals->count; r++)\n'
+         '\t\tfor (UINT n = 0; n < ((StageVisual *)regions->visuals->regions.p)[r].visibleCount; n++) {\n'
+         '\t\t\tUINT seen = ((UINT *)((StageVisual *)regions->visuals->regions.p)[r].visible.p)[n];\n'
+         '\t\t\tregions->visible[seen >> 5] |= 1 << (seen & 0x1F);\n'
+         '\t\t}\n'
+         '}\n'
+         '// What is in sight from region r and not in its list (tools/seen.cpp)\n'
+         'static const struct { unsigned char regions; unsigned short listed; unsigned char from, seen; } s_seen[] = {\n'
+         '#include "SeenRegions.inc"\n'
+         '};\n'
+         'static void MarkSeen(CStageRegions * regions, UINT r) {\n'
+         '\tUINT listed = 0;\n'
+         '\tfor (UINT n = 0; n < regions->visuals->count; n++) listed += ((StageVisual *)regions->visuals->regions.p)[n].visibleCount;\n'
+         '\tfor (UINT k = 0; k < sizeof s_seen / sizeof *s_seen; k++)\n'
+         '\t\tif (s_seen[k].from == r && s_seen[k].regions == regions->visuals->count && s_seen[k].listed == listed)\n'
+         '\t\t\tregions->visible[s_seen[k].seen >> 5] |= 1 << (s_seen[k].seen & 0x1F);\n'
+         '}\n'
+         'void CStageRegions::UpdateVisibleRegions(D3DVECTOR * position) {\n'),
+        ('\t\t\t}\n\t\t}\n\t}\n}\n\n#define REGIONS(visuals)', '\t\t\t}\n\t\t}\n\t}\n\tif (DrawAll() || HostFreeCam()) MarkAll(this);\n}\n\n#define REGIONS(visuals)'),
         ('\t\tthis->visible[b] = 0;\n', '\t\tthis->visible[b] = 0;\n\t\tg_regionsInSight[b] = 0;\n'),
         ('\t\t\t\t\tthis->visible[id >> 5] |= 1 << (id & 0x1F);\n\t\t\t\t}\n\t\t\t\treturn;\n',
          '\t\t\t\t\tthis->visible[id >> 5] |= 1 << (id & 0x1F);\n\t\t\t\t}\n'
          '\t\t\t\tfor (int b = 0; b < 8; b++) g_regionsInSight[b] = this->visible[b];\n'
-         '\t\t\t\tif (DrawAll())\n'
-         '\t\t\t\t\tfor (UINT r = 0; r < this->visuals->count; r++)\n'
-         '\t\t\t\t\t\tfor (UINT n = 0; n < ((StageVisual *)this->visuals->regions.p)[r].visibleCount; n++) {\n'
-         '\t\t\t\t\t\t\tUINT seen = ((UINT *)((StageVisual *)this->visuals->regions.p)[r].visible.p)[n];\n'
-         '\t\t\t\t\t\t\tthis->visible[seen >> 5] |= 1 << (seen & 0x1F);\n'
-         '\t\t\t\t\t\t}\n'
+         '\t\t\t\tMarkSeen(this, i);\n'
+         '\t\t\t\tif (DrawAll() || HostFreeCam()) MarkAll(this);\n'
          '\t\t\t\treturn;\n'),
+        # the sky and the skyline, which hide nothing of a stage drawn farther than they are (host/device.cpp)
+        ('\tfor (k = 0; k < 5; k++) {\n\t\tif (this->progresses[this->animGroup][k] != NULL) {\n',
+         '\tHostBackdrop(1);\n\tfor (k = 0; k < 5; k++) {\n\t\tif (this->progresses[this->animGroup][k] != NULL) {\n'),
+        ('this->animFrames[this->animGroup][k]);\n\t\t}\n\t}\n\tPopMatrix();\n',
+         'this->animFrames[this->animGroup][k]);\n\t\t}\n\t}\n\tHostBackdrop(0);\n\tPopMatrix();\n'),
     ],
     # stage objects, cars, doors, shards, sparks: whole to 400, faded to 500
     'JSRF/Stage/StageObjectHelpers.cpp': [

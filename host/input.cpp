@@ -511,6 +511,43 @@ static void MusicSkipInput(const pads::State & p) {
 	held = down;
 }
 
+// Free camera: the Xbox pad's white button (F9, or the first pad's left bumper, unless the launcher's Controls page gives
+// it others), which the game asks for nowhere but where any button will do, turns it on and off. While on, the sticks and
+// triggers fly the view (src/JSRF/Event/PlayerCameraModes.cpp) and the player gets no input. A press is taken by the
+// camera, which runs only in play: one made in a menu or a scene is let go.
+static bool s_freeCam;
+static ULONGLONG s_freeCamAsked, s_freeCamChanged;
+static void FreeCamInput(const XPad & pad) {
+	static bool held;
+	bool down = pad.analog[5] > 30;   // white
+	if (down && !held) s_freeCamAsked = GetTickCount64();
+	held = down;
+}
+
+extern "C" int HostFreeCam(void) { return s_freeCam; }
+
+// The camera's tick: a press just made is taken
+extern "C" void HostFreeCamTake(void) {
+	if (s_freeCamAsked && GetTickCount64() - s_freeCamAsked < 150) {
+		s_freeCam = !s_freeCam;
+		s_freeCamChanged = GetTickCount64();
+	}
+	s_freeCamAsked = 0;
+}
+
+// The camera is gone (the stage is left): the next begins behind its player
+extern "C" void HostFreeCamEnd(void) {
+	s_freeCam = false;
+	s_freeCamAsked = s_freeCamChanged = 0;
+}
+
+// How much of the words that say it was turned on or off is seen: a second and a half, then faded
+extern "C" float HostFreeCamNotice(void) {
+	if (!s_freeCamChanged) return 0;
+	float t = (GetTickCount64() - s_freeCamChanged) / 1000.0f;
+	return t < 1.5f ? 1.0f : t < 2.0f ? (2.0f - t) * 2 : 0;
+}
+
 extern "C" int HostMusicSkip(void) {
 	bool skip = s_musicSkip;
 	s_musicSkip = false;
@@ -609,6 +646,7 @@ static XPad LocalPad(DWORD port) {
 		Keyboard(pad);
 		Mouse(pad);
 		Scripted(pad);
+		FreeCamInput(pad);
 		Monkey(pad);
 		PadPlay(pad);
 		Record(pad);

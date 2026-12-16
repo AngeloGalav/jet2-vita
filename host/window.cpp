@@ -234,8 +234,8 @@ static void ReadOptions() {
 	if (file) fclose(file);
 	net::Options();   // a network session's settings are the session's (host/net.cpp)
 	if (percent >= 0 && !net::Session()) {   // v0.3's one distance: the objects' and the far plane's
-		g_options.objectDistance = percent ? percent * 5 : 22000;
-		g_options.drawDistance = percent ? percent * 50 : 22000;
+		g_options.objectDistance = percent ? percent * 5 : 10000;
+		g_options.drawDistance = percent ? percent * 50 : 10000;
 	}
 	if (g_options.width <= 0 || g_options.height <= 0) {   // no size given: the desktop's
 #ifdef _WIN32
@@ -246,8 +246,8 @@ static void ReadOptions() {
 		if (g_options.width <= 0 || g_options.height <= 0) g_options.width = 640, g_options.height = 480;
 #endif
 	}
-	g_options.drawDistance = std::clamp(g_options.drawDistance, 5000, 22000);
-	g_options.objectDistance = std::clamp(g_options.objectDistance, 500, 22000);
+	g_options.drawDistance = std::clamp(g_options.drawDistance, 5000, 10000);
+	g_options.objectDistance = std::clamp(g_options.objectDistance, 500, 10000);
 	g_options.anisotropy = std::clamp(g_options.anisotropy, 1, 16);
 	g_options.msaa = g_options.msaa >= 8 ? 8 : g_options.msaa >= 4 ? 4 : g_options.msaa >= 2 ? 2 : 1;
 	g_options.renderScale = std::clamp(g_options.renderScale, 50, 400);
@@ -278,7 +278,7 @@ void HostFitWindow() { FitWindowedResolution(); }
 #endif
 
 // The object draw distance, for the game's culling: the factor its distances are multiplied by, the units over the
-// original's 500 (where the stage's objects are gone), 1 as on the Xbox, up to 44.
+// original's 500 (where the stage's objects are gone), 1 as on the Xbox, up to 20.
 extern "C" float HostDrawDistance(void) {
 	ReadOptions();
 	static bool logged;
@@ -290,8 +290,8 @@ extern "C" float HostDrawDistance(void) {
 	return g_options.objectDistance / 500.0f;
 }
 
-// The draw distance, the far plane's factor of the original's 5000: up to 22000, past the largest stage (21427 units
-// across, an event stage; 16432 the largest one played)
+// The draw distance, the far plane's factor of the original's 5000: up to 10000, past the two
+// drawn points farthest apart in every stage played (8667 units, Stg12) but the skyscraper district (11887, Stg34)
 float HostFarScale() {
 	ReadOptions();
 	return g_options.drawDistance / 5000.0f;
@@ -530,8 +530,8 @@ void HostRemakeTargets();   // host/device.cpp
 void HostSetVSync(bool on);
 int HostMaxSamples();
 bool HostCanDlaa();
-static const int s_draws[] = { 5000, 10000, 15000, 22000 };
-static const int s_objects[] = { 500, 1000, 2500, 5000, 10000, 22000 };
+static const int s_draws[] = { 5000, 10000 };
+static const int s_objects[] = { 500, 1000, 2500, 5000, 10000 };
 
 template <size_t N> static int Step(const int (&list)[N], int value, int direction) {
 	int at = 0;

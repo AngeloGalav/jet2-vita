@@ -1,10 +1,10 @@
 /* JSRF PC port: JSRF/Core/DrawDistance.hpp
 The launcher's distances (host/window.cpp):
-- the draw distance (jsrf.ini "farplane"): the far plane, past which nothing is drawn, 5000 as on the Xbox, up to 22000
+- the draw distance (jsrf.ini "farplane"): the far plane, past which nothing is drawn, 5000 as on the Xbox, up to 10000
   (DrawFarScale, MUSASHI/DeviceLights.cpp's SetProjection through x64/edits.py);
 - the object draw distance ("objectdistance"): the distances past which the game leaves things out or fades them (the
   stage objects' 400 and 500, the walkers' and enemies' fades, the pickups', the effects', the particles', the tag
-  marks'), multiplied by DrawScale(), the units over the original's 500, up to 44;
+  marks'), multiplied by DrawScale(), the units over the original's 500, up to 20;
 - the visibility list ("visibilitylist"): the stage's lists of what can be seen from each region decide which regions are
   drawn, as the original; off, every region that some list shows is (DrawAll: a region in no list is never seen in the
   original, and the Garage keeps a blank white wall in one). The lists were made for the original's reach and are wrong in
@@ -18,7 +18,7 @@ Hooked into Jet2's culling by x64/edits.py.
 
 extern "C" float HostDrawDistance(void);
 
-// the factor, 1 to 44 (read each time: the pause screen's settings change it in play)
+// the factor, 1 to 20 (read each time: the pause screen's settings change it in play)
 inline float DrawSetting() {
 	return HostDrawDistance();
 }

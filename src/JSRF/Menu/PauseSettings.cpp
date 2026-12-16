@@ -46,7 +46,7 @@ static const int s_order[ROWS] = { GRAPHICS + 11, MOUSE_SENS, STICK_SENS, STICK_
                                     5, 4, GRAPHICS + 7, GRAPHICS + 0, GRAPHICS + 8, GRAPHICS + 9, HDR_WHITE, HDR_PEAK, GRAPHICS + 17,
                                     GRAPHICS + 6, GRAPHICS + 5, GRAPHICS + 1, GRAPHICS + 2, GRAPHICS + 3, GRAPHICS + 4 };
 static const char * s_graphicsNames[ITEMS - GRAPHICS] = {
-	"Update Rate", "Draw Distance", "Object Draw Distance", "Draw Whole Stage", "Fog", "Anisotropic Filtering",
+	"Update Rate", "Draw Distance", "Object Draw Distance", "Draw Whole Stage (Experimental)", "Fog", "Anisotropic Filtering",
 	"Anti-aliasing", "Render Scale", "VSync", "HDR", "HDR Brightness", "Freelook", "Camera Mode", "Mouse Sensitivity", "HRTF", "Custom Music",
 	"HDR Peak", "HDR HUD Brightness", "HDR Highlights", "HDR Colour", "Camera Recentering", "Stick Sensitivity", "Stick Dead Zone"
 };

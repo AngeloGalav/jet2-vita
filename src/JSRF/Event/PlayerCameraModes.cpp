@@ -102,7 +102,9 @@ PlayerCamera::PlayerCamera(CActBase * parent, eACTID index, eACTFLAG bitfieldVal
 
 // Address: 0x000A2820
 // Status: matching
+extern "C" void HostFreeCamEnd(void);   // host/input.cpp
 PlayerCamera::~PlayerCamera() {
+	if (this->viewportIndex == 0) HostFreeCamEnd();   // port
 	this->quadList->FreeEntry(this->quadEntry);
 	this->quadList->Release();
 	this->quadDrawer_MAYBE->ClearVertices();
@@ -116,6 +118,7 @@ PlayerCamera::~PlayerCamera() {
 // arguments, which VC7 reuses for the offset-0 reads).
 // Address: 0x000A28B0
 // Status: matching
+static void FreeCamera(PlayerCamera * camera);
 void PlayerCamera::Exec1Default() {
 	if (cameraModeFunctions[this->mode] != NULL) {
 		(this->*cameraModeFunctions[this->mode])();
@@ -130,6 +133,48 @@ void PlayerCamera::Exec1Default() {
 	this->cameraRoll = this->finalRoll;
 	this->viewYaw = xyToAngle(this->fpCameraPos.x - this->trackingCameraPos.x, this->fpCameraPos.z - this->trackingCameraPos.z);
 	this->eyeDistance = vDist(&this->fpCameraPos, &this->trackingCameraPos);
+	FreeCamera(this);
+}
+
+// Port: the free camera (F9 or the left bumper unless set otherwise, host/input.cpp). The view leaves the player where it is and
+// flies: the left stick along the view and sideways, the right stick or the mouse turns it, the right trigger up, the
+// left trigger down, A or B held four times as fast. The player gets no input meanwhile (CPlayerInput.cpp).
+extern "C" int HostFreeCam(void);
+extern "C" void HostFreeCamTake(void);
+extern "C" int HostMouseTurn(int pad, int * yaw, int * pitch);
+static void FreeCamera(PlayerCamera * camera) {
+	static bool on;
+	static D3DVECTOR eye;
+	static int yaw, pitch;
+	if (camera->viewportIndex != 0) return;
+	HostFreeCamTake();
+	if (!HostFreeCam()) {
+		on = false;
+		return;
+	}
+	if (!on) {
+		on = true;
+		eye.x = camera->cameraPosition[0], eye.y = camera->cameraPosition[1], eye.z = camera->cameraPosition[2];
+		yaw = (int)camera->viewYaw;
+		pitch = 0;
+	}
+	const Inputs & in = g_inputs[g_activeController_MAYBE < 4 ? g_activeController_MAYBE : 0];
+	auto dead = [](float v) { return v > -0.2f && v < 0.2f ? 0.0f : v; };
+	float lx = dead(in.lStickX), ly = dead(in.lStickY), rx = dead(in.rStickX2), ry = dead(in.rStickY1);
+	int mouseYaw = 0, mousePitch = 0;
+	HostMouseTurn(0, &mouseYaw, &mousePitch);
+	yaw += (int)(rx * 0x1C0 * g_tickStep) + mouseYaw;
+	pitch += (int)(ry * 0x120 * g_tickStep) + mousePitch;
+	if (pitch > 0x3C00) pitch = 0x3C00;
+	if (pitch < -0x3C00) pitch = -0x3C00;
+	float speed = (in.heldButtonMask & 0xC ? 24.0f : 6.0f) * g_tickStep;
+	D3DVECTOR ahead = { Sin(yaw) * Cos(pitch), -Sin(pitch), Cos(yaw) * Cos(pitch) };
+	eye.x += (ahead.x * -ly + Sin(yaw + 0x4000) * lx) * speed;
+	eye.y += (ahead.y * -ly + in.rTrigger - in.lTrigger) * speed;
+	eye.z += (ahead.z * -ly + Cos(yaw + 0x4000) * lx) * speed;
+	camera->cameraPosition[0] = eye.x, camera->cameraPosition[1] = eye.y, camera->cameraPosition[2] = eye.z;
+	camera->cameraTarget[0] = eye.x + ahead.x * 100.0f, camera->cameraTarget[1] = eye.y + ahead.y * 100.0f, camera->cameraTarget[2] = eye.z + ahead.z * 100.0f;
+	camera->cameraRoll = 0;
 }
 
 

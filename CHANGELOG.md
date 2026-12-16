@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Free camera:** press **F9** or the left bumper to fly around the stage, and again to come back. Set your own button under **Free Camera** on the launcher's Controls page.
+- **Missing buildings:** buildings you could see but the game left out are drawn, on 12 stages.
+- **Draw distance** is the original's unless you raise it, up to 10000. **Draw Whole Stage** is off unless you turn it on, and marked experimental.
+- **Fixed:** the top of a turnaround combo fell from 16x to 7x.
+
 ## v0.9.0 (2026-12-12)
 
 - **Native 64-bit game** on Windows, and new **macOS** (Apple silicon, Metal) and **Linux / Steam Deck** builds, each its own download.

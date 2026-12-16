@@ -531,7 +531,8 @@ class Vulkan : public Device {
 		if (fullScreenExclusive) info.pNext = &fullScreen;
 #endif
 		info.surface = surface;
-		info.minImageCount = std::max(caps.minImageCount, 2u);
+		// three: with two, a frame a little late for the display's refresh waits for the whole next one (30 a second)
+		info.minImageCount = std::max(caps.minImageCount, 3u);
 		if (caps.maxImageCount) info.minImageCount = std::min(info.minImageCount, caps.maxImageCount);
 		info.imageFormat = format.format;
 		info.imageColorSpace = format.colorSpace;
