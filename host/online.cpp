@@ -251,6 +251,41 @@ int s_eventWish;                  // what this player asked for, of the event s_
 int s_eventWishId, s_eventLap, s_eventSection;
 uint32_t s_eventTime;
 
+// JSRF_NET_RACE=file (a test): this player's run of a race from the start on, for tools/netbots.cpp to race (--races). "J2RR",
+// 1, the race, the place on the line, the time at the line in milliseconds and the number of states; each state: its
+// time in seconds, the lap, the section, its size and itself. Written KEPT seconds after the line, while
+// the results are up
+void RaceRecord(double now) {
+	static const char * path = getenv("JSRF_NET_RACE"), * grid = getenv("JSRF_TEST_GRID");
+	static const double KEPT = 8;
+	static double start;
+	static std::vector<uint8_t> states;
+	static uint32_t count;
+	if (!path || s_event.me < 0) return;
+	if (s_event.phase == EVENT_COUNT) start = s_event.until, states.clear(), count = 0;
+	if (s_event.phase < EVENT_PLAY || start <= 0) return;
+	Writer w;
+	float at = (float)(now - start);
+	Writer state;
+	PutState(state, s_mine);
+	w.bytes(&at, 4);
+	w.u8((uint8_t)s_eventLap);
+	w.u16((uint16_t)s_eventSection);
+	w.u16((uint16_t)state.size);
+	w.bytes(state.data, state.size);
+	if (s_mine.place == 9000 + RACES[s_event.race].mission) states.insert(states.end(), w.data, w.data + w.size), count++;
+	if (!s_eventTime || (at < s_eventTime / 1000.0 + KEPT && s_mine.place == 9000 + RACES[s_event.race].mission)) return;
+	if (FILE * f = fopen(path, "wb")) {
+		uint32_t words[5] = { 1, (uint32_t)s_event.race, (uint32_t)(grid ? atoi(grid) : 0), s_eventTime, count };
+		fwrite("J2RR", 1, 4, f);
+		fwrite(words, 4, 5, f);
+		fwrite(states.data(), 1, states.size(), f);
+		fclose(f);
+		Log("the run is in %s: %.2f s, %u states", path, s_eventTime / 1000.0, count);
+	}
+	start = 0;
+}
+
 void WorldReset() {
 	s_event = {};
 	s_event.me = -1;
@@ -726,6 +761,7 @@ void Poll() {
 	double every = s_mine.place >= 0 ? 1.0 / 30 : 0.5;
 	if (now - s_stateSent >= every) {
 		s_stateSent = now;
+		RaceRecord(now);
 		Writer w;
 		PutState(w, s_mine);
 		Send(STATE, w);

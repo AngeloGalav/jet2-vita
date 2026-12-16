@@ -309,6 +309,12 @@ EDITS = {
         # the loops after this one use its i, as VC7's for scope lets them: clang has the standard's scope only
         ('		for (UINT i = 0; i < this->pendingCharacter->textureCount; i++) {',
          '		UINT i;\n		for (i = 0; i < this->pendingCharacter->textureCount; i++) {'),
+        # readPlayer lets a .dat go and keeps its address (readCurrentPlayer clears it). When the character's sounds are
+        # there already nothing is read into it after, and the next character let go (freePlayer) frees the address again,
+        # whoever has it by then: the mission file of the stage one skates into, online, where others' characters are
+        # read all the time (a crash in PickupList, or a loading that never ended).
+        ('		VirtualFree(this->currentPlayerTempFileBuf, 0, MEM_RELEASE);\n		this->nextCurrentCharReadSwitch = eREADPLAYERPROGRESS_READPCMN;',
+         '		VirtualFree(this->currentPlayerTempFileBuf, 0, MEM_RELEASE);\n		this->currentPlayerTempFileBuf = NULL;\n		this->nextCurrentCharReadSwitch = eREADPLAYERPROGRESS_READPCMN;'),
     ],
     # CRI's shared header declares these three with other parameter types than their definitions have, which MSVC's C
     # lets pass and clang does not: the unit that defines one does not see the header's declaration of it.

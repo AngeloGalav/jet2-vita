@@ -75,6 +75,8 @@ void WideOwn(const void * inFile, void * built) {
 	operator delete(old);
 }
 
+extern "C" void HostMissionBuiltFreed(void * built);   // host/watch.cpp: says so when a mission still runs on it
+
 void WideBlockFreed(void * block, size_t size) {
 	size_t from = (size_t)block;
 	if (from > s_high || from + size <= s_low || size == 0) {
@@ -97,6 +99,7 @@ void WideBlockFreed(void * block, size_t size) {
 		}
 		WideUnlock();
 		for (UINT i = 0; i < taken; i++) {
+			HostMissionBuiltFreed(batch[i]);
 			operator delete(batch[i]);
 		}
 		if (taken < 64) {

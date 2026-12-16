@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.9.3 (2026-12-16)
+
+- **Fixed:** going from one area to another could crash the game or leave it loading forever. It happened mostly online, going into the parks and to the race tracks.
+- **Race the bots:** if you'd be the only player in an online **/race**, up to three bots race you. They make room when another player joins.
+
 ## v0.9.2 (2026-12-16)
 
 - **Graffiti Wars:** the online world is now fought over by three gangs, Poison Jam, the Immortals and the Noise Tanks, nonstop. Pick yours as you go online. Each has its own third of the graffiti of every size, and the others' are locked. Spray over the others' marks to take their territory.

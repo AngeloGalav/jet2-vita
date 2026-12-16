@@ -50,6 +50,18 @@ static void TestRun(CPlayer * me) {
 	me->lastPosition = was;
 }
 
+// JSRF_TEST_RACER=1 (a test): the player is the game's own racer, the one the versus race over this track puts beside too
+// few players, on the route its mission has for it. With JSRF_NET_RACE=file (host/online.cpp) that makes the runs that the
+// bots of the online world race (tools/races.py)
+static void TestRacer(CMission * running, CPlayerInput * input) {
+	static const char * on = getenv("JSRF_TEST_RACER");
+	if (on == NULL || input == NULL || input->state == 4 || running->layout->playerPaths.count == 0) return;
+	input->playerMember->path = running->layout->playerPaths.offset.p;
+	input->state = 4;
+	input->StartMemberState(input->playerMember);
+	HostLog("race: the game's own racer skates");
+}
+
 // Each tick of play in a stage of the world (NetDoorsExit): the number of the mission to go to, or -1
 int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 	int track, racers, mine;
@@ -73,7 +85,8 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 			s_back.mission = mission;
 			s_back.at[0] = me->position.x, s_back.at[1] = me->position.y, s_back.at[2] = me->position.z;
 			s_back.angle = (int)me->angleY;
-			*place = HostNetEventGrid() % 4;
+			static const char * grid = getenv("JSRF_TEST_GRID");   // (a test: the place on the line)
+			*place = (grid ? atoi(grid) : HostNetEventGrid()) % 4;
 			HostLog("race: to the track, place %d", *place);
 			return track;
 		}
@@ -98,6 +111,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 		if (input != NULL) input->setSomeFieldToOne();   // held on the line: the pad is not read this tick
 	} else if (phase == PLAY && s_time == 0) {
 		static int lap = -1;
+		TestRacer((CMission *)g_lpActMan->GetAction(eACTID_MISSION), input);
 		TestRun(me);
 		if (path->lap != lap) HostLog("race: lap %d, section %d", lap = path->lap, path->section);
 		if (path->lap >= HostNetEventLaps()) s_time = (unsigned)((HostGameSeconds() - s_go) * 1000.0);

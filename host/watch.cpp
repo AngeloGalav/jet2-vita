@@ -169,6 +169,20 @@ extern "C" void HostMissionEnded(void * mission) {
 	ReleaseSRWLockExclusive(&s_missionLock);
 }
 
+// The 64-bit game's missions hold what was built of the file (WideLoadMission), which goes with the file's own block:
+// WideBlockFreed tells of each thing built that it frees
+extern "C" void HostMissionBuiltFreed(void * built) {
+	AcquireSRWLockExclusive(&s_missionLock);
+	bool inUse = false;
+	for (MissionFile & m : s_missionFiles)
+		if (m.mission && m.file == built) inUse = true, m = {};
+	ReleaseSRWLockExclusive(&s_missionLock);
+	if (!inUse) return;
+	char line[96];
+	snprintf(line, sizeof line, "ERROR: a running mission's file %p is released, by:", built);
+	HostLogStack(line);
+}
+
 extern "C" int __stdcall HostVirtualFree(void * address, SIZE_T bytes, DWORD type) {
 	HostEvent("VirtualFree %p, %zu bytes, type %lx", address, bytes, type);
 	if (type == MEM_RELEASE && address) {
