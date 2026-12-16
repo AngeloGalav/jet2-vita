@@ -1669,6 +1669,9 @@ void HostProfileStart(HANDLE gameThread);   // host/profile.cpp
 
 static void UpdateDlaa();
 static void UpdateHdr();
+#ifdef __ANDROID__
+void HostErrorBox(const char * text);   // host/posix/window.cpp
+#endif
 
 static void InitDevice() {
 	if (s_device) return;
@@ -1691,6 +1694,10 @@ static void InitDevice() {
 		const char * why = "Vulkan could not be started. Jet2 needs a graphics card with Vulkan 1.3: try updating its driver. The log says what was missing.";
 #ifdef _WIN32
 		if (!getenv("JSRF_BACKGROUND")) MessageBoxA(nullptr, why, "Jet2", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+#endif
+#ifdef __ANDROID__
+		why = "Vulkan could not be started. Jet2 needs a phone or tablet whose graphics driver has Vulkan 1.3.";
+		HostErrorBox(why);
 #endif
 		HostFatal("%s", why);
 	}

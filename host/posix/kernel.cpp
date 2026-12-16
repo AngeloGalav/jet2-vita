@@ -66,7 +66,20 @@ struct Thread : Object {
 	DWORD lastError = 0;
 };
 
+#ifdef __ANDROID__
+// The app's own folder is the working folder, as the program's is on the others, before any constructor opens a file
+// there (the log's, host/log.cpp)
+__attribute__((constructor(101))) static void Home() {
+	if (const char * home = getenv("JET2_HOME"))
+		if (chdir(home)) {}
+}
+
+// (Android's runtime keeps SIGUSR1 for itself, blocked in every thread it starts; SIGRTMIN is past the C library's own)
+#define SIGNAL_SUSPEND (SIGRTMIN + 6)
+#define SIGNAL_RESUME (SIGRTMIN + 7)
+#else
 const int SIGNAL_SUSPEND = SIGUSR1, SIGNAL_RESUME = SIGUSR2;
+#endif
 pthread_mutex_t s_lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t s_changed;   // anything that can be waited for changed
 std::vector<Object *> s_handles;   // a handle is 4 * (index + 1)
@@ -187,6 +200,8 @@ struct File : Object {
 	File() : Object(FILE) {}
 	~File() override { if (fd >= 0) close(fd); }
 	int fd = -1;
+	// a file inside the app's package (Packed): where in fd it is, its size (-1: fd is the file), and its file pointer
+	int64_t base = 0, size = -1, at = 0;
 };
 
 struct Entry { std::string name; bool folder; uint64_t bytes; time_t written; };
@@ -319,6 +334,124 @@ std::string Native(const wchar_t * name) {
 	return out;
 }
 
+#ifdef __ANDROID__
+// ---- the game inside the app's package -----------------------------------------------------------------------------------
+//
+// An app made by a computer's launcher with the game in it (launch/apk.h) has the game folder as assets/game, uncompressed:
+// its files are read where they are in the package, and are not on the device twice. They are the files of the game folder
+// beside the program (JET2_HOME/game), where the host and the launcher look, unless there is a folder of that name.
+
+struct PackedFile { std::string name; uint64_t header, size; };   // name: as the disc has it, without its folder
+struct Package {
+	int fd = -1;
+	std::string root;                                              // JET2_HOME/game/, as the paths begin
+	std::map<std::string, PackedFile> files;                       // by the path under root, in lower case
+	std::map<std::string, std::map<std::string, bool>> folders;    // "", "media", ...: the names in each, true for a folder
+};
+
+const Package & Packed() {
+	static const Package * package = [] {
+		Package * p = new Package;
+		const char * home = getenv("JET2_HOME"), * apk = getenv("JET2_APK");
+		struct stat status;
+		if (!home || !apk || !stat((std::string(home) + "/game/Media").c_str(), &status)) return p;
+		int fd = open(apk, O_RDONLY | O_CLOEXEC);
+		if (fd < 0 || fstat(fd, &status)) return p;
+		// the zip's end, which says where its directory is (a package's comment is empty)
+		auto u16 = [](const uint8_t * b) { return (uint32_t)b[0] | (uint32_t)b[1] << 8; };
+		auto u32 = [&](const uint8_t * b) { return u16(b) | u16(b + 2) << 16; };
+		uint8_t end[22];
+		if (status.st_size < 22 || pread(fd, end, 22, status.st_size - 22) != 22 || u32(end) != 0x06054b50) {
+			close(fd);
+			return p;
+		}
+		std::vector<uint8_t> list(u32(end + 12));
+		if (pread(fd, list.data(), list.size(), u32(end + 16)) != (ssize_t)list.size()) list.clear();
+		static const char prefix[] = "assets/game/";
+		const size_t skip = sizeof prefix - 1;
+		for (size_t at = 0; at + 46 <= list.size() && u32(&list[at]) == 0x02014b50;) {
+			const uint8_t * e = &list[at];
+			size_t length = u16(e + 28), next = at + 46 + length + u16(e + 30) + u16(e + 32);
+			if (next > list.size()) break;
+			std::string path((const char *)e + 46, length);
+			at = next;
+			if (path.compare(0, skip, prefix) || u16(e + 10) != 0) continue;   // (stored ones only)
+			path = path.substr(skip);
+			std::string lower = Lower(path);
+			size_t slash = path.find_last_of('/');
+			p->files[lower] = { slash == std::string::npos ? path : path.substr(slash + 1), u32(e + 42), u32(e + 24) };
+			// the file in its folder, and each folder in the one above
+			for (bool folder = false;; folder = true) {
+				slash = path.find_last_of('/');
+				std::string above = slash == std::string::npos ? "" : path.substr(0, slash);
+				p->folders[Lower(above)][slash == std::string::npos ? path : path.substr(slash + 1)] = folder;
+				if (above.empty()) break;
+				path = above;
+			}
+		}
+		if (p->files.empty()) {
+			close(fd);
+			return p;
+		}
+		p->fd = fd;
+		p->root = std::string(home) + "/game/";
+		return p;
+	}();
+	return *package;
+}
+
+// The path under the packed game's folder, in lower case, of a path of Windows'; false when it is elsewhere
+bool PackedPath(const std::string & path, std::string & under) {
+	const Package & package = Packed();
+	if (package.fd < 0) return false;
+	std::string whole = path;
+	while (whole.size() > 1 && whole.back() == '/') whole.pop_back();
+	whole += '/';
+	if (whole.compare(0, package.root.size(), package.root)) return false;
+	under.clear();
+	for (char c : Lower(whole.substr(package.root.size())))
+		if (c != '/' || (!under.empty() && under.back() != '/')) under += c;
+	if (!under.empty() && under.back() == '/') under.pop_back();
+	return true;
+}
+
+// Where in the package a file's bytes begin: after its own header, whose length is said there alone
+int64_t PackedBase(const PackedFile & file) {
+	uint8_t h[30];
+	if (pread(Packed().fd, h, 30, (off_t)file.header) != 30) return -1;
+	return (int64_t)file.header + 30 + (h[26] | h[27] << 8) + (h[28] | h[29] << 8);
+}
+
+const PackedFile * FindPacked(const std::string & under) {
+	auto found = Packed().files.find(under);
+	return found == Packed().files.end() ? nullptr : &found->second;
+}
+
+// A packed file for the C library's functions
+struct Stream { int64_t base, size, at; };
+FILE * OpenPackedStream(const PackedFile & file) {
+	Stream * stream = new Stream{ PackedBase(file), (int64_t)file.size, 0 };
+	return funopen64(stream, [](void * cookie, char * out, int bytes) -> int {
+		Stream * s = (Stream *)cookie;
+		int64_t left = s->size - s->at;
+		ssize_t got = left <= 0 ? 0 : pread(Packed().fd, out, (size_t)(bytes < left ? bytes : left), (off_t)(s->base + s->at));
+		if (got > 0) s->at += got;
+		return (int)got;
+	}, nullptr, [](void * cookie, fpos64_t to, int from) -> fpos64_t {
+		Stream * s = (Stream *)cookie;
+		int64_t at = to + (from == SEEK_CUR ? s->at : from == SEEK_END ? s->size : 0);
+		if (at < 0) {
+			errno = EINVAL;
+			return -1;
+		}
+		return s->at = at;
+	}, [](void * cookie) -> int {
+		delete (Stream *)cookie;
+		return 0;
+	});
+}
+#endif
+
 DWORD ErrorOf(int error) {
 	switch (error) {
 		case ENOENT: return ERROR_FILE_NOT_FOUND;
@@ -407,6 +540,15 @@ std::string HostNativePath(const wchar_t * name) { return Native(name); }
 FILE * _wfopen(const wchar_t * name, const wchar_t * mode) {
 	char narrow[8] = "";
 	for (int i = 0; i < 7 && mode[i]; i++) narrow[i] = (char)mode[i];
+#ifdef __ANDROID__
+	std::string under;
+	if (PackedPath(Utf8(name), under)) {
+		const PackedFile * file = narrow[0] == 'r' && !strchr(narrow, '+') ? FindPacked(under) : nullptr;
+		if (file) return OpenPackedStream(*file);
+		errno = ENOENT;
+		return nullptr;
+	}
+#endif
 	return fopen(Native(name).c_str(), narrow);
 }
 
@@ -810,6 +952,24 @@ void GetSystemTimeAsFileTime(FILETIME * out) {
 // ---- files -------------------------------------------------------------------------------------------------------------
 
 HANDLE CreateFileW(const wchar_t * name, DWORD access, DWORD, SECURITY_ATTRIBUTES *, DWORD disposition, DWORD, HANDLE) {
+#ifdef __ANDROID__
+	std::string under;
+	if (PackedPath(Utf8(name), under)) {
+		const PackedFile * packed = access & GENERIC_WRITE ? nullptr : FindPacked(under);
+		int64_t base = packed ? PackedBase(*packed) : -1;
+		int own = base < 0 ? -1 : fcntl(Packed().fd, F_DUPFD_CLOEXEC, 0);
+		if (own < 0) {
+			SetLastError(packed ? ERROR_INVALID_HANDLE : ERROR_FILE_NOT_FOUND);
+			return INVALID_HANDLE_VALUE;
+		}
+		File * file = new File;
+		file->fd = own;
+		file->base = base;
+		file->size = (int64_t)packed->size;
+		Locked locked;
+		return NewHandle(file);
+	}
+#endif
 	std::string path = Native(name);
 	int flags = (access & GENERIC_WRITE) ? ((access & GENERIC_READ) ? O_RDWR : O_WRONLY) : O_RDONLY;
 	switch (disposition) {
@@ -835,6 +995,16 @@ HANDLE CreateFileW(const wchar_t * name, DWORD access, DWORD, SECURITY_ATTRIBUTE
 	return NewHandle(file);
 }
 
+#ifdef __ANDROID__
+// A file the system opened for the app, the disc image picked (launch/launcher.cpp): it is closed with the handle
+HANDLE HostHandleOfFd(int fd) {
+	File * file = new File;
+	file->fd = fd;
+	Locked locked;
+	return NewHandle(file);
+}
+#endif
+
 static int FdOf(HANDLE handle) {
 	Locked locked;
 	File * file = FindKind<File>(handle, Object::FILE);
@@ -844,14 +1014,29 @@ static int FdOf(HANDLE handle) {
 // A read or write with an OVERLAPPED is at its offset and is done when this returns: its event is set, and what
 // asks later whether it is done is told so.
 BOOL KernelReadFile(HANDLE handle, void * buffer, DWORD bytes, DWORD * done, OVERLAPPED * overlapped) {
-	int fd = FdOf(handle);
+	const DWORD wanted = bytes;
+	int fd = -1;
+	int64_t base = 0, size = -1, from = 0;
+	{
+		Locked locked;
+		if (File * file = FindKind<File>(handle, Object::FILE)) {
+			fd = file->fd, base = file->base, size = file->size;
+			if (size >= 0) {   // inside the package: no further than its own end, from its own pointer
+				from = overlapped ? (int64_t)((uint64_t)overlapped->OffsetHigh << 32 | overlapped->Offset) : file->at;
+				int64_t left = from < size ? size - from : 0;
+				if (bytes > left) bytes = (DWORD)left;
+				if (!overlapped) file->at += bytes;
+			}
+		}
+	}
 	if (fd < 0) {
 		SetLastError(ERROR_INVALID_HANDLE);
 		return FALSE;
 	}
 	ssize_t total = 0;
 	while ((DWORD)total < bytes) {
-		ssize_t got = overlapped ? pread(fd, (char *)buffer + total, bytes - total, (off_t)(((uint64_t)overlapped->OffsetHigh << 32 | overlapped->Offset) + total))
+		ssize_t got = size >= 0 ? pread(fd, (char *)buffer + total, bytes - total, (off_t)(base + from + total))
+		            : overlapped ? pread(fd, (char *)buffer + total, bytes - total, (off_t)(((uint64_t)overlapped->OffsetHigh << 32 | overlapped->Offset) + total))
 		                         : read(fd, (char *)buffer + total, bytes - total);
 		if (got < 0 && errno == EINTR) continue;
 		if (got < 0) {
@@ -866,7 +1051,7 @@ BOOL KernelReadFile(HANDLE handle, void * buffer, DWORD bytes, DWORD * done, OVE
 		overlapped->Internal = 0;
 		overlapped->InternalHigh = (ULONG_PTR)total;
 		if (overlapped->hEvent) SetEvent(overlapped->hEvent);
-		if (!total && bytes) {
+		if (!total && wanted) {
 			SetLastError(ERROR_HANDLE_EOF);
 			return FALSE;
 		}
@@ -921,6 +1106,20 @@ BOOL GetOverlappedResult(HANDLE, OVERLAPPED * overlapped, DWORD * bytes, BOOL) {
 
 BOOL SetFilePointerEx(HANDLE handle, LARGE_INTEGER distance, LARGE_INTEGER * now, DWORD method) {
 	int fd = FdOf(handle);
+	{
+		Locked locked;
+		File * file = FindKind<File>(handle, Object::FILE);
+		if (file && file->size >= 0) {
+			int64_t to = distance.QuadPart + (method == FILE_BEGIN ? 0 : method == FILE_CURRENT ? file->at : file->size);
+			if (to < 0) {
+				locked.self->lastError = ERROR_INVALID_PARAMETER;
+				return FALSE;
+			}
+			file->at = to;
+			if (now) now->QuadPart = to;
+			return TRUE;
+		}
+	}
 	off_t at = fd < 0 ? -1 : lseek(fd, (off_t)distance.QuadPart, method == FILE_BEGIN ? SEEK_SET : method == FILE_CURRENT ? SEEK_CUR : SEEK_END);
 	if (at < 0) {
 		SetLastError(fd < 0 ? ERROR_INVALID_HANDLE : ErrorOf(errno));
@@ -940,6 +1139,14 @@ DWORD SetFilePointer(HANDLE handle, LONG distance, LONG * high, DWORD method) {
 }
 
 BOOL GetFileSizeEx(HANDLE handle, LARGE_INTEGER * size) {
+	{
+		Locked locked;
+		File * file = FindKind<File>(handle, Object::FILE);
+		if (file && file->size >= 0) {
+			size->QuadPart = file->size;
+			return TRUE;
+		}
+	}
 	struct stat status;
 	int fd = FdOf(handle);
 	if (fd < 0 || fstat(fd, &status)) {
@@ -969,6 +1176,21 @@ BOOL SetEndOfFile(HANDLE handle) {
 
 BOOL GetFileAttributesExW(const wchar_t * name, GET_FILEEX_INFO_LEVELS, void * out) {
 	struct stat status;
+#ifdef __ANDROID__
+	std::string under;
+	if (PackedPath(Utf8(name), under)) {
+		const PackedFile * file = FindPacked(under);
+		if (!file && !Packed().folders.count(under)) {
+			SetLastError(ERROR_FILE_NOT_FOUND);
+			return FALSE;
+		}
+		WIN32_FILE_ATTRIBUTE_DATA * data = (WIN32_FILE_ATTRIBUTE_DATA *)out;
+		memset(data, 0, sizeof *data);
+		data->dwFileAttributes = file ? FILE_ATTRIBUTE_ARCHIVE : FILE_ATTRIBUTE_DIRECTORY;
+		data->nFileSizeLow = file ? (DWORD)file->size : 0;
+		return TRUE;
+	}
+#endif
 	if (stat(Native(name).c_str(), &status)) {
 		SetLastError(ErrorOf(errno));
 		return FALSE;
@@ -1044,6 +1266,26 @@ HANDLE FindFirstFileW(const wchar_t * pattern, WIN32_FIND_DATAW * data) {
 	std::string mask = slash == std::string::npos ? path : path.substr(slash + 1);
 	std::string folder = slash == std::string::npos ? "." : slash == 0 ? "/" : path.substr(0, slash);
 	if (mask == "*.*") mask = "*";
+#ifdef __ANDROID__
+	std::string under;
+	if (PackedPath(folder, under)) {
+		auto names = Packed().folders.find(under);
+		Listing * listing = new Listing;
+		if (names != Packed().folders.end())
+			for (auto & [name, isFolder] : names->second) {
+				const PackedFile * file = isFolder ? nullptr : FindPacked((under.empty() ? "" : under + "/") + Lower(name));
+				if (Matches(mask.c_str(), name.c_str())) listing->entries.push_back({ name, isFolder, file ? file->size : 0, 0 });
+			}
+		if (listing->entries.empty()) {
+			delete listing;
+			SetLastError(ERROR_FILE_NOT_FOUND);
+			return INVALID_HANDLE_VALUE;
+		}
+		Fill(data, listing->entries[listing->next++]);
+		Locked locked;
+		return NewHandle(listing);
+	}
+#endif
 	std::wstring wideFolder = Wide(folder.c_str(), false);
 	folder = Native(wideFolder.c_str());
 	DIR * dir = opendir(folder.c_str());
@@ -1090,6 +1332,11 @@ DWORD GetModuleFileNameA(HMODULE, char * name, DWORD size) {
 	_NSGetExecutablePath(path, &room);
 	char real[4096];
 	if (realpath(path, real)) strcpy(path, real);
+#elif defined(__ANDROID__)
+	// the app's own folder of the shared storage, as if the program were in it: the activity sets it before it loads the
+	// program (Jet2Activity.java)
+	const char * home = getenv("JET2_HOME");
+	snprintf(path, sizeof path, "%s/Jet2", home ? home : "/data/local/tmp");
 #else
 	ssize_t got = readlink("/proc/self/exe", path, sizeof path - 1);
 	path[got < 0 ? 0 : got] = 0;

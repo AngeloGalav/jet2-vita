@@ -28,6 +28,7 @@
 #include <nvsdk_ngx_helpers_vk.h>
 #endif
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -40,6 +41,11 @@
 
 extern "C" volatile long g_hostHoldingLow;   // host/crt.cpp: what is allocated while it is set is the host's, not the game's
 
+void HostDecodeBlock(DWORD format, const uint8_t * block, uint32_t out[16]);   // host/textures.cpp
+#ifdef __ANDROID__
+std::atomic<bool> g_surfaceNew;   // the app came back to the front, with another surface (host/posix/window.cpp)
+#endif
+
 namespace gpu {
 
 #ifdef _WIN32
@@ -49,13 +55,14 @@ namespace gpu {
 #endif
 #define VK_GLOBAL(X) X(vkCreateInstance) X(vkEnumerateInstanceVersion) X(vkEnumerateInstanceExtensionProperties)
 #define VK_INSTANCE(X) \
-	X(vkDestroyInstance) X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties) X(vkGetPhysicalDeviceFeatures) \
+	X(vkDestroySurfaceKHR) X(vkDestroyInstance) X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties) X(vkGetPhysicalDeviceFeatures) \
 	X(vkGetPhysicalDeviceQueueFamilyProperties) X(vkGetPhysicalDeviceMemoryProperties) \
 	X(vkGetPhysicalDeviceFormatProperties) X(vkEnumerateDeviceExtensionProperties) X(vkCreateDevice) X(vkGetDeviceProcAddr) \
 	VK_SURFACE(X) X(vkGetPhysicalDeviceSurfaceSupportKHR) X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) \
 	X(vkGetPhysicalDeviceSurfaceFormatsKHR) X(vkGetPhysicalDeviceSurfacePresentModesKHR) X(vkGetPhysicalDeviceFeatures2)
 #define VK_DEVICE(X) \
-	X(vkGetDeviceQueue) X(vkDeviceWaitIdle) X(vkCreateSwapchainKHR) X(vkDestroySwapchainKHR) X(vkGetSwapchainImagesKHR) \
+	X(vkGetDeviceQueue) X(vkCreateDescriptorPool) X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) \
+	X(vkCmdBindDescriptorSets) X(vkDeviceWaitIdle) X(vkCreateSwapchainKHR) X(vkDestroySwapchainKHR) X(vkGetSwapchainImagesKHR) \
 	X(vkAcquireNextImageKHR) X(vkQueuePresentKHR) X(vkQueueSubmit) X(vkCreateCommandPool) X(vkResetCommandPool) \
 	X(vkAllocateCommandBuffers) X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkCreateFence) X(vkWaitForFences) \
 	X(vkResetFences) X(vkCreateSemaphore) X(vkDestroySemaphore) X(vkAllocateMemory) X(vkFreeMemory) X(vkMapMemory) \
@@ -157,6 +164,8 @@ struct Frame {
 	size_t chunk = 0;
 	std::vector<Texture *> released;
 	std::vector<Geometry *> releasedGeometry;
+	std::vector<VkDescriptorSet> sets;   // without push descriptors: its draws', kept and written again each frame
+	size_t setsUsed = 0;
 };
 
 struct Slice {
@@ -187,6 +196,8 @@ class Vulkan : public Device {
 	bool acquired = false;   // a swapchain image is taken for this frame (EndFrame), for Present
 	bool vsync = false;
 	bool wireframe = false, anisotropy = false;
+	bool pushes = true;      // VK_KHR_push_descriptor; some phones' drivers have none, and a draw's are in a set (DescriptorSet)
+	bool blocks4x4 = true;   // the GPU reads BC textures; many of the phones' do not, and are given them decoded (CreateTexture)
 	bool surfaceCapabilities2 = false, fullScreenExclusive = false;
 	bool colourSpaces = false;            // the instance has VK_EXT_swapchain_colorspace: HDR10 can be asked for
 	bool hdrWanted = false, hdr = false;  // SetHdr: asked for, and what the swapchain is
@@ -316,7 +327,12 @@ class Vulkan : public Device {
 		const wchar_t * name = L"libdxcompiler.so";
 #endif
 		// with its names its own: the library has a compiler's worth of them
+#ifdef __ANDROID__
+		dxc = dlopen("libdxcompiler.so", RTLD_NOW | RTLD_LOCAL);   // (in the app's package, where the system looks)
+		if (!dxc) HostLog("vulkan: %s", dlerror());
+#else
 		dxc = dlopen(HostNativePath((folder + name).c_str()).c_str(), RTLD_NOW | RTLD_LOCAL);
+#endif
 		if (!dxc) return Fail("libdxcompiler is missing beside the executable");
 		dxcCreate = (DxcCreateInstanceProc)dlsym(dxc, "DxcCreateInstance");
 #endif
@@ -390,6 +406,15 @@ class Vulkan : public Device {
 		return false;
 	}
 
+#ifndef _WIN32
+	bool MakeSurface() {
+		if (SDL_Vulkan_CreateSurface((SDL_Window *)window, instance, nullptr, &surface)) return true;
+		surface = VK_NULL_HANDLE;
+		HostLog("vulkan: %s", SDL_GetError());
+		return Fail("SDL_Vulkan_CreateSurface");
+	}
+#endif
+
 	bool CreateDevice() {
 #ifdef _WIN32
 		VkWin32SurfaceCreateInfoKHR si = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
@@ -399,10 +424,7 @@ class Vulkan : public Device {
 		if (r != VK_SUCCESS) return Fail("vkCreateWin32SurfaceKHR", r);
 #else
 		VkResult r = VK_SUCCESS;
-		if (!SDL_Vulkan_CreateSurface((SDL_Window *)window, instance, nullptr, &surface)) {
-			HostLog("vulkan: %s", SDL_GetError());
-			return Fail("SDL_Vulkan_CreateSurface");
-		}
+		if (!MakeSurface()) return false;
 #endif
 		uint32_t count = 0;
 		vkEnumeratePhysicalDevices(instance, &count, nullptr);
@@ -412,8 +434,7 @@ class Vulkan : public Device {
 		for (VkPhysicalDevice d : devices) {
 			VkPhysicalDeviceProperties p;
 			vkGetPhysicalDeviceProperties(d, &p);
-			if (p.apiVersion < VK_API_VERSION_1_3 || !HasExtension(d, VK_KHR_SWAPCHAIN_EXTENSION_NAME) ||
-			    !HasExtension(d, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME))
+			if (p.apiVersion < VK_API_VERSION_1_3 || !HasExtension(d, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
 				continue;
 			uint32_t families = 0;
 			vkGetPhysicalDeviceQueueFamilyProperties(d, &families, nullptr);
@@ -428,7 +449,7 @@ class Vulkan : public Device {
 				break;
 			}
 		}
-		if (!physical) return Fail("no GPU with Vulkan 1.3, push descriptors and a queue that draws to the window");
+		if (!physical) return Fail("no GPU with Vulkan 1.3 and a queue that draws to the window");
 		vkGetPhysicalDeviceProperties(physical, &properties);
 		vkGetPhysicalDeviceMemoryProperties(physical, &memoryProperties);
 #ifdef _WIN32
@@ -441,9 +462,11 @@ class Vulkan : public Device {
 		VkPhysicalDeviceFeatures2 query = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &available13 };
 		vkGetPhysicalDeviceFeatures2(physical, &query);
 		if (!available13.dynamicRendering) return Fail("no dynamic rendering");
-		if (!available.textureCompressionBC) return Fail("no BC texture compression");
+		static const bool decoded = getenv("JSRF_NOBC") && atoi(getenv("JSRF_NOBC"));   // (a test of the decoding)
+		blocks4x4 = available.textureCompressionBC && !decoded;
+		if (!blocks4x4) HostLog("vulkan: BC textures are decoded: %s", decoded ? "JSRF_NOBC" : "the GPU has none");
 		VkPhysicalDeviceFeatures features = {};
-		features.textureCompressionBC = VK_TRUE;
+		features.textureCompressionBC = blocks4x4;
 		features.samplerAnisotropy = anisotropy = available.samplerAnisotropy;
 		features.fillModeNonSolid = wireframe = available.fillModeNonSolid;
 		VkPhysicalDeviceVulkan13Features features13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
@@ -454,7 +477,11 @@ class Vulkan : public Device {
 		qi.queueFamilyIndex = family;
 		qi.queueCount = 1;
 		qi.pQueuePriorities = &priority;
-		std::vector<const char *> extensions = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME };
+		std::vector<const char *> extensions = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+		static const bool sets = getenv("JSRF_NOPUSH") && atoi(getenv("JSRF_NOPUSH"));   // (a test of the sets)
+		pushes = HasExtension(physical, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) && !sets;
+		if (pushes) extensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+		else HostLog("vulkan: descriptor sets, not push descriptors");
 #ifdef _WIN32
 		if (fullScreenExclusive) extensions.push_back(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME);
 #endif
@@ -689,9 +716,28 @@ class Vulkan : public Device {
 		vkSetHdrMetadataEXT(device, 1, &swapchain, &data);
 	}
 
+#ifdef __ANDROID__
+	// The app's window has another surface each time the app comes to the front again: the old one is gone with what was
+	// made for it. (The device's work is done: every caller of CreateSwapchain waits for it.)
+	bool RemakeSurface() {
+		if (swapchain) vkDestroySwapchainKHR(device, swapchain, nullptr);
+		swapchain = VK_NULL_HANDLE;
+		swapImages.clear();
+		if (surface) vkDestroySurfaceKHR(instance, surface, nullptr);
+		surface = VK_NULL_HANDLE;
+		return MakeSurface();
+	}
+#endif
+
 	bool CreateSwapchain() {
 		VkSurfaceCapabilitiesKHR caps;
+#ifdef __ANDROID__
+		if ((g_surfaceNew.exchange(false) || !surface) && !RemakeSurface()) return false;
+#endif
 		VkResult r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical, surface, &caps);
+#ifdef __ANDROID__
+		if (r == VK_ERROR_SURFACE_LOST_KHR && RemakeSurface()) r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical, surface, &caps);
+#endif
 		if (r != VK_SUCCESS) return Fail("surface capabilities", r);
 		if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return Fail("swapchain transfer destination is unavailable");
 		VkExtent2D extent = caps.currentExtent;
@@ -754,6 +800,11 @@ class Vulkan : public Device {
 		info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
 		info.preTransform = caps.currentTransform;
 		info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+#ifdef __ANDROID__
+		// the screen is a portrait one turned on its side: the system turns the picture (the game draws it upright)
+		if (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) info.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+		if (!(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)) info.compositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+#endif
 		info.presentMode = presentMode;
 		info.clipped = VK_TRUE;
 		info.oldSwapchain = swapchain;
@@ -813,7 +864,7 @@ class Vulkan : public Device {
 			                           : i < 6 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLER;
 		}
 		VkDescriptorSetLayoutCreateInfo li = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-		li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+		li.flags = pushes ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0;
 		li.bindingCount = 10;
 		li.pBindings = bindings;
 		if (vkCreateDescriptorSetLayout(device, &li, nullptr, &setLayout) != VK_SUCCESS) return Fail("descriptor set layout");
@@ -1102,6 +1153,7 @@ class Vulkan : public Device {
 			f.chunk = 0;
 		}
 		vkResetCommandPool(device, f.pool, 0);
+		f.setsUsed = 0;
 		BeginCommands();
 	}
 
@@ -1358,7 +1410,37 @@ public:
 
 	const char * Name() override { return "Vulkan"; }
 
+	// A BC texture for a GPU that reads none: every level of it as plain colours.
+	Texture * CreateDecoded(const TextureDesc & d, const SubData * initial) {
+		TextureDesc plain = d;
+		plain.format = FORMAT_BGRA8;
+		if (!initial) return CreateTexture(plain, nullptr);
+		const DWORD format = d.format == FORMAT_BC1 ? 0x0C : d.format == FORMAT_BC2 ? 0x0E : 0x0F;   // the Xbox's numbers
+		const UINT blockBytes = d.format == FORMAT_BC1 ? 8 : 16;
+		uint32_t levels = d.generateMips ? 1 : d.levels, count = (d.kind == KIND_CUBE ? 6 : 1) * levels;
+		std::vector<std::vector<uint32_t>> pixels(count);
+		std::vector<SubData> data(count);
+		for (uint32_t i = 0; i < count; i++) {
+			UINT w = std::max(d.width >> i % levels, 1u), h = std::max(d.height >> i % levels, 1u);
+			UINT z = d.kind == KIND_3D ? std::max(d.depth >> i % levels, 1u) : 1;
+			pixels[i].resize((size_t)w * h * z);
+			for (UINT k = 0; k < z; k++)
+				for (UINT by = 0; by < (h + 3) / 4; by++)
+					for (UINT bx = 0; bx < (w + 3) / 4; bx++) {
+						uint32_t block[16];
+						HostDecodeBlock(format, (const uint8_t *)initial[i].data + (size_t)k * initial[i].slicePitch +
+						                        (size_t)by * initial[i].rowPitch + (size_t)bx * blockBytes, block);
+						for (UINT p = 0; p < 16; p++)
+							if (bx * 4 + p % 4 < w && by * 4 + p / 4 < h)
+								pixels[i][((size_t)k * h + by * 4 + p / 4) * w + bx * 4 + p % 4] = block[p];
+					}
+			data[i] = { pixels[i].data(), w * 4, w * h * 4 };
+		}
+		return CreateTexture(plain, data.data());
+	}
+
 	Texture * CreateTexture(const TextureDesc & d, const SubData * initial) override {
+		if (!blocks4x4 && d.format >= FORMAT_BC1 && d.format <= FORMAT_BC3) return CreateDecoded(d, initial);
 		static const VkFormat formats[] = { COLOUR_FORMAT, VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC2_UNORM_BLOCK,
 		                                    VK_FORMAT_BC3_UNORM_BLOCK, VK_FORMAT_UNDEFINED, MOTION_FORMAT,
 		                                    FLOAT_FORMAT, HDR10_FORMAT };
@@ -1706,6 +1788,52 @@ public:
 		if (g) frame().releasedGeometry.push_back(g);
 	}
 
+	// A set of this frame's with everything the draw has bound (b), for a device without push descriptors.
+	VkDescriptorSet DescriptorSet(const Bound & b) {
+		Frame & f = frame();
+		if (f.setsUsed == f.sets.size()) {   // more than any frame before had: another pool, and all of its sets
+			const uint32_t SETS = 512;
+			VkDescriptorPoolSize sizes[] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, SETS * 2 }, { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, SETS * 4 },
+			                                 { VK_DESCRIPTOR_TYPE_SAMPLER, SETS * 4 } };
+			VkDescriptorPoolCreateInfo pi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+			pi.maxSets = SETS;
+			pi.poolSizeCount = 3;
+			pi.pPoolSizes = sizes;
+			VkDescriptorPool pool;
+			VkResult r = vkCreateDescriptorPool(device, &pi, nullptr, &pool);
+			if (r != VK_SUCCESS) HostFatal("vulkan: descriptor pool (%d)", (int)r);
+			std::vector<VkDescriptorSetLayout> layouts(SETS, setLayout);
+			VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+			ai.descriptorPool = pool;
+			ai.descriptorSetCount = SETS;
+			ai.pSetLayouts = layouts.data();
+			f.sets.resize(f.sets.size() + SETS);
+			r = vkAllocateDescriptorSets(device, &ai, &f.sets[f.setsUsed]);
+			if (r != VK_SUCCESS) HostFatal("vulkan: descriptor sets (%d)", (int)r);
+		}
+		VkDescriptorSet set = f.sets[f.setsUsed++];
+		VkWriteDescriptorSet writes[10];
+		VkDescriptorImageInfo images[8];
+		for (uint32_t i = 0; i < 10; i++) {
+			VkWriteDescriptorSet & w = writes[i];
+			w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+			w.dstSet = set;
+			w.dstBinding = i;
+			w.descriptorCount = 1;
+			if (i < 2) {
+				w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+				w.pBufferInfo = &b.constants[i];
+				continue;
+			}
+			w.descriptorType = i < 6 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLER;
+			images[i - 2] = i < 6 ? VkDescriptorImageInfo{ VK_NULL_HANDLE, b.views[i - 2], VK_IMAGE_LAYOUT_GENERAL }
+			                      : VkDescriptorImageInfo{ b.samplers[i - 6], VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
+			w.pImageInfo = &images[i - 2];
+		}
+		vkUpdateDescriptorSets(device, 10, writes, 0, nullptr);
+		return set;
+	}
+
 	void Submit(const Draw & r) override {
 		RECT s = r.scissor;
 		s.left = std::max(s.left, (LONG)0);
@@ -1817,7 +1945,10 @@ public:
 			vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 			boundPipeline = pipeline;
 		}
-		if (writeCount) vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, writeCount, writes);
+		if (writeCount && !pushes) {
+			VkDescriptorSet set = DescriptorSet(b);
+			vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &set, 0, nullptr);
+		} else if (writeCount) vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, writeCount, writes);
 		b.pushed = true;
 		VkViewport viewport = { r.viewport[0], r.viewport[1], r.viewport[2], r.viewport[3], 0, 1 };
 		VkRect2D scissor = { { s.left, s.top }, { (uint32_t)(s.right - s.left), (uint32_t)(s.bottom - s.top) } };
@@ -1900,6 +2031,15 @@ public:
 		Resolve(back);
 		Outside();
 		acquired = false;
+#ifdef __ANDROID__
+		if (g_surfaceNew) {   // back at the front: the window's new surface, before anything is shown on the old
+			SubmitCommands(VK_NULL_HANDLE, VK_NULL_HANDLE);
+			vkDeviceWaitIdle(device);
+			CreateSwapchain();
+			Restart(false);
+			Outside();
+		}
+#endif
 		if (swapchain) {
 			VkResult r = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, frame().acquired, VK_NULL_HANDLE, &swapIndex);
 			if (r == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -1971,6 +2111,9 @@ public:
 			info.pImageIndices = &swapIndex;
 			VkResult r = vkQueuePresentKHR(queue, &info);
 			acquired = false;
+#ifdef __ANDROID__
+			if (r == VK_SUBOPTIMAL_KHR) r = VK_SUCCESS;   // (said of every frame the system turns, see preTransform)
+#endif
 			if (r != VK_SUCCESS) {
 				vkDeviceWaitIdle(device);
 				CreateSwapchain();
@@ -1983,6 +2126,9 @@ public:
 #ifndef _WIN32
 		// the window's size changed under a swapchain that has it (CreateSwapchain)
 		int windowWidth = 0, windowHeight = 0;
+#ifdef __ANDROID__
+		const bool windowSized = true;   // (a foldable opened, a split screen: only suboptimal, which is said always)
+#endif
 		if (windowSized && swapchain && SDL_GetWindowSizeInPixels((SDL_Window *)window, &windowWidth, &windowHeight) &&
 		    windowWidth > 0 && windowHeight > 0 && ((uint32_t)windowWidth != swapExtent.width || (uint32_t)windowHeight != swapExtent.height)) {
 			vkDeviceWaitIdle(device);

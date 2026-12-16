@@ -375,6 +375,9 @@ void GetSystemInfo(SYSTEM_INFO * information) {
 // the maps of the memory, so that the constructors can allocate.
 #ifdef __APPLE__
 extern "C" const char s_imageFirst __asm("__mh_execute_header");
+#elif defined(__ANDROID__)
+extern "C" __attribute__((visibility("hidden"))) const char __ehdr_start;   // (the game is a library there)
+#define s_imageFirst __ehdr_start
 #else
 extern "C" const char __executable_start;
 #define s_imageFirst __executable_start
@@ -434,4 +437,9 @@ _HostCallOnStack:
 
 // The game's constructors are the program's own (no section of them), run before main; main runs the game on the
 // thread's own stack
+#ifdef __ANDROID__
+// SDL's activity calls it, on a thread whose stack is as large as another system's first one (tools/android.py)
+extern "C" int SDL_main(int, char **) { return game_main(); }
+#else
 int main() { return game_main(); }
+#endif

@@ -27,6 +27,10 @@
 #include "../host/musiccache.h"
 #include <thread>
 #include <atomic>
+#ifndef __ANDROID__
+#include "apk.h"
+#include <bcrypt.h>
+#endif
 namespace fs = std::filesystem;
 
 #ifdef _WIN32
@@ -35,6 +39,7 @@ namespace fs = std::filesystem;
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "bcrypt.lib")
 #include <wininet.h>
 
 #include <gdiplus.h>
@@ -49,6 +54,10 @@ namespace fs = std::filesystem;
 #include <dlfcn.h>
 #include <sys/xattr.h>
 #include <CoreFoundation/CoreFoundation.h>
+#endif
+#ifdef __ANDROID__
+#include <android/log.h>
+#include <jni.h>
 #endif
 extern char ** environ;
 
@@ -134,7 +143,11 @@ BOOL KernelHeapFree(HANDLE, DWORD, void * block) { free(block); return TRUE; }
 void HostLog(const char * format, ...) {
 	va_list args;
 	va_start(args, format);
+#ifdef __ANDROID__
+	__android_log_vprint(ANDROID_LOG_INFO, "Jet2 launcher", format, args);
+#else
 	vfprintf(stderr, format, args);
+#endif
 	va_end(args);
 	fputc('\n', stderr);
 }
@@ -146,6 +159,34 @@ void HostLog(const char * format, ...) {
 	fputc('\n', stderr);
 	exit(1);
 }
+
+#ifdef __ANDROID__
+// Calls of the launcher's activity (tools/android.py packs it: LauncherActivity.java), on any thread.
+// The game, in a process of its own, with where it starts (JSRF_START) or none:
+static void StartGame(const char * start) {
+	JNIEnv * env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+	jobject activity = (jobject)SDL_GetAndroidActivity();
+	jclass type = env->GetObjectClass(activity);
+	jstring text = start ? env->NewStringUTF(start) : nullptr;
+	env->CallVoidMethod(activity, env->GetMethodID(type, "startGame", "(Ljava/lang/String;)V"), text);
+	if (text) env->DeleteLocalRef(text);
+	env->DeleteLocalRef(type);
+	env->DeleteLocalRef(activity);
+}
+// The file picked, which the system names by a content:// address and opens for the app:
+extern "C" HANDLE HostHandleOfFd(int fd);   // host/posix/kernel.cpp
+static HANDLE OpenPicked(const std::string & address) {
+	JNIEnv * env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+	jobject activity = (jobject)SDL_GetAndroidActivity();
+	jclass type = env->GetObjectClass(activity);
+	jstring text = env->NewStringUTF(address.c_str());
+	int fd = env->CallIntMethod(activity, env->GetMethodID(type, "openPicked", "(Ljava/lang/String;)I"), text);
+	env->DeleteLocalRef(text);
+	env->DeleteLocalRef(type);
+	env->DeleteLocalRef(activity);
+	return fd < 0 ? INVALID_HANDLE_VALUE : HostHandleOfFd(fd);
+}
+#endif
 #endif
 
 // from the unpacking thread: progress in tenths of a percent, then the end with an error message or none
@@ -391,7 +432,11 @@ static std::wstring ChooseDisc(HWND window, bool) {
 // SDL's dialog answers later, on the window's thread: the disc chosen comes as WM_DISC_CHOSEN, with play
 enum { WM_DISC_CHOSEN = WM_APP + 4 };
 static std::wstring ChooseDisc(HWND window, bool play) {
+#ifdef __ANDROID__
+	static const SDL_DialogFileFilter filters[] = { { "All files", "*" }, { "All files", "*" } };   // (it knows no .iso)
+#else
 	static const SDL_DialogFileFilter filters[] = { { "Disc images", "iso" }, { "All files", "*" } };
+#endif
 	SDL_ShowOpenFileDialog([](void * play, const char * const * files, int) {
 		if (files && files[0]) PostMessageW(nullptr, WM_DISC_CHOSEN, (intptr_t)play, (intptr_t)new std::wstring(Wide(files[0])));
 	}, (void *)(intptr_t)play, s_sdl, filters, 2, nullptr, false);
@@ -503,8 +548,13 @@ static bool KeepGame(std::vector<DiscFile> & files) {
 // Copies the game's files of the disc into game.partial, which becomes game only once all of them are out, so an
 // unpack cut short starts again. Returns why it failed, or null.
 static const wchar_t * Unpack(const std::wstring & disc, HWND window) {
+#ifdef __ANDROID__
+	HANDLE file = disc.compare(0, 10, L"content://") ? CreateFileW(disc.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr)
+	                                                 : OpenPicked(Utf8(disc));
+#else
 	HANDLE file = CreateFileW(disc.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN,
 	                          nullptr);
+#endif
 	if (file == INVALID_HANDLE_VALUE) return L"Could not open the disc image.";
 	std::vector<DiscFile> files;
 	bool read = ReadDisc(file, files) && KeepGame(files);
@@ -561,6 +611,55 @@ static DWORD WINAPI UnpackThread(void * parameter) {
 	return 0;
 }
 
+#ifndef __ANDROID__
+// The player's Android app: android.apk, which is beside the launcher in a release, with the game folder in it (apk.h)
+enum { WM_APP_PROGRESS = WM_APP + 6, WM_APP_DONE };
+static const wchar_t * const APP_NAME = L"Jet2-android.apk";
+static bool s_canPack;           // there is an app to put the game in
+static std::atomic<bool> s_packing, s_stopPacking;
+static int s_packProgress;       // in tenths of a percent
+
+static fs::path PathOf(const std::wstring & path) {
+#ifdef _WIN32
+	return path;
+#else
+	return Narrow(path);
+#endif
+}
+
+static const wchar_t * PackApp(const std::wstring & out, HWND window) {
+	apk::Hash secret;
+	apk::Bytes kept;
+	fs::path keyFile = PathOf(s_folder + L"android.key");
+	std::error_code error;
+	if (fs::exists(keyFile, error)) {
+		if (!apk::ReadAll(keyFile, kept) || kept.size() != secret.size()) return L"android.key, beside the launcher, is damaged. Delete it and try again. The app has to be uninstalled from your phone first.";
+		std::copy(kept.begin(), kept.end(), secret.begin());
+	} else {
+		if (BCryptGenRandom(nullptr, secret.data(), (ULONG)secret.size(), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return L"Could not make a key to sign the Android app with.";
+		FILE * f = apk::Open(keyFile, true);
+		bool ok = f && fwrite(secret.data(), 1, secret.size(), f) == secret.size();
+		if (f) ok = !fclose(f) && ok;
+		if (!ok) {
+			fs::remove(keyFile, error);
+			return L"Could not write the Android app's key. Move this folder somewhere you can write to, such as Documents.";
+		}
+	}
+	wchar_t data[MAX_PATH];
+	int shown = -1;
+	return apk::Make(PathOf(s_folder + L"android.apk"), PathOf(GetEnvironmentVariableW(L"JSRF_DATA", data, MAX_PATH) ? std::wstring(data) : s_folder + L"game"),
+	                 PathOf(out), secret, s_stopPacking, [&](int now) {
+		if (window && now != shown) PostMessageW(window, WM_APP_PROGRESS, shown = now, 0);
+	});
+}
+
+static DWORD WINAPI PackThread(void * window) {
+	const wchar_t * error = PackApp(s_folder + APP_NAME, (HWND)window);
+	s_packing = false;
+	PostMessageW((HWND)window, WM_APP_DONE, 0, (LPARAM)error);
+	return 0;
+}
+#endif
 
 // The disc's missions and languages, once it is unpacked
 static void FindMissions() {
@@ -876,7 +975,7 @@ static int s_musicProgress;                  // its progress, in tenths of a per
 static std::vector<std::wstring> s_musicFailed;   // songs that could not be encoded, not tried again
 static std::wstring s_disc;    // the disc image found beside the launcher
 // What the mouse can press, as last drawn, the later over the earlier; from s_modal on while a list is open
-enum { A_NONE, A_TAB, A_PLAY, A_ROW, A_PREV, A_NEXT, A_ROW_END, A_PICK, A_CLOSE, A_SCROLL, A_CELL, A_SETUP };
+enum { A_NONE, A_TAB, A_PLAY, A_ROW, A_PREV, A_NEXT, A_ROW_END, A_PICK, A_CLOSE, A_SCROLL, A_CELL, A_SETUP, A_APP };
 struct Hot { float x, y, w, h; int action, a, b; };
 static std::vector<Hot> s_hots;
 static size_t s_modal;
@@ -1322,8 +1421,13 @@ static void DrawSetup() {
 		Text(s_disc.substr(s_disc.find_last_of(L'\\') + 1), x, y, 24, BLACK, 1, 0, W - 84);
 		Text(L"Press Unpack.", x, y + 30, 24);
 	} else {
+#ifdef __ANDROID__
+		Text(L"Copy your Jet Set Radio Future disc image", x, y, 24);
+		Text(L"onto this device, then tap to pick it.", x, y + 30, 24);
+#else
 		Text(L"Drop your Jet Set Radio Future disc image here,", x, y, 24);
 		Text(L"or click to pick it.", x, y + 30, 24);
+#endif
 		Text(L"An Xbox ISO, any release.", x, y + 68, 18, BLACK, 0.55f);
 	}
 }
@@ -1331,12 +1435,24 @@ static void DrawSetup() {
 // The black bar at the bottom: Play
 static void DrawPlay() {
 	bool busy = s_unpacking || s_playWhenEncoded;
+#ifndef __ANDROID__
+	busy = busy || s_packing;
+#endif
 	const wchar_t * play = busy ? L"Wait" : s_haveGame ? L"Play" : s_disc.empty() ? L"Add Disc" : L"Unpack";
 	const float x = W - MARGIN - 240, y = BOX_Y + BOX_H + PLAY_GAP;
 	bool hot = Hit(x, y, 240, PLAY_H, A_PLAY) && !busy;
 	Fill(x, y, 240, PLAY_H, BLACK);
 	if (s_encoding) Fill(x, y, 240 * s_musicProgress / 1000.f, PLAY_H, TEAL);   // the custom music's encoding fills the button
 	Text(play, x + 120, y + 2, 40, busy ? GREY : hot ? YELLOW : WHITE, 1, 1);
+#ifndef __ANDROID__
+	if (s_haveGame && s_canPack) {
+		const float ax = x - 10 - 240;
+		bool over = Hit(ax, y, 240, PLAY_H, A_APP) && !busy;
+		Fill(ax, y, 240, PLAY_H, BLACK);
+		if (s_packing) Fill(ax, y, 240 * s_packProgress / 1000.f, PLAY_H, TEAL);
+		Text(s_packing ? L"Making the app" : L"Make Android App", ax + 120, y + 11, 22, s_packing ? WHITE : busy ? GREY : over ? YELLOW : WHITE, 1, 1);
+	}
+#endif
 	if (s_encoding) Text(Number(L"Getting your music ready  %d%%", s_musicProgress / 10), MARGIN, y + PLAY_H - 17, 15, BLACK, 0.55f);
 	else if (*JET2_VERSION) Text(L"Jet2  v" JET2_WVERSION, MARGIN, y + PLAY_H - 17, 15, BLACK, 0.55f);
 }
@@ -1443,6 +1559,9 @@ static void Step(int index, int by) {
 }
 
 static void Play(HWND window);
+#ifndef __ANDROID__
+static void StartPacking(HWND window);
+#endif
 static void StartUnpack(HWND window, const std::wstring & disc, bool play);
 
 // A click, Space or the pad's A on a row: its list, or for one of two values the other
@@ -1470,6 +1589,9 @@ static void Click(HWND window, const Hot & hot) {
 	switch (hot.action) {
 	case A_TAB: ShowPage(hot.a); break;
 	case A_PLAY: Play(window); break;
+#ifndef __ANDROID__
+	case A_APP: StartPacking(window); break;
+#endif
 	case A_ROW: Activate(hot.a); break;
 	case A_PREV: s_focus = hot.a; Step(hot.a, -1); break;
 	case A_NEXT: s_focus = hot.a; Step(hot.a, 1); break;
@@ -1768,8 +1890,39 @@ static bool StartMusic(HWND window) {
 	return true;
 }
 
+#ifndef __ANDROID__
+static void StartPacking(HWND window) {
+	if (s_unpacking || s_playWhenEncoded || s_packing) return;
+	CloseDrop();
+	s_packing = true;
+	s_packProgress = 0;
+	HANDLE thread = CreateThread(nullptr, 0, PackThread, window, 0, nullptr);
+	if (thread) CloseHandle(thread);
+	else s_packing = false;
+	Redraw();
+}
+
+// The folder the app is in, in the system's files
+static void ShowFolder() {
+#ifdef _WIN32
+	ShellExecuteW(nullptr, L"open", s_folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#else
+	std::string url = "file://";
+	for (unsigned char c : Narrow(s_folder)) {
+		char hex[4];
+		snprintf(hex, sizeof hex, "%%%02X", c);
+		url += isalnum(c) || strchr("/-_.~", c) ? std::string(1, (char)c) : hex;
+	}
+	SDL_OpenURL(url.c_str());
+#endif
+}
+#endif
+
 static void Play(HWND window) {
 	if (s_unpacking || s_playWhenEncoded) return;
+#ifndef __ANDROID__
+	if (s_packing) return;
+#endif
 	if (!HaveGame()) {
 		std::wstring disc = FindDisc();
 		if (disc.empty()) disc = ChooseDisc(window, true);
@@ -1796,7 +1949,11 @@ static void Play(HWND window) {
 		Redraw();
 		return;
 	}
-#ifndef _WIN32
+#ifdef __ANDROID__
+	wchar_t where[64];
+	StartGame(GetEnvironmentVariableW(L"JSRF_START", where, 64) ? Narrow(where).c_str() : nullptr);
+	DestroyWindow(window);
+#elif !defined(_WIN32)
 	std::string exe = Narrow((s_folder + L"Jet2").c_str()), folder = Narrow(s_folder.c_str());
 	if (chdir(folder.c_str())) {}
 	char * argv[] = { (char *)exe.c_str(), nullptr };
@@ -1834,6 +1991,9 @@ static void Play(HWND window) {
 // Whether the disc is unpacked, else the disc image beside the launcher
 static void LookForGame() {
 	s_haveGame = HaveGame();
+#ifndef __ANDROID__
+	s_canPack = GetFileAttributesW((s_folder + L"android.apk").c_str()) != INVALID_FILE_ATTRIBUTES;
+#endif
 	s_disc = s_haveGame ? L"" : FindDisc();
 }
 
@@ -1856,6 +2016,23 @@ static void Posted(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
 		}
 		break;
 	}
+#ifndef __ANDROID__
+	case WM_APP_PROGRESS:
+		s_packProgress = (int)wparam;
+		Redraw();
+		break;
+	case WM_APP_DONE:
+		Redraw();
+		if (lparam) {
+			if (*(const wchar_t *)lparam) MessageBoxW(window, (const wchar_t *)lparam, L"Jet Set Radio Future", MB_ICONERROR);
+			break;
+		}
+		MessageBoxW(window, L"Your Android app is ready: Jet2-android.apk, in this folder.\n\nCopy it to your phone and open it there to install it. "
+		            L"The game is inside, so your phone needs nothing else.\n\nIt holds your own copy of the game. Keep it to yourself.",
+		            L"Jet Set Radio Future", MB_ICONINFORMATION);
+		ShowFolder();
+		break;
+#endif
 	case WM_UNPACK_PROGRESS:
 		s_progress = (int)wparam;
 		Redraw();
@@ -1882,6 +2059,10 @@ static void Posted(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
 // game.partial is left half written.
 static bool Closing() {
 	if (s_unpacking) return false;
+#ifndef __ANDROID__
+	s_stopPacking = true;   // (it removes what it has written)
+	for (int i = 0; s_packing && i < 500; i++) Sleep(10);
+#endif
 	Options o;
 	int start;
 	Save(o, start);
@@ -2156,12 +2337,18 @@ static void Frame(SDL_Renderer * renderer, SDL_Texture *& texture) {
 	SDL_Rect part = { 0, 0, s_width, s_height };
 	SDL_UpdateTexture(texture, &part, s_pixels, s_width * 4);
 	SDL_FRect from = { 0, 0, (float)s_width, (float)s_height };
+	SDL_RenderClear(renderer);
 	SDL_RenderTexture(renderer, texture, &from, nullptr);
 	SDL_RenderPresent(renderer);
 	FindHover();   // what was drawn may have moved under the mouse
 }
 
+#ifdef __ANDROID__
+extern "C" int SDL_main(int, char **) {
+	SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+#else
 int main(int, char **) {
+#endif
 	SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
 	if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS)) {
 		fprintf(stderr, "launcher: SDL could not start: %s\n", SDL_GetError());
@@ -2181,6 +2368,13 @@ int main(int, char **) {
 		if (error) fprintf(stderr, "launcher: %s\n", Utf8(error).c_str());
 		return error ? 1 : 0;
 	}
+#ifndef __ANDROID__
+	if (GetEnvironmentVariableW(L"JSRF_LAUNCHER_APK", image, MAX_PATH)) {   // and this makes the Android app, as the file named
+		const wchar_t * error = PackApp(image, nullptr);
+		if (error) fprintf(stderr, "launcher: %s\n", Utf8(error).c_str());
+		return error ? 1 : 0;
+	}
+#endif
 	bool shooting = GetEnvironmentVariableW(L"JSRF_LAUNCHER_SHOT", nullptr, 0) != 0;
 	if (!LoadFont()) {
 		MessageBoxW(nullptr, L"The hd folder is not beside the launcher. Unpack the whole release again.", L"Jet Set Radio Future", MB_ICONERROR);
@@ -2197,6 +2391,11 @@ int main(int, char **) {
 	}
 	SDL_free(list);
 	s_modes.push_back({ GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) });
+#ifdef __ANDROID__
+	// the screen's own size is the one it has, and more than its GPU may draw: sizes of its proportions below it
+	for (int height : { 480, 600, 720, 900, 1080, 1440 })
+		if (height < s_modes[0].second) s_modes.push_back({ (int)((long long)height * s_modes[0].first / s_modes[0].second + 1) & ~1, height });
+#endif
 	s_modes.push_back({ 640, 480 });
 	std::sort(s_modes.begin(), s_modes.end());
 	s_modes.erase(std::unique(s_modes.begin(), s_modes.end()), s_modes.end());
@@ -2205,6 +2404,13 @@ int main(int, char **) {
 	if (!o.width) {
 		o.width = GetSystemMetrics(SM_CXSCREEN);
 		o.height = GetSystemMetrics(SM_CYSCREEN);
+#ifdef __ANDROID__
+		// as a new player has them on a phone: no more than 1080 rows, 2x MSAA, shown at the screen's refresh
+		for (auto & mode : s_modes)
+			if (mode.second <= 1080 && mode.first > mode.second * 4 / 3) o.width = mode.first, o.height = mode.second;
+		o.msaa = 2;
+		o.vsync = true;
+#endif
 	}
 	LoadSettings(o);
 	BuildPages();
@@ -2218,7 +2424,11 @@ int main(int, char **) {
 		float fit = (std::min)((float)usable.w / windowW, usable.h * 0.92f / windowH);
 		windowW = (int)(windowW * fit), windowH = (int)(windowH * fit);
 	}
+#ifdef __ANDROID__
+	s_sdl = SDL_CreateWindow("Jet Set Radio Future", windowW, windowH, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+#else
 	s_sdl = SDL_CreateWindow("Jet Set Radio Future", windowW, windowH, SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+#endif
 	if (!s_sdl) {
 		fprintf(stderr, "launcher: no window: %s\n", SDL_GetError());
 		return 1;
@@ -2227,6 +2437,11 @@ int main(int, char **) {
 	s_density = SDL_GetWindowPixelDensity(s_sdl);
 	if (s_density <= 0) s_density = 1;
 	s_scale = windowW * s_density / W;
+#ifdef __ANDROID__
+	// the whole screen is the window: the launcher is in the middle of it, as large as it goes (SDL's letterbox, below)
+	s_density = 1;
+	s_scale = (std::min)(GetSystemMetrics(SM_CXSCREEN) / W, GetSystemMetrics(SM_CYSCREEN) / H);
+#endif
 	wchar_t percent[16];
 	if (shooting && GetEnvironmentVariableW(L"JSRF_LAUNCHER_SCALE", percent, 16)) s_scale = _wtoi(percent) / 100.0f;
 	s_width = (int)(W * s_scale + 0.5f);
@@ -2239,6 +2454,9 @@ int main(int, char **) {
 		fprintf(stderr, "launcher: no renderer: %s\n", SDL_GetError());
 		return 1;
 	}
+#ifdef __ANDROID__
+	SDL_SetRenderLogicalPresentation(renderer, s_width, s_height, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+#endif
 	SDL_Texture * texture = nullptr;
 	GiveIcons(s_window);
 	pads::Start();
@@ -2257,7 +2475,16 @@ int main(int, char **) {
 		Frame(renderer, texture);
 		if (!SDL_WaitEventTimeout(&event, (Sint32)(padNext > now ? padNext - now : 1))) continue;
 		do {
+#ifdef __ANDROID__
+			SDL_ConvertEventToRenderCoordinates(renderer, &event);
+#endif
 			switch (event.type) {
+			case SDL_EVENT_RENDER_DEVICE_RESET:
+			case SDL_EVENT_RENDER_TARGETS_RESET:   // (the app was in the background: what was drawn is gone)
+				if (texture) SDL_DestroyTexture(texture);
+				texture = nullptr;
+				s_dirty = true;
+				break;
 			case SDL_EVENT_QUIT:
 			case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
 				if (Closing()) s_closed = true;

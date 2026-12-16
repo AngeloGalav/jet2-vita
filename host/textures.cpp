@@ -293,7 +293,7 @@ static void SavePng(const std::wstring & path, const uint32_t * pixels, UINT wid
 }
 
 // One 4x4 block of BC1/2/3 as BGRA.
-static void DecodeBlock(DWORD format, const uint8_t * block, uint32_t out[16]) {
+void HostDecodeBlock(DWORD format, const uint8_t * block, uint32_t out[16]) {
 	const uint8_t * colour = format == 0x0C ? block : block + 8;
 	uint16_t c0 = colour[0] | colour[1] << 8, c1 = colour[2] | colour[3] << 8;
 	uint32_t r[4], g[4], b[4], a[4] = { 255, 255, 255, 255 };
@@ -341,7 +341,7 @@ static void Dump(const XTextureInfo & info, const uint8_t * data, uint64_t hash)
 		for (UINT by = 0; by < height / 4; by++)
 			for (UINT bx = 0; bx < width / 4; bx++) {
 				uint32_t block[16];
-				DecodeBlock(info.format, data + ((size_t)by * (width / 4) + bx) * blockBytes, block);
+				HostDecodeBlock(info.format, data + ((size_t)by * (width / 4) + bx) * blockBytes, block);
 				for (int i = 0; i < 16; i++) pixels[(size_t)(by * 4 + i / 4) * width + bx * 4 + i % 4] = block[i];
 			}
 	} else {

@@ -4,6 +4,21 @@
 #include <SDL3/SDL.h>
 #include "pads.h"
 #include "host.h"
+#ifdef __ANDROID__
+#include <jni.h>
+#include <atomic>
+
+// The touch controls, which Jet2's GameActivity draws over the picture and reads (its TouchPad): the pad they are, as
+// its last touch left it. They are port 0's, with a pad's that is plugged in.
+static std::atomic<bool> s_touched;
+static std::atomic<uint32_t> s_touchButtons;       // 1 << pads::Button
+static std::atomic<uint64_t> s_touchSticks;        // lx, ly, rx, ry, 16 bits each from the lowest
+extern "C" JNIEXPORT void JNICALL Java_org_jet2set_jet2_TouchPad_nativeTouch(JNIEnv *, jclass, jint buttons, jint lx, jint ly, jint rx, jint ry) {
+	s_touchButtons = (uint32_t)buttons;
+	s_touchSticks = (uint64_t)(uint16_t)lx | (uint64_t)(uint16_t)ly << 16 | (uint64_t)(uint16_t)rx << 32 | (uint64_t)(uint16_t)ry << 48;
+	s_touched = true;
+}
+#endif
 
 namespace pads {
 
@@ -79,7 +94,7 @@ void Start() {
 	Scan();
 }
 
-State Read(int port) {
+static State ReadPad(int port) {
 	State s = {};
 	if (port < 0 || port > 3 || !s_started) return s;
 	Refresh();
@@ -115,7 +130,28 @@ State Read(int port) {
 	return s;
 }
 
+State Read(int port) {
+	State s = ReadPad(port);
+#ifdef __ANDROID__
+	if (port == 0 && s_touched) {
+		uint32_t buttons = s_touchButtons;
+		uint64_t sticks = s_touchSticks;
+		s.connected = true;
+		s.buttons |= (uint16_t)buttons;
+		if (buttons & 1 << LT) s.lt = 255;
+		if (buttons & 1 << RT) s.rt = 255;
+		// (a stick the finger is on, else the pad's)
+		if (sticks & 0xFFFFFFFF) s.lx = (short)sticks, s.ly = (short)(sticks >> 16);
+		if (sticks >> 32) s.rx = (short)(sticks >> 32), s.ry = (short)(sticks >> 48);
+	}
+#endif
+	return s;
+}
+
 bool Connected(int port) {
+#ifdef __ANDROID__
+	if (port == 0 && s_touched) return true;
+#endif
 	if (port < 0 || port > 3 || !s_started) return false;
 	Refresh();
 	return s_pads[port] != nullptr;

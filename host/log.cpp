@@ -6,9 +6,12 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <unistd.h>
-#if defined(__GLIBC__) || defined(__APPLE__)
+#if defined(__GLIBC__) || defined(__APPLE__) || defined(__ANDROID__)
 #include <execinfo.h>
 #endif
+#endif
+#ifdef __ANDROID__
+#include <android/log.h>
 #endif
 #include <stdio.h>
 #include <stdarg.h>
@@ -331,8 +334,12 @@ static void Print(const char * format, va_list args) {
 	snprintf(s_recent[s_recentNext], sizeof s_recent[0], "%s", line);
 	s_recentNext = (s_recentNext + 1) % RECENT;
 	ReleaseSRWLockExclusive(&s_recentLock);
+#ifdef __ANDROID__
+	__android_log_write(ANDROID_LOG_INFO, "Jet2", line);   // (logcat: an app has no standard output)
+#else
 	printf("%s\n", line);
 	fflush(stdout);
+#endif
 	if (file) {
 		fprintf(file, "%s\n", line);
 		fflush(file);
@@ -680,7 +687,7 @@ static void Crash(int signal, siginfo_t * info, void * context) {
 		HostLog("  r8=%llx r9=%llx r10=%llx r11=%llx r12=%llx r13=%llx r14=%llx r15=%llx", (long long)r[REG_R8], (long long)r[REG_R9],
 		        (long long)r[REG_R10], (long long)r[REG_R11], (long long)r[REG_R12], (long long)r[REG_R13], (long long)r[REG_R14], (long long)r[REG_R15]);
 #endif
-#if defined(__GLIBC__) || defined(__APPLE__)
+#if defined(__GLIBC__) || defined(__APPLE__) || defined(__ANDROID__)
 		void * frames[32];
 		int n = backtrace(frames, 32);
 		HostLog(" frames:");

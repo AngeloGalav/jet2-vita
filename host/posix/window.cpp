@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <winuser.h>
 #include <algorithm>
+#include <atomic>
 #include <string>
 #include <vector>
 #include "video.h"
@@ -31,6 +32,11 @@ void HostFitWindow();
 void HostMouseMoved(int x, int y);
 bool HostMouseLook();
 
+#ifdef __ANDROID__
+extern std::atomic<bool> g_surfaceNew;   // host/gpu_vulkan.cpp
+void HostErrorBox(const char * text) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Jet2", text, (SDL_Window *)g_window); }
+#endif
+
 static SDL_Window * Window() { return (SDL_Window *)g_window; }
 
 // SDL's video, started by whichever asks for the monitor or the window first
@@ -39,7 +45,18 @@ static void Start() {
 	if (started) return;
 	started = true;
 	// characters typed are asked for all the time, for the chat: not with a keyboard drawn on the screen
+#ifdef __ANDROID__
+	// (a phone has no other keyboard, and the line is asked for only while one is typed: HostPumpMessages)
+	SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+	SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");   // Back is Esc (KeyDown), not the app's end
+	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");         // a finger is the touch controls' (Jet2's GameActivity)
+	SDL_AddEventWatch([](void *, SDL_Event * event) {
+		if (event->type == SDL_EVENT_DID_ENTER_FOREGROUND) g_surfaceNew = true;
+		return true;
+	}, nullptr);
+#else
 	SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
+#endif
 	// the background mode (tests, HostBackground): on macOS an app of the background (no icon in the Dock, never made
 	// the active one), whose window is not activated when shown
 	if (HostBackground()) {
@@ -238,6 +255,9 @@ void HostCreateWindow() {
 // into it), else one of the resolution chosen, in the middle of the monitor. The system does as it is asked in its own
 // time; this waits until it has, so that the window's buffers are made at the size it is left at.
 void HostResizeWindow() {
+#ifdef __ANDROID__
+	g_options.fullscreen = true;   // an app has the whole screen
+#endif
 	HostFitWindow();
 	SDL_Window * window = Window();
 	if (g_options.fullscreen) {

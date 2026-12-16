@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.9.2 (2026-12-16)
 
 - **Graffiti Wars:** the online world is now fought over by three gangs, Poison Jam, the Immortals and the Noise Tanks, nonstop. Pick yours as you go online. Each has its own third of the graffiti of every size, and the others' are locked. Spray over the others' marks to take their territory.
 - The upper right corner shows how much of the world, and of your stage, each gang holds. Players' names are in their gang's colour, and **/war** in the chat gives the score.
@@ -11,6 +11,7 @@
 - The pause screen tells players and bots apart: **ONLINE: 5 players, 30 bots**.
 - The online world starts again from empty walls.
 - **Update to play online:** older versions cannot connect.
+- **Android:** the same native game and launcher as one app, for arm64 devices with Android 13 or newer and Vulkan 1.3, with touch controls and gamepads. **Make Android App** in the launcher makes it with your game inside: one file to copy to your phone.
 
 ## v0.9.1 (2026-12-16)
 
