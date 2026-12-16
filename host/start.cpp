@@ -137,6 +137,7 @@ void HostSkipToMission() {
 	if (!strncmp(value, "step:", 5)) {
 		if (method == SEQUENCE_LOADLOGOS) {
 			HostNewGameSave();
+			if (getenv("JSRF_WORLD")) HostNetWorld();   // (the online game's, as below)
 			method = atoi(value + 5);
 			HostLog("test: the main sequence sent to step %d", method);
 			step = 2;

@@ -54,6 +54,22 @@ Each player's name floats over them, seen through walls, so you can find each ot
 
 Graffiti you spray stays yours on the server after you leave, until someone sprays over it.
 
+### Graffiti Wars
+
+The online world is fought over by three gangs, all day, every day: **Poison Jam** (purple), the **Immortals** (gold) and the **Noise Tanks** (green).
+
+- **Pick your gang** each time you go online. The one you were in is already highlighted. Pick another to switch.
+- **Each gang has its own graffiti:** a third of every size (SS, S, M, L and XL). In the Garage's graffiti menu yours are in your gang's colour, and the others' are dark and locked. Graffiti No. 1 of each size is anyone's.
+- **Spray to take territory.** Every mark in every stage counts. Spray over the other gangs' marks to take them. Marks your own gang holds are safe from you and show no arrows.
+- **The score is in the upper right corner:** how much of the world, and of the stage you are in, each gang holds.
+- Marks stay with the gang they were sprayed for, even if you switch. Your own drawings count for the gang you are in.
+- Names over players are in their gang's colour. Type **/war** in the chat for the world's score.
+
+### Races and parks
+
+- **Race:** type **/race** in the chat, or **/race expo** or **/race sewage** to choose the track. Everyone online has a minute to join with **J** or **D-pad down**. Two laps, then everybody goes back to where they were. **/cancel** calls off a race you started.
+- **Parks:** Showa, Raden and Tsuzura Park are open from the Garage: up the stairs and across from the 99th Street exit, at the corner where the yellow fence was, and down the alley beside it.
+
 **Chat:** **T**.
 
 ## Reporting a problem

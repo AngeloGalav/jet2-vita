@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Graffiti Wars:** the online world is now fought over by three gangs, Poison Jam, the Immortals and the Noise Tanks, nonstop. Pick yours as you go online. Each has its own third of the graffiti of every size, and the others' are locked. Spray over the others' marks to take their territory.
+- The upper right corner shows how much of the world, and of your stage, each gang holds. Players' names are in their gang's colour, and **/war** in the chat gives the score.
+- Your gang and the graffiti you chose are kept on the server, so you come back to them.
+- On the keyboard, the arrows and WASD work in the menu where you pick graffiti.
+- **City Rush online:** type **/race** in the chat (or **/race expo**, **/race sewage**) to start a race for everyone. The others get a minute to join with **J** or **D-pad down**. It's two laps, and then you're back where you were.
+- **The three parks are part of the online world:** Showa, Raden and Tsuzura Park each have a way in from the Garage, where the barriers and fences used to be, and a doorway of their own to skate out of.
+- The pause screen tells players and bots apart: **ONLINE: 5 players, 30 bots**.
+- The online world starts again from empty walls.
+- **Update to play online:** older versions cannot connect.
+
 ## v0.9.1 (2026-12-16)
 
 - **Free camera:** press **F9** or the left bumper to fly around the stage, and again to come back. Set your own button under **Free Camera** on the launcher's Controls page.

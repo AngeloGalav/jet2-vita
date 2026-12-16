@@ -19,6 +19,10 @@ Data: 0x0021FDA8-0x0021FDC7 (the tables of the states), 0x0021FDD0-0x0021FEBF
 #include "LightStack.hpp"
 #include "../Core/TickRate.hpp"
 
+// port: the name on the band of a door of the online world that the disc has none for (Mission/NetDoors.cpp)
+static const UINT OWN_NAMES = 0x100;
+void NetDoorsName(int kind, float alpha);
+
 // The state functions of the three types: make the files, run, draw
 // Address: 0x0021FDA8
 static EffectModelState g_effectLoadFunctions[3] = {
@@ -94,6 +98,7 @@ CEffectModel::CEffectModel(CActBase * lpParent, eACTID ActID, eACTFLAG ActFlag, 
 		this->type = 1;
 		break;
 	}
+	if (kind >= OWN_NAMES) this->type = 1;
 	(this->*g_effectLoadFunctions[this->type])();
 	this->animation = this->animations[0];
 	this->playerCursor = 0;
@@ -283,7 +288,7 @@ void CEffectModel::LoadType0Files() {
 // Status: matching
 // Type 1.
 void CEffectModel::LoadType1Files() {
-	this->models[0] = (Progress *)FileGet(eFILETYPE_SPRNORM, 0, 1, this->kind + 0x3C);
+	if ((UINT)this->kind < OWN_NAMES) this->models[0] = (Progress *)FileGet(eFILETYPE_SPRNORM, 0, 1, this->kind + 0x3C);
 	this->model7C = (Progress *)FileGet(eFILETYPE_SPRNORM, 0, 1, 0x62);
 	this->animations[0] = (Motion *)FileGet(eFILETYPE_SPRNORM, 0, 2, 9);
 }
@@ -666,6 +671,7 @@ void CEffectModel::DrawType0Or1() {
 		if (this->alpha2 < 1.0f) {
 			this->model7C->SetPartColour(-1);
 		}
+		if ((UINT)this->kind >= OWN_NAMES) NetDoorsName(this->kind, this->alpha < this->alpha2 ? this->alpha : this->alpha2);
 	}
 	if (this->models[0] != NULL && this->alpha > 0.0f) {
 		if (this->alpha < 1.0f) {

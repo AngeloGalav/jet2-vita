@@ -171,7 +171,14 @@ EDITS = {
     # logic keeps to the lists (g_regionsInSight, for a stage car's collision and sound); with the camera in no region (an
     # event shot from far away shows no stage), none, as the original
     'JSRF/Files/StageBin.cpp': [
-        ('#include <string.h>\n', '#include <string.h>\n#include "../Core/DrawDistance.hpp"\nunsigned g_regionsInSight[8];\nextern "C" void HostBackdrop(int on);\nextern "C" int HostFreeCam(void);\n'),
+        ('#include <string.h>\n', '#include <string.h>\nvoid NetDoorsModel(struct StageBin * stage, struct ProgressNode * node, const void * textures);   // JSRF/Mission/NetDoors.cpp\nvoid NetDoorsHalls(struct StageBin * stage);\nvoid NetDoorsStageGone(struct StageBin * stage);\n#include "../Core/DrawDistance.hpp"\nunsigned g_regionsInSight[8];\nextern "C" void HostBackdrop(int on);\nextern "C" int HostFreeCam(void);\n'),
+        # the parks' way out (JSRF/Mission/NetDoors.cpp): cut as the models are loaded, drawn after them
+        ('\t\t\t\tif (mode != 0) {\n\t\t\t\t\tthis->models[model].progress->Create(',
+         '\t\t\t\tNetDoorsModel(this, node, this->models[model].textures);\n\t\t\t\tif (mode != 0) {\n\t\t\t\t\tthis->models[model].progress->Create('),
+        ('\tif (g_specularEnable != FALSE) {\n\t\tg_specularEnable = FALSE;\n\t\tg_pMGameGLInterface->setSpecularEnable(FALSE);\n\t}\n}\n\n// Address: 0x0006B8F0',
+         '\tNetDoorsHalls(this);\n\tif (g_specularEnable != FALSE) {\n\t\tg_specularEnable = FALSE;\n\t\tg_pMGameGLInterface->setSpecularEnable(FALSE);\n\t}\n}\n\n// Address: 0x0006B8F0'),
+        ('\tif (this->models != NULL) {\n\t\toperator delete(this->models);',
+         '\tNetDoorsStageGone(this);\n\tif (this->models != NULL) {\n\t\toperator delete(this->models);'),
         # every region that some list shows marked: the visibility list off, or the free camera, which goes where no region
         # is (the original then shows nothing of the stage)
         ('void CStageRegions::UpdateVisibleRegions(D3DVECTOR * position) {\n',
@@ -347,6 +354,19 @@ EDITS = {
     # The update rate (docs/tickrate-audit, finding 5): what these advance in their draw, once a drawn frame on the Xbox,
     # is drawn every tick here. An animation's frame takes the share of a 60 Hz frame since the last draw (g_drawStep),
     # a count or a pulse of whole steps moves on the first draw of each 60 Hz frame alone (g_draw60); Core/TickRate.hpp.
+    # the gangs of the online world (Hud/GangWar.cpp, Graffiti/NetGraffiti.cpp): the board's cells and the gang's name in
+    # the graffiti menu, where the other gangs' graffiti are not to be picked
+    'JSRF/Graffiti/CGraffitiEditor.cpp': [
+        # the keyboard's arrows and WASD are the D-pad here (host/input.cpp's HostCrossMenu)
+        ('void CGraffitiEditor::Exec0Default() {\n', 'extern "C" void HostCrossMenu(void);\nvoid CGraffitiEditor::Exec0Default() {\n\tHostCrossMenu();\n'),
+        ('\tstate = this->state;\n\tif (state == 3 || state == 0xC || state == 0x12 || state == 0x10 || state == 0x11 || state == 4) {',
+         '\tstate = this->state;\n\textern void NetGangMenu(CGraffitiMenu * menu, BOOL board);\n\tif (menu->padState == 0 && state == 2) NetGangMenu(menu, FALSE);\n'
+         '\tif (menu->padState == 0 && state == 3) NetGangMenu(menu, TRUE);\n'
+         '\tif (state == 3 || state == 0xC || state == 0x12 || state == 0x10 || state == 0x11 || state == 4) {'),
+        ('\t\t\tif (!g_SaveData.GetSoulCollectedByType((eTAGTYPE)menu->tagType, menu->tagIndex)) {\n',
+         '\t\t\textern BOOL NetGraffitiLocked(int tag);\n'
+         '\t\t\tif (!g_SaveData.GetSoulCollectedByType((eTAGTYPE)menu->tagType, menu->tagIndex) || NetGraffitiLocked(menu->tagType * 28 + menu->tagIndex)) {\n'),
+    ],
     'JSRF/Graffiti/GraffitiListModels.cpp': [
         ('g_listMotion2Frame += 1.0f;',
          '{ extern float g_drawStep; g_listMotion2Frame += g_drawStep; }'),
@@ -759,7 +779,13 @@ HOOKS = {
     # memcmp of these is of a stored signature and a computed one.
     'JSRF/Mission/Progress.cpp': [('#include "../../MUSASHI/CMGameGL.hpp"\n', '#include "../../MUSASHI/CMGameGL.hpp"\n#define memcmp(a, b, n) HostSignatureCompare(a, b, n)   // host/files.cpp\nextern "C" int __cdecl HostSignatureCompare(const void * a, const void * b, size_t bytes);\n')],
     'JSRF/Menu/VersusTagSaves.cpp': [('#include "../Input/PadHost.hpp"\n', '#include "../Input/PadHost.hpp"\n#define memcmp(a, b, n) HostSignatureCompare(a, b, n)   // host/files.cpp\nextern "C" int __cdecl HostSignatureCompare(const void * a, const void * b, size_t bytes);\n')],
-    'JSRF/Files/FileManager.cpp': [('#include "Language.hpp"\n', '#include "Language.hpp"\n#define memcmp(a, b, n) HostSignatureCompare(a, b, n)   // host/files.cpp\nextern "C" int __cdecl HostSignatureCompare(const void * a, const void * b, size_t bytes);\n')],
+    'JSRF/Files/FileManager.cpp': [
+        # the online world's arenas are versus missions' files (src/JSRF/Mission/NetDoors.cpp)
+        ('\t\treadOk = this->BeginReadFromPath(missionBinPath, ', '\t\tNetDoorsPath(missionBinPath, this->missionId);\n\t\treadOk = this->BeginReadFromPath(missionBinPath, '),
+        ('\t\treadOk = this->BeginReadFromPath(path, &this->missionDatFile);', '\t\tNetDoorsPath(path, this->missionDatId);\n\t\treadOk = this->BeginReadFromPath(path, &this->missionDatFile);'),
+        ('#include "Language.hpp"\n', '#include "Language.hpp"\nvoid NetDoorsPath(char * path, UINT missionId);\n#define memcmp(a, b, n) HostSignatureCompare(a, b, n)   // host/files.cpp\nextern "C" int __cdecl HostSignatureCompare(const void * a, const void * b, size_t bytes);\n')],
+    # the bands with the names of the online world's own doors (src/JSRF/Mission/NetDoors.cpp)
+    'JSRF/Mission/MissionWindowInterface.cpp': [('\t\t\tif (entry < 0x17) {', '\t\t\tif (entry < 0x17 || entry >= 0x100) {')],
     'JSRF/Graffiti/GraffitiTagSave.cpp': [('#include "../Input/PadHost.hpp"\n', '#include "../Input/PadHost.hpp"\n#define memcmp(a, b, n) HostSignatureCompare(a, b, n)   // host/files.cpp\nextern "C" int __cdecl HostSignatureCompare(const void * a, const void * b, size_t bytes);\n')],
     # Loading a save sets every player's character to -1 (CSaveMenu), and character select then indexes
     # someCharIdMapping with it. On the Xbox the 32-bit index wraps to the word before the array, charIdToIcon_MAYBE's

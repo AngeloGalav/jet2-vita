@@ -128,6 +128,10 @@ BOOL  FileQueue(enum eFILETYPE fileType, size_t id);
 // (host/watch.cpp), and the mission's end in the log
 extern "C" void HostMissionFile(void * mission, void * file, unsigned id);
 extern "C" void HostMissionEnded(void * mission);
+// port: the online world's doors into the versus arenas (NetDoors.cpp)
+void NetDoorsMission(MissionBin * bin, UINT missionId);
+void NetDoorsStage(struct StageBin * stage, UINT missionId);
+int  NetDoorsExit(UINT missionId, int * place);
 extern void HostLog(const char * format, ...);
 void  __cdecl SetPlayerOverlayFlag(CmdArg * args, int flag);
 void  __cdecl ScriptFade(CmdArg * args, int flag);
@@ -1280,8 +1284,10 @@ UINT CMission::setupFromBin(BOOL loadBin) {
 	if (loadBin != 0) {
 		layout = (MissionBin *)FileGet(eFILETYPE_MISSIONBIN, missionId, 0, 0);
 		HostMissionFile(this, layout, missionId);
+		NetDoorsMission(layout, missionId);
 		stageId = layout->stageId;
 		stageFile = FileGet(eFILETYPE_STAGE1, layout->stageId, 0, 0);
+		NetDoorsStage((StageBin *)stageFile, missionId);
 		resources = (Resource *)operator new((layout->resources.count + 9) * sizeof(Resource));
 		resourceCnt = 0;
 		for (UINT i = 0; i < layout->resources.count; i++) {
@@ -1511,6 +1517,7 @@ void CMission::WaitMssnBin() {
 		g_ResourceManager.CreateResource((eRESTYPE)0, missionId);
 		layout = (MissionBin *)FileGet(eFILETYPE_MISSIONBIN, missionId, 0, 0);
 		HostMissionFile(this, layout, missionId);
+		NetDoorsMission(layout, missionId);
 		stageId = layout->stageId;
 		setupProgress = 1;
 		nextSwitcherFunction = (someCtorArg != 0) ? 2 : 3;
@@ -1626,6 +1633,7 @@ void CMission::WaitStage1() {
 	if (FileCheck(eFILETYPE_STAGE1, layout->stageId)) {
 		g_ResourceManager.CreateResource((eRESTYPE)3, layout->stageId);
 		stageFile = FileGet(eFILETYPE_STAGE1, layout->stageId, 0, 0);
+		NetDoorsStage((StageBin *)stageFile, missionId);
 		nextSwitcherFunction = 0xB;
 	}
 }
@@ -3460,6 +3468,13 @@ void CMission::runListenerCmds(Cmd * listeners, UINT count) {
 // opcode 0xF9 ends the mission when the event has been seen and a button is pressed.
 // Opcodes 0xEF to 0xF1 are not blocking.
 int CMission::startBlockingCall() {
+	int place, next = NetDoorsExit(missionId, &place);
+	if (next >= 0) {   // as an exit that fades (handleMssnExit's 252)
+		nextIdDigits34 = next;
+		g_lpActMan->SetGlobal(eGLOBAL_SPAWNPOSINDEX_BASE, place);
+		nextSwitcherFunction = 0x5F;
+		return -1;
+	}
 	Cmd * calls = (Cmd *)layout->blockingCmds.offset.p;
 	for (UINT i = 0; i < layout->blockingCmds.count; i++) {
 		if (g_SaveData.CheckFlagConditions((DWORD *)calls[i].header.conditions.offset.p, calls[i].header.conditions.count)) {

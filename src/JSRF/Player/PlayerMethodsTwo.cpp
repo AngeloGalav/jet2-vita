@@ -3095,6 +3095,7 @@ void CPlayer::spray_MAYBE() {
 // of it (stagePushX, never down), and gives the animation (ContactAnimation), the
 // speed to keep and the surface (contactController, contactTeam) for it. Returns 0 to
 // stop, 1 by default, 9 and 10 for the two climbing kinds.
+BOOL NetGhostNoLift(const CPlayer * player);   // port: NetGhost.cpp
 int CPlayer::TakeStageContact(int * animation, float * speed, float scale) {
 	D3DVECTOR dir;
 	float depth = 0.0f;
@@ -3123,7 +3124,7 @@ int CPlayer::TakeStageContact(int * animation, float * speed, float scale) {
 			this->stagePushX = -(dir.x * depth * scale);
 			this->stagePushY = -(dir.y * depth * scale);
 			this->stagePushZ = -(dir.z * depth * scale);
-			if (this->stagePushY < 0.0f) {
+			if (this->stagePushY < 0.0f || NetGhostNoLift(this)) {
 				this->stagePushY = 0;
 			}
 		}

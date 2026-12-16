@@ -8,6 +8,12 @@ number OTHER here, so that it can be sprayed over, and whose it is is kept besid
 drawn from a texture of this file's that holds that painter's graffiti. A painter is a player as the world knows them
 for good (the server's number for them), so that a mark stays theirs, in their graffiti, when they have gone.
 
+The world is three gangs' (host/netwire.h): a player picks one as they come online (Menu/NetLobby.cpp), and every mark is held by
+the gang it was sprayed for. An "owner" here is a painter and a gang in one number, so a painter who changes gangs is
+somebody else from then on, and what they sprayed before stays the old gang's, in the graffiti they had in it. A mark
+of this player's own gang has their number, 0, whoever painted it: it is not to be sprayed over, and the game shows no
+spray marker on it. The other gangs' graffiti are not this player's to pick (NetGraffitiLocked).
+
 NetGraffitiTick runs once a 60 Hz frame before the actions. For each tag of the stage it compares the marks with what
 host/online.cpp says the world has: a mark that became this player's is a spray to tell the others of, and a mark the
 world gives to another player is taken over here. Tags are known by the save data's stage and number, which every
@@ -28,7 +34,7 @@ nothing here reads into them. */
 #include "../../MUSASHI/CMGameGL.hpp"
 #include "../../MUSASHI/MGameGL.hpp"
 
-enum { SIZES = 5, MARKS = 10, TAGS = 16 * 80, PAINTERS = 16, SETS = PAINTERS / 4, OTHER = 1 };
+enum { SIZES = 5, MARKS = 10, TAGS = 16 * 80, PAINTERS = 16, SETS = PAINTERS / 4, MINE = 0, OTHER = 1, NOBODY = 7, GANG_BITS = 3 };
 
 // What host/online.cpp says of a painter's graffiti (host/netwire.h's Choice)
 struct NetGraffitiChoice {
@@ -39,9 +45,13 @@ struct NetGraffitiChoice {
 };
 extern "C" int  HostInStory(void);                                              // host/start.cpp
 extern "C" int  HostNetGraffitiId(void);                                        // host/online.cpp, as the rest
-extern "C" void HostNetGraffitiOwners(int tag, unsigned short owner[10]);
+extern "C" void HostNetGraffitiOwners(int tag, int owner[10]);
 extern "C" void HostNetGraffitiSpray(int tag, int mark);
-extern "C" void HostNetGraffitiMine(const NetGraffitiChoice * choice, const void * const * pictures);
+extern "C" int  HostNetGraffitiKept(NetGraffitiChoice * choice);
+extern "C" int  HostNetGang(void);
+extern "C" int  HostGangOfTag(int tag);
+extern "C" int  HostGangSignature(int gang, int size);
+extern "C" void HostNetGraffitiMine(int gang, const NetGraffitiChoice * choice, const void * const * pictures);
 extern "C" int  HostNetGraffitiOf(int owner, NetGraffitiChoice * choice);
 extern "C" int  HostNetGraffitiPicture(int size, unsigned __int64 hash, void * out);
 extern "C" double HostNetTestSpray(void);                                       // tests (tools/nettest.py --spray)
@@ -79,7 +89,9 @@ struct Painter {
 	UINT              made;
 };
 static Painter s_painters[PAINTERS];
-static unsigned short s_applied[TAGS][MARKS];  // each mark's owner as the tag here has it (0: as the save data began)
+static int           s_applied[TAGS][MARKS];   // each mark's owner as the tag here has it (0: as the save data began)
+static unsigned char s_shown[TAGS][MARKS];     // and the number its state was given for that: MINE, OTHER or NOBODY
+static int           s_gang;                   // the gang this player is in
 static int           s_wanted[16];             // the owners a draw found no texture for (0: none)
 static UINT  s_frame, s_seenTag;
 static BOOL  s_loaded;
@@ -204,14 +216,37 @@ BOOL NetGraffitiPaint(int key, UINT mark, BOOL large, UINT * textureKey, UINT * 
 // Whether marks other players sprayed are here to be sprayed over (Tag::Exec0Default)
 BOOL NetGraffitiShared() { return Online(); }
 
+BOOL NetGraffitiLocked(int tag);
+
 // A new world (Menu/NetLobby.cpp's HostNetWorld, which empties the save data): no mark is anyone's
 void NetGraffitiReset() {
 	memset(s_applied, 0, sizeof s_applied);
+	memset(s_shown, NOBODY, sizeof s_shown);
 	memset(s_painters, 0, sizeof s_painters);
 	memset(s_wanted, 0, sizeof s_wanted);
 	s_loaded = FALSE;
+	// the gang they picked (Menu/NetLobby.cpp), and the graffiti they had in it when they were last here, or the gang's
+	// own to begin with. A drawing of theirs is in a save of
+	// their own, which the online game has not: their gang's own graffiti stands for it
+	s_gang = HostNetGang();
+	NetGraffitiChoice kept;
+	BOOL known = HostNetGraffitiKept(&kept);
+	for (UINT size = 0; size < SIZES && s_gang != 0; size++) {
+		BOOL good = known && !(kept.custom >> size & 1) && kept.tag[size] / 28 == size && !NetGraffitiLocked(kept.tag[size]);
+		g_SaveData.SetSelectedTag(0, (eTAGTYPE)size, good ? kept.tag[size] : HostGangSignature(s_gang, size), FALSE);
+	}
 	for (UINT size = 0; size < SIZES; size++)   // (a test's selection)
-		if (HostNetTestTag(size) >= 0) g_SaveData.SetSelectedTag(0, (eTAGTYPE)size, HostNetTestTag(size), FALSE);
+		if (HostNetTestTag(size) >= 0) {
+			g_SaveData.SetSelectedTag(0, (eTAGTYPE)size, HostNetTestTag(size), FALSE);
+			s_gang = HostGangOfTag(HostNetTestTag(size));
+		}
+}
+
+// Whether one of the disc's graffiti is another gang's, and so not this player's to pick (CGraffitiEditor, state 3)
+BOOL NetGraffitiLocked(int tag) {
+	if (HostNetGraffitiId() == 0) return FALSE;
+	int gang = HostGangOfTag(tag);
+	return gang != 0 && gang != s_gang;
 }
 
 // This player's graffiti, once the game has loaded its own texture of it: the selection, and of each size that is the
@@ -237,7 +272,7 @@ static void TellMine() {
 		pictures[size] = picture;
 		choice.custom |= 1 << size;
 	}
-	HostNetGraffitiMine(&choice, pictures);
+	HostNetGraffitiMine(s_gang, &choice, pictures);
 	for (UINT size = 0; size < SIZES; size++)
 		if (pictures[size] != NULL) operator delete((void *)pictures[size]);
 	if (image != NULL) operator delete(image);
@@ -277,8 +312,13 @@ static void Painters() {
 
 // A test's player (tools/nettest.py --spray): held at the place a mark is sprayed from, facing it, with cans to spray
 // it with. Every `seconds` at the next mark that is not this player's, until its presses of the spray button have made
-// it theirs; or (0) at the mark another player sprayed last.
+// it theirs; or (0) at the mark another player sprayed last. Only marks about as high as the player began are used: the
+// others are of rails and roofs, and a player held there falls for good. Each player begins at another mark, so that
+// they are not put into each other.
 static UINT s_testTag, s_testMark, s_testWait;
+static int  s_testNext = -1;      // the mark to go on at, counted over the stage's that are used
+static float s_testHeight;
+enum { TEST_REACH = 5 };
 static void TestSpray(int me) {
 	double seconds = HostNetTestSpray();
 	if (seconds < 0) return;
@@ -297,17 +337,30 @@ static void TestSpray(int me) {
 			s_testWait--;
 			return;
 		}
-		for (tag = g_lpTagManager.getTagList(); tag != NULL; tag = tag->next) {
-			if (tag->excludeFromTagProgress || !tag->active || NetGraffitiKey(tag->stageID, tag->tagIndex) < 0) continue;
-			UINT i;
-			for (i = 0; i < tag->GMarkCnt && i < MARKS; i++)
-				if ((tag->frontTagState >> i * 3 & 7) != 0) break;
-			if (i >= tag->GMarkCnt || i >= MARKS) continue;
-			s_testTag = tag->id;
-			s_testMark = i;
-			HostLog("test: at mark %d of tag %d, which has state %d", i, NetGraffitiKey(tag->stageID, tag->tagIndex), tag->frontTagState >> i * 3 & 7);
-			break;
+		if (s_testNext < 0) {
+			s_testNext = me / (GANG_BITS + 1) * 5;
+			s_testHeight = player->position.y;
 		}
+		int n = 0, best = -1;   // the first from s_testNext on, or else the first of all
+		CSysTagManagerChild * found = NULL;
+		for (CSysTagManagerChild * t = g_lpTagManager.getTagList(); t != NULL; t = t->next) {
+			if (t->excludeFromTagProgress || !t->active || NetGraffitiKey(t->stageID, t->tagIndex) < 0) continue;
+			for (UINT i = 0; i < t->GMarkCnt && i < MARKS; i++) {
+				if (fabs(t->marks[i].cameraPosition.y - s_testHeight) > TEST_REACH) continue;
+				n++;
+				if ((t->frontTagState >> i * 3 & 7) == 0) continue;
+				if (best >= s_testNext || (best >= 0 && n - 1 < s_testNext)) continue;
+				best = n - 1;
+				found = t;
+				s_testMark = i;
+			}
+		}
+		if (found == NULL) return;
+		tag = found;
+		s_testNext = best + 1;
+		s_testTag = tag->id;
+		HostLog("test: at mark %d of tag %d, number %d of %d (height %.1f, the player began at %.1f), which has state %d", s_testMark,
+			NetGraffitiKey(tag->stageID, tag->tagIndex), best, n, tag->marks[s_testMark].cameraPosition.y, s_testHeight, tag->frontTagState >> s_testMark * 3 & 7);
 	}
 	if (tag == NULL) return;
 	TagMark & mark = tag->marks[s_testMark];
@@ -346,23 +399,29 @@ void NetGraffitiTick() {
 		if (key < 0) continue;
 		BOOL fresh = tag->id > s_seenTag;   // made since the last frame: its marks are as the save data has them
 		if (tag->id > newest) newest = tag->id;
-		unsigned short owner[MARKS];
+		int owner[MARKS];
 		HostNetGraffitiOwners(key, owner);
 		BOOL changed = FALSE;
 		for (UINT i = 0; i < tag->GMarkCnt && i < MARKS; i++) {
 			UINT state = tag->frontTagState >> i * 3 & 7;
-			if (state == 0 && s_applied[key][i] != me) {
+			if (state == MINE && s_shown[key][i] != MINE) {
 				// this player sprayed it
-				s_applied[key][i] = (unsigned short)me;
+				s_applied[key][i] = me;
+				s_shown[key][i] = MINE;
 				HostNetGraffitiSpray(key, i);
 				continue;
 			}
-			if (owner[i] == s_applied[key][i] || owner[i] == 0) continue;
+			if (owner[i] == 0) continue;
+			BOOL ours = owner[i] == me || (owner[i] & GANG_BITS) != 0 && (owner[i] & GANG_BITS) == (me & GANG_BITS);
+			UINT shown = ours ? MINE : OTHER;
+			BOOL sprayed = owner[i] != s_applied[key][i];   // (else this player is in another gang than they were)
+			if (!sprayed && shown == s_shown[key][i]) continue;
 			s_applied[key][i] = owner[i];
+			s_shown[key][i] = (unsigned char)shown;
 			changed = TRUE;
 			tag->frontTagState &= ~(7 << i * 3);
-			if (owner[i] == me) continue;   // (its own, sprayed in a game it left and came back to)
-			tag->frontTagState |= OTHER << i * 3;
+			tag->frontTagState |= shown << i * 3;
+			if (!sprayed || owner[i] == me) continue;   // (its own, sprayed in a game it left and came back to)
 			if (fresh) {
 				tag->marks[i].paintFade = 1.5f;
 			} else {

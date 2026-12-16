@@ -15,7 +15,7 @@
 namespace wire {
 
 const uint32_t MAGIC = 0x3153324A;   // "J2S1"
-const int PROTOCOL = 1;
+const int PROTOCOL = 2;
 const int DEFAULT_PORT = 52277;
 const size_t HEADER = 12, SEALED = 8 + 16, MAX_PACKET = 1200, MAX_BODY = MAX_PACKET - HEADER - SEALED;
 const size_t HELLO_SIZE = 160;       // a HELLO is padded to this, so that no answer is longer than what was asked
@@ -25,7 +25,7 @@ const int SHOWN = 24;                // the others a player is sent at most: the
 enum Type : uint8_t {
 	HELLO = 1, WELCOME, INFOASK, INFO,                     // open
 	JOIN, ACCEPT, REFUSE, BYE,                             // sealed from here
-	STATE, STATES, STATUS, UPDATE, PAINT, CHATS, ROSTER, CHOICEASK, CHOICES, PIECEASK, PIECES, NOTICE,
+	STATE, STATES, STATUS, UPDATE, PAINT, CHATS, ROSTER, CHOICEASK, CHOICES, PIECEASK, PIECES, NOTICE, EVENT,
 	TYPES
 };
 inline bool Sealed(int type) { return type >= JOIN && type < TYPES; }
@@ -175,6 +175,99 @@ inline uint64_t PictureHash(const uint8_t * bytes, size_t size) {
 	memcpy(&hash, full, 8);
 	return hash ? hash : 1;
 }
+
+// ---- the gangs ----
+// The world is fought over by three gangs, and a player picks one each time they come online. Of each size's
+// 28 graffiti on the disc the first, which a new game has, is no gang's, and the 27 others are nine for each: those the
+// gang has in the story (playerTagIDsPerChapter in Files/FileManager.cpp) and those most like them, so that a wall says
+// whose it is. A mark is its gang's for good, whatever gang its painter is in later, until it is sprayed over.
+const int GANGS = 3;   // 1 to 3; 0: none
+struct Gang { const char * name, * the; uint32_t colour; };   // (the: in a sentence)
+const Gang GANG[GANGS + 1] = {
+	{ "No gang", "no gang", 0xFFFFFF }, { "Poison Jam", "Poison Jam", 0xE868FF },
+	{ "Immortals", "the Immortals", 0xFFB020 }, { "Noise Tanks", "the Noise Tanks", 0x50F070 },
+};
+
+// The gang of one of the disc's graffiti (the story's own after the 140th are nobody's)
+inline int GangOfTag(int tag) {
+	static const char * const gangs[SIZES] = {
+		"0133231323311221212323321112",
+		"0232223231232311121313331211",
+		"0222312232211333213231311113",
+		"0222231132131332312122133311",
+		"0131222332121132231112123333",
+	};
+	return tag >= 0 && tag < SIZES * 28 ? gangs[tag / 28][tag % 28] - '0' : 0;
+}
+
+// The gang's own graffiti of each size, as it has in the story
+inline int SignatureTag(int gang, int size) {
+	static const uint8_t signature[GANGS + 1][SIZES] = {
+		{ 0x00, 0x1C, 0x38, 0x54, 0x70 }, { 0x18, 0x34, 0x4D, 0x5A, 0x7C }, { 0x0D, 0x20, 0x41, 0x58, 0x75 }, { 0x13, 0x2F, 0x4A, 0x59, 0x77 },
+	};
+	return signature[gang][size];
+}
+
+// The world to be had: how many marks each tag has (as a character, from '0'; nothing after a stage's last). The first
+// three tags of a stage are not graffiti to cover (getTotalTagCount in Stage/CSysTagManager.cpp) and count for nobody.
+// Taken from the game in each mission of the world (chapter 9's), where every stage has the same in all of its missions.
+const int STAGES = 16, STAGE_TAGS = PAINT_TAGS / STAGES;
+inline int MarksOf(int tag) {
+	static const char * const marks[STAGES] = {
+		"",
+		"",
+		"000111111111313330000111111111111111336336:001110001110000:0000600030:063",
+		"0001111166311:6:36311336:36630111000:00100111101311111100101111060000006",
+		"0000600306366000000031113:1111003130060000006303000331111113606011111366",
+		"00001013000131111613131111133033666:136136310611:113:::6033:3",
+		"00011111111:6:311111311611311666:61000000000060111111311116060006000000101106:1",
+		"000111111110010061101033363111131",
+		"00011:11111:1:1316060160:36303311:31113011013013000:130600006300010030031166006",
+		"0001111116333311113661111100::611",
+		"00036003011133303100000000000603:361:311331:3111661636000613111113111",
+		"000311111300111011111113111133636:63111663611006:113:16:33103611113361311",
+		"00013::1311131161::1611:130131136",
+		"",
+		"00013:0301101111311116:111111106",
+		"0000061111:333:36666601306666611036666636660:336:",
+	};
+	const char * stage = marks[tag / STAGE_TAGS];
+	size_t n = (size_t)(tag % STAGE_TAGS);
+	return n < strlen(stage) ? stage[n] - '0' : 0;
+}
+
+// Who a mark is drawn and held for, as one number: a painter, and the gang they sprayed it for
+const uint32_t OWNER_GANGS = GANGS + 1;
+inline uint32_t OwnerOf(int painter, int gang) { return painter ? (uint32_t)painter * OWNER_GANGS + (uint32_t)gang : 0; }
+
+// How many marks of a stage (or of the world: -1) each gang has ([0]: painted, but no gang's), and how many there are
+struct Territory { int marks[GANGS + 1], total; };
+template <class Paint> inline Territory TerritoryOf(const Paint * paint, int stage) {
+	Territory t = {};
+	for (int tag = stage < 0 ? 0 : stage * STAGE_TAGS; tag < (stage < 0 ? PAINT_TAGS : (stage + 1) * STAGE_TAGS); tag++) {
+		int marks = MarksOf(tag);
+		t.total += marks;
+		for (int m = 0; m < marks; m++)
+			if (paint[tag].owner[m]) t.marks[paint[tag].gang[m]]++;
+	}
+	return t;
+}
+
+// ---- events ----
+// A versus game played in the world: someone starts it (/race), everyone is told and has a minute to join, those who did
+// go to its arena together, and are sent back where they were when it is over. One at a time. The server says how it
+// stands ten times a second (EVENT); a game says with its STATUS whether its player is in and how far they have come.
+enum EventPhase : uint8_t {
+	EVENT_NONE, EVENT_GATHER,   // a minute to join
+	EVENT_TRAVEL,               // the racers load the arena
+	EVENT_COUNT,                // all there: held at the start
+	EVENT_PLAY, EVENT_RESULTS
+};
+struct Arena { int mission; const char * name; };   // in chapter 9 (src/JSRF/Mission/NetDoors.cpp)
+const Arena RACES[2] = { { 82, "the Rokkaku Expo track" }, { 83, "the Sewage Facility track" } };
+const int RACE_LAPS = 2;
+enum { RACER_THERE = 1, RACER_DONE = 2 };
+struct Racer { uint8_t slot, flags, lap; uint32_t time; };   // in the order they stand; time: milliseconds, once done
 
 // ---- sealing ----
 // One end of a session: its key, and the numbers of the packets each way. The game's packets are numbered on their

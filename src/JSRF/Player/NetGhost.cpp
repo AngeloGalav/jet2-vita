@@ -20,6 +20,7 @@ this file alone (Exec0Default, Exec1Default, Exec1Event and the draw lists, Play
 NetGhostPose are its tick.
 */
 #include <string.h>
+#include <stdlib.h>
 #include "PlayerHelpers.hpp"
 #include "PlayerTick.hpp"
 #include "../Files/Files.hpp"
@@ -62,6 +63,7 @@ struct Ghost {
 	NetGhostState   state;
 	BOOL            plain;       // drawn as a plain model (NetGhostPlainModels), the character's files being read
 	Motion *        plainPose;   // the pose of the plain model, made once for its character
+	BOOL            apart;       // it has been clear of this game's player since it came: until then neither meets the other
 };
 static Ghost s_ghosts[GHOSTS];
 
@@ -92,6 +94,16 @@ void NetGhostBody(CPlayer * player, int kind) {
 	s_bodyMove = player->colliderSphere1->parts[0].offset;
 }
 
+// Whether another player's body does not lift this one (CPlayer::TakeStageContact). In a versus game a push is sideways
+// or up, never down, and only the upper of two gets the upward one. Here each game pushes its own player alone, out of
+// where the other was a moment ago: two of them one over the other were each lifted in turn, and climbed into the sky.
+BOOL NetGhostNoLift(const CPlayer * player) {
+	if (player->controllerIndex != 0) return FALSE;
+	for (int i = 0; i < GHOSTS; i++)
+		if (s_ghosts[i].player != NULL) return TRUE;
+	return FALSE;
+}
+
 // The stand-in's first half of a tick, in place of CPlayer::Exec0Default: its body among the collisions and its point
 // among those a player locks on to, where it was last put
 void NetGhostMeet(CPlayer * player) {
@@ -101,6 +113,12 @@ void NetGhostMeet(CPlayer * player) {
 		CPlayer * me = PlayerOfState(eACTID_SOMEPLAYERSTATE_MIN);
 		RegisteredPoint * point = g_pointRegistry.FindPoint(player->ownLockOnPoint);
 		BOOL body = me != NULL && g.state.contact >= 1 && g.state.contact <= 4;
+		if (me != NULL && !g.apart) {
+			// two who came in at the same spot skate out of each other first
+			float dx = me->position.x - player->position.x, dy = me->position.y - player->position.y, dz = me->position.z - player->position.z;
+			if (dx * dx + dz * dz > 12.0f * 12.0f || dy > 20.0f || dy < -20.0f) g.apart = TRUE;
+			else body = FALSE;
+		}
 		if (point != NULL) {
 			point->team = -1;   // of no team: a boost locks on to it, which it does not to a point of the player's own
 			point->position = player->position;
@@ -187,13 +205,15 @@ void NetGhostPose(CPlayer * player) {
 	}
 }
 
-// The player's name over the stand-in, drawn from its draw list (CPlayer::DrawListDefault, pass 5) in the view of this
+// The player's name over the stand-in, in their gang's colour, drawn from its draw list (CPlayer::DrawListDefault, pass 5) in the view of this
 // game's player's camera: the matrix on the stack is the camera's then, so a point above the stand-in's head is put in
 // the camera's space and projected to the 640x480 picture as the lens flare projects the sun (CLensFlare). The text is
 // handed to the text renderer, which draws it with the HUD over the scene. It is seen through walls, which is how a
 // player finds the others, and it fades out with the distance.
 extern "C" int HostNetGhostName(int index, char * text, int size);   // host/online.cpp
 extern "C" int HostNetGhostIsBot(int index);
+extern "C" int HostNetGhostGang(int index);
+extern "C" unsigned HostGangColour(int gang);
 // A skater is about 17 units tall, and a jump moves the player's position itself (the pose's root stays at 0), so a
 // height above the position follows them into the air.
 static const float NAME_HEIGHT = 20.0f;                   // above the stand-in's feet: just over the head
@@ -213,7 +233,7 @@ static void Nameplate(int i, const D3DVECTOR & position) {
 	float x = screen[0] - TextStringWidth(NAME_SCALE, name) * 0.5f, y = screen[1] - 16.0f;
 	DWORD a = (DWORD)(alpha * 255.0f);
 	drawText(x + 1.0f, y + 1.0f, 1.1f, (a * 0xA0 / 255) << 24, NAME_SCALE, NAME_SCALE, name);   // its shadow
-	drawText(x, y, 1.1f, a << 24 | 0xFFFFFF, NAME_SCALE, NAME_SCALE, name);
+	drawText(x, y, 1.1f, a << 24 | HostGangColour(HostNetGhostGang(i)), NAME_SCALE, NAME_SCALE, name);
 }
 
 void NetGhostNameplate(CPlayer * player) {
@@ -369,6 +389,8 @@ void NetGhostsTick() {
 		}
 	}
 	HostNetGhostSend(&mine);
+	static const char * heights = getenv("JSRF_TEST_HEIGHT");   // (a test: how high this player is, each second)
+	if (heights && me && me->frameCounter % 17 == 0 && g_tick60) HostLog("test: height %.1f", me->position.y);
 
 	// The players who may take a slot of the game's are taken nearest first, so that when slots are short it is the
 	// far ones who are drawn as plain models
@@ -422,6 +444,7 @@ void NetGhostsTick() {
 			g.holder = new CPlayerHolder(theirs.character, &position, theirs.angles, 0);
 			g.character = theirs.character;
 			g.changing = 0;
+			g.apart = FALSE;
 			if (g.holder->stateID == eACTID_NOTINDEXED) {   // no slot free
 				delete g.holder;
 				g.holder = NULL;

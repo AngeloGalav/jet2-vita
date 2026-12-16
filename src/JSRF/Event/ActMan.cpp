@@ -93,7 +93,7 @@ static const float NET_CHAT_WIDTH = 250.0f;   // of the 640 the picture is wide
 static void NetChatText() {
 	char text[256];
 	float alpha, y = 404.0f;
-	// the world's name and how many are in it, on the pause screen. In the middle of the picture at any shape (drawn
+	// how many players and bots are in the world, on the pause screen. In the middle of the picture at any shape (drawn
 	// before the chat's side is forced: the chat keeps to the window's left edge)
 	if (g_lpActMan->GetAction((eACTID)0x1167) != NULL && HostNetCode(text, sizeof text)) {
 		static char label[] = "ONLINE:";
@@ -147,6 +147,10 @@ static void NetChatText() {
 	}
 	HostForceHudSide(0);
 }
+
+// port: how much of the online world each gang holds (Hud/GangWar.cpp)
+void NetGangHud();
+void NetRaceHud();   // the online world's race (Mission/NetRace.cpp)
 
 // An arc of the ring from `from` to `to` (0 to 1 round from the top, clockwise), drawn both ways round so neither
 // winding is culled
@@ -1073,6 +1077,8 @@ void CActMan::draw() {
 		SkipPromptText();
 		FreeCamText();
 		NetChatText();
+		NetGangHud();
+		NetRaceHud();
 		this->drawSub();
 		SkipPromptRing();
 	}

@@ -2,7 +2,8 @@
 
 Online connects to the world's server (host/online.cpp) and begins the online game: character select, then the stage
 with the most players in it, or the Garage. The first time, the player's name is asked for (it is kept in jsrf.ini);
-X changes it while the game connects. Every player is in the same game, which is no save's: the story is over, and
+X changes it while the game connects. Once connected the player picks their gang, every time: the one they were in is
+under the cursor, and this is where they change it. Every player is in the same game, which is no save's: the story is over, and
 every stage and character is open (HostNetWorld). The players who are in the same place see each other there
 (Player/NetGhost.cpp) and share the world's graffiti (Graffiti/NetGraffiti.cpp). */
 
@@ -27,12 +28,24 @@ void HostNetNameEntry(int open);             // the name, typed
 int  HostNetNameText(char * text, int size);
 int  HostNetNameDone(void);
 int  HostNetNameKey(void);                  // 1 Enter, 2 Esc pressed while the name is typed
+int  HostNetGang(void);                      // the gang this player is in; 0: none yet
+void HostNetJoinGang(int gang);
+int  HostNetGangShare(int stage, float share[4]);
+const char * HostGangName(int gang, int sentence);
+unsigned HostGangColour(int gang);
+void HostCrossMenu(void);                    // host/input.cpp: the keyboard's arrows and WASD are the D-pad
 void HostStartOnline(int mission);           // host/start.cpp
 void HostNetWorld(void);
 unsigned long HostFrameNumber(void);
 }
 
 static BOOL s_open;
+
+enum { GANGS = 3 };
+static BOOL s_joined;     // the gang is picked, and the game may begin
+static int  s_cursor;     // the gang under the cursor; 0: not asked yet
+static int  s_direction;  // up (-1) or down (1) held
+static BOOL Picking() { return s_open && !s_joined && HostNetState() == 3; }
 
 BOOL NetLobbyAvailable() { return HostNetOnlineAvailable() != 0; }
 BOOL NetLobbyOpen() { return s_open; }
@@ -68,7 +81,7 @@ void HostNetWorld(void) {
 // The title's entry to begin now (0, New Game: host/start.cpp makes it the online game), or -1: once connected
 int NetLobbyStart() {
 	int mission = 0;
-	if (!s_open || !HostNetFollow(&mission)) return -1;
+	if (!s_open || !s_joined || !HostNetFollow(&mission)) return -1;
 	HostStartOnline(mission);
 	s_open = FALSE;
 	return 0;
@@ -77,6 +90,8 @@ int NetLobbyStart() {
 // Online chosen: the name first if there is none yet, else straight to the server
 void NetLobbyShow() {
 	s_open = TRUE;
+	s_joined = FALSE;
+	s_cursor = 0;
 	playSound(eSFXFILE_SYS, 0, NULL);
 	if (HostNetHasName()) HostNetConnect();
 	else HostNetNameEntry(1);
@@ -110,6 +125,22 @@ BOOL NetLobbyInput() {
 			}
 		}
 		return TRUE;
+	}
+	if (Picking()) {
+		HostCrossMenu();
+		if (s_cursor == 0) s_cursor = HostNetGang() != 0 ? HostNetGang() : 1;
+		int direction = (in.heldButtonMask & 0x1000) || in.lStickY <= -0.5f ? -1 : (in.heldButtonMask & 0x2000) || in.lStickY >= 0.5f ? 1 : 0;
+		if (direction != 0 && direction != s_direction) {
+			s_cursor = (s_cursor - 1 + direction + GANGS) % GANGS + 1;
+			playSound(eSFXFILE_SYS, 3, NULL);
+		}
+		s_direction = direction;
+		if (choose) {
+			HostNetJoinGang(s_cursor);
+			s_joined = TRUE;
+			playSound(eSFXFILE_SYS, 0, NULL);
+			return TRUE;
+		}
 	}
 	if (back) {
 		HostNetCancel();
@@ -157,6 +188,21 @@ void NetLobbyOverlay() {
 		Text(70.0f, 210.0f, 0xFFFFFFFF, 0.5f, "YOUR NAME:");
 		Text(70.0f, 236.0f, 0xFFFFA000, 0.8f, name);
 		Text(70.0f, 312.0f, 0xFFFFFFFF, 0.5f, "ENTER / A OK    ESC / B Back");
+		return;
+	}
+	if (Picking() && s_cursor != 0) {
+		float world[4];
+		HostNetGangShare(-1, world);
+		Text(210.0f, 170.0f, 0xFFFFFFFF, 0.6f, "Pick your gang");
+		for (int gang = 1; gang <= GANGS; gang++) {
+			float y = 206.0f + 32.0f * (gang - 1);
+			DWORD colour = (gang == s_cursor ? 0xFF000000 : 0x70000000) | HostGangColour(gang);
+			if (gang == s_cursor) Text(70.0f, y, colour, 0.8f, ">");
+			Text(96.0f, y, colour, 0.8f, HostGangName(gang, FALSE));
+			sprintf(text, "%.1f%% of the world", world[gang] * 100.0f);
+			Text(340.0f, y + 4.0f, colour, 0.6f, text);
+		}
+		Text(70.0f, 312.0f, 0xFFFFFFFF, 0.5f, "A Join    X Change name    B Back");
 		return;
 	}
 	Text(70.0f, 214.0f, 0xFFFFFFFF, 0.55f, text);

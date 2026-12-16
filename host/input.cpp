@@ -119,6 +119,12 @@ static bool Held(int control) { return Key(s_keys[control][0]) || Key(s_keys[con
 // Whether the player's last press was the keyboard's or the mouse's, not a pad's: what the hints on the screen name
 static bool s_keysLast = true;
 
+double HostGameSeconds();               // host/device.cpp
+// The menu where graffiti are picked (and with them a gang) reads the D-pad alone, which on the keyboard is 1 to 4: while
+// it is open (CGraffitiEditor::Exec0Default says so each tick, x64/edits.py) the arrows and W, A, S and D are the D-pad too
+static double s_crossMenu = -1.0;
+extern "C" void HostCrossMenu(void) { s_crossMenu = HostGameSeconds(); }
+
 extern "C" int HostNetTyping(void);   // host/net.cpp: a line of chat is being typed
 static void Keyboard(XPad & pad) {
 	// the key that ends a line of chat (Enter sends it, Esc leaves it) is not Start's press too
@@ -142,6 +148,12 @@ static void Keyboard(XPad & pad) {
 	if (Held(DOWN)) pad.buttons |= 2;
 	if (Held(LEFT)) pad.buttons |= 4;
 	if (Held(RIGHT)) pad.buttons |= 8;
+	if (s_crossMenu >= 0 && HostGameSeconds() - s_crossMenu < 0.1) {
+		if (Held(MOVE_UP) || Held(LOOK_UP)) pad.buttons |= 1;
+		if (Held(MOVE_DOWN) || Held(LOOK_DOWN)) pad.buttons |= 2;
+		if (Held(MOVE_LEFT) || Held(LOOK_LEFT)) pad.buttons |= 4;
+		if (Held(MOVE_RIGHT) || Held(LOOK_RIGHT)) pad.buttons |= 8;
+	}
 	if (Held(START)) pad.buttons |= 0x10;
 	if (Held(BACK)) pad.buttons |= 0x20;
 	if (Held(L3)) pad.buttons |= 0x40;
