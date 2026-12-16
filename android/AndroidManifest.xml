@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- tools/android.py packs the app: its version is VERSION's. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.jet2set.jet2" android:installLocation="auto">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x403000" android:required="true" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+    <!-- the libraries are read from the package itself (extractNativeLibs); the game folder is too large for a backup -->
+    <application android:label="@string/app_name" android:icon="@drawable/icon" android:theme="@style/Jet2" android:allowBackup="false"
+        android:extractNativeLibs="false" android:hasFragileUserData="true" android:appCategory="game" android:isGame="true"
+        android:hardwareAccelerated="true" android:enableOnBackInvokedCallback="false" android:largeHeap="true">
+        <activity android:name=".LauncherActivity" android:exported="true" android:launchMode="singleTask" android:screenOrientation="sensorLandscape"
+            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|density|keyboard|keyboardHidden|navigation">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- a process of its own: the game takes its memory and its signals for itself -->
+        <activity android:name=".GameActivity" android:exported="false" android:process=":game" android:launchMode="singleTask" android:screenOrientation="sensorLandscape"
+            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|density|keyboard|keyboardHidden|navigation" />
+    </application>
+</manifest>

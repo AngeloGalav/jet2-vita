@@ -417,6 +417,11 @@ def tool(name):
     return str(CLANG / (name + '.exe'))
 
 
+def compiler(target, name):
+    """clang for a system: the NDK's own for Android."""
+    return str(NDK / 'bin' / name) if target == ANDROID else tool(name)
+
+
 CLANG_FLAGS = [
     '-fno-strict-aliasing', '-fwrapv', '-fno-delete-null-pointer-checks', '-fno-strict-return', '-ffp-contract=off',
     '-fno-vectorize', '-fno-slp-vectorize', '-Wno-c++11-narrowing', '-Wno-incompatible-pointer-types',
@@ -443,12 +448,23 @@ SYSROOTS = {'x86_64-linux-gnu': PORT / '.local/sysroot-linux-x64'}
 # loader and MoltenVK, OpenSSL), and the SSE the game's math is written in is NEON by sse2neon (x64/arm64)
 DARWIN = 'arm64-apple-macos14'
 BREW = Path('/opt/homebrew')
+# Android on ARM64, built on the Mac with Google's NDK: the game and the launcher are libraries of one app
+# (tools/android.py packs them and makes the two libraries they load, SDL3 and the HLSL compiler)
+ANDROID = 'aarch64-linux-android33'
+ANDROID_SDK = Path(os.environ.get('ANDROID_HOME') or Path.home() / 'Library/Android/sdk')
+ANDROID_WORK = PORT / '.local/android'
+NDK = max((ANDROID_SDK / 'ndk').glob('*'), default=None, key=lambda p: [int(n) for n in re.findall(r'\d+', p.name)])
+if MAC and NDK:
+    NDK = NDK / 'toolchains/llvm/prebuilt/darwin-x86_64'
+    SYSROOTS[ANDROID] = NDK / 'sysroot'
 if MAC:
     SYSROOTS[DARWIN] = Path(subprocess.run(['xcrun', '--show-sdk-path'], capture_output=True, text=True).stdout.strip())
 
 
 def target_flags(target):
     """clang's words for the system: its triple and where its headers and libraries are."""
+    if target == ANDROID:   # (_FORTIFY_SOURCE: as macOS's below)
+        return [f'--target={target}', f'--sysroot={SYSROOTS[target]}', '-U_FORTIFY_SOURCE', '-D_FORTIFY_SOURCE=0']
     if target == DARWIN:
         return [f'--target={target}', '-isysroot', str(SYSROOTS[target]), f'-I{X64_FUNCS / "darwin"}',
                 # as MSVC, clang stops calling itself GCC, which the SDK's headers ask; and the SDK's checked memcpy
@@ -465,7 +481,9 @@ def arm64_includes(target):
     if not target.startswith(('arm64', 'aarch64')):
         return []
     # (its PRECISE_SQRT and PRECISE_DIV are for 32-bit ARM: on ARM64 they put estimates in place of the exact instructions)
-    return [f'-I{X64_FUNCS / "arm64"}', f'-I{BREW / "include"}', '-DSSE2NEON_PRECISE_MINMAX=1']
+    # (Android's: sse2neon.h alone of Homebrew's headers, which are macOS's)
+    neon = ['-I' + str(ANDROID_WORK / 'include')] if target == ANDROID else [f'-I{BREW / "include"}']
+    return [f'-I{X64_FUNCS / "arm64"}', *neon, '-DSSE2NEON_PRECISE_MINMAX=1']
 
 
 def posix_command(target, suffix, flags):
@@ -475,12 +493,26 @@ def posix_command(target, suffix, flags):
     for f in flags:
         own += {'/O2': ['-O2'], '/O1': ['-Os'], '/Ob0': ['-fno-inline'], '/Ob1': ['-finline-hint-functions'],
                 '/Zp4': ['-fpack-struct=4']}.get(f, [])
-    return [tool('clang++' if suffix == '.cpp' else 'clang'), *target_flags(target),
+    return [compiler(target, 'clang++' if suffix == '.cpp' else 'clang'), *target_flags(target),
             '-c', '-g', '-fPIC', *(['-std=gnu++17', '-stdlib=libc++'] if suffix == '.cpp' else ['-std=gnu99']),
             '-fms-extensions', '-fms-compatibility', '-fms-compatibility-version=19.40', '-fdeclspec', '-fshort-wchar',
             '-Xclang', '-fno-wchar', '-mms-bitfields', *CLANG_FLAGS, '-ferror-limit=30', *own, *os.environ.get('GAME_CFLAGS', '').split(),
             '-include', 'posix.h', '-include', 'ptr32.h', *arm64_includes(target), f'-I{X64_FUNCS / "posix"}', f'-I{X64_FUNCS / "include"}',
-            '-idirafter', str(XDK64), *VARIANT_FLAGS[VARIANT]]
+            *(android_includes() if target == ANDROID else []), '-idirafter', str(XDK64), *VARIANT_FLAGS[VARIANT]]
+
+
+def android_includes():
+    """For the game's units on Android, whose wchar_t is a name for unsigned short (x64/include/posix.h): the NDK's C++
+    library says of both types what it may say of one, so wchar_t's lines are left out of copies of those headers."""
+    own = OUT / 'ndk-libcxx'
+    for name in ('__type_traits/is_integral.h', '__functional/hash.h'):
+        text = (NDK / 'sysroot/usr/include/c++/v1' / name).read_text()
+        text = text.replace('#if _LIBCPP_HAS_WIDE_CHARACTERS', '#if 0')
+        to = own / name
+        if not to.exists() or to.read_text() != text:
+            to.parent.mkdir(parents=True, exist_ok=True)
+            to.write_text(text)
+    return [f'-I{own}', '-idirafter', str(X64_FUNCS / 'android')]
 
 
 def size_externs():
@@ -644,11 +676,12 @@ def link_posix(env, target, objs):
     sysroot = SYSROOTS[target]
     out = OUT / f'host-{target}{VARIANT}'
     out.mkdir(parents=True, exist_ok=True)
-    clang = [tool('clang++'), *target_flags(target), '-stdlib=libc++']
+    clang = [compiler(target, 'clang++'), *target_flags(target), '-stdlib=libc++']
     common = [*clang, '-c', '-g', '-O2', '-fPIC', '-std=c++20', '-fms-extensions', '-fdeclspec', '-ffp-contract=off', '-w',
               '-ferror-limit=40', *([f'-DJET2_{VARIANT[1:].upper()}'] if VARIANT else []), '-DNOMINMAX', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"',
               *online_defines('-D'), *arm64_includes(target), f'-I{HOST / "posix"}', f'-I{HOST}',
-              *([f'-I{BREW / "include"}', f'-I{BREW / "opt/openssl@3/include"}'] if target == DARWIN else [])]
+              *([f'-I{BREW / "include"}', f'-I{BREW / "opt/openssl@3/include"}'] if target == DARWIN else []),
+              *([f'-I{HOST / "android"}', f'-I{ANDROID_WORK / "sdl/include"}'] if target == ANDROID else [])]
     headers = max(p.stat().st_mtime for p in [*HOST.glob('*.h'), *(HOST / 'posix').glob('*.h'), PORT / 'build.py'])
     sources = [s for s in sorted(HOST.glob('*.cpp')) if s.name not in WINDOWS_ONLY] + sorted((HOST / 'posix').glob('*.cpp'))
     if target == DARWIN:   # Metal 4 (gpu_metal.mm) is macOS's renderer, in place of Vulkan
@@ -685,7 +718,7 @@ def link_posix(env, target, objs):
     text = (SHADOW / 'CRI/data_00269A40.asm').read_text(encoding='latin-1')
     lines = [f'__attribute__((aligned(16))) char {name}[{int(size) * 2}];' for name, size in re.findall(r'^COMM\s+NEAR\s+_(\w+):BYTE:(\d+)', text, re.M)]
     (out / 'commons.c').write_text('\n'.join(lines) + '\n')
-    r = subprocess.run([tool('clang'), f'--target={target}', '-c', '-fPIC', '-o', str(out / 'commons.o'), str(out / 'commons.c')],
+    r = subprocess.run([compiler(target, 'clang'), f'--target={target}', '-c', '-fPIC', '-o', str(out / 'commons.o'), str(out / 'commons.c')],
                        capture_output=True, text=True)
     if r.returncode:
         sys.exit(r.stderr[-3000:])
@@ -728,6 +761,17 @@ def link_posix(env, target, objs):
                 *[a for f in ('Metal', 'MetalFX', 'QuartzCore', 'Foundation') for a in ('-framework', f)]]
         inputs = [*hosts, str(out / 'real.o'), commons, *objs]
         defsym = lambda name, to: f'-Wl,-alias,{to},{name}'
+    elif target == ANDROID:
+        # a library SDL's activity loads, which gives it SDL_main and nothing else: every other name is its own (-Bsymbolic
+        # and the version script), or the game's names would meet the system's
+        exe = out / 'libJet2.so'
+        (out / 'exports.txt').write_text('{ global: SDL_main; Java_*; local: *; };\n')
+        link = [*clang, '-shared', '-fuse-ld=lld', '-static-libstdc++', '-o', str(exe), '-Wl,-soname,libJet2.so', '-Wl,-z,defs', '-Wl,-Bsymbolic',
+                '-Wl,-z,max-page-size=16384', '-Wl,--build-id', '-Wl,--allow-multiple-definition', '-Wl,--error-limit=0', '-Wl,--no-demangle',
+                *[f'-Wl,--wrap={n}' for n in ('malloc', 'free', 'calloc', 'realloc')]]
+        libs = [f'-Wl,--version-script={out / "exports.txt"}', f'-L{ANDROID_WORK / "sdl-build"}', '-lSDL3', '-llog', '-landroid', '-lm', '-ldl']
+        inputs = [*hosts, str(out / 'commons.o'), *objs]
+        defsym = lambda name, to: f'-Wl,--defsym={name}={to}'
     else:
         # (the libraries a release has beside the program, SDL3, are found there first: -rpath $ORIGIN)
         link = [*clang, '-fuse-ld=lld', '-static-libstdc++', '-o', str(exe), '-Wl,-rpath,$ORIGIN', '-Wl,--allow-multiple-definition', '-Wl,--error-limit=0', '-Wl,--no-demangle',
@@ -792,7 +836,7 @@ def link_posix(env, target, objs):
         for i, name in enumerate(missing):
             lines.append(f'long stub{i}(void) __asm__("{name}");\nlong stub{i}(void) {{ HostStubCalled("{name}"); return 0; }}')
         (out / 'missing.c').write_text('\n'.join(lines) + '\n')
-        s = subprocess.run([tool('clang'), f'--target={target}', '-c', '-fPIC', '-o', str(out / 'missing.o'), str(out / 'missing.c')],
+        s = subprocess.run([compiler(target, 'clang'), f'--target={target}', '-c', '-fPIC', '-o', str(out / 'missing.o'), str(out / 'missing.c')],
                            capture_output=True, text=True)
         if s.returncode:
             sys.exit(s.stderr[-3000:])
@@ -805,7 +849,7 @@ def link_posix(env, target, objs):
     # the HLSL compiler the Vulkan renderer loads, beside the program
     if mac:   # built from DirectXShaderCompiler's source (.local/dxc-src), as Microsoft has no build of it for macOS
         shutil.copy2(PORT / '.local/dxc-src/build/lib/libdxcompiler.dylib', PORT / 'libdxcompiler.dylib')
-    else:
+    elif target != ANDROID:   # (tools/android.py packs Android's)
         shutil.copy2(PORT / '.local/dxc-linux/lib/libdxcompiler.so', PORT / 'libdxcompiler.so')
     print(f'linked {exe.name}, {len(extra)} aliases, {len(missing)} stubbed')
     if not VARIANT:
@@ -818,7 +862,8 @@ def build_posix_launcher(target, out, clang):
     mac = target == DARWIN
     flags = [*clang, '-c', '-g', '-O2', '-fPIC', '-std=c++20', '-fms-extensions', '-fdeclspec', '-w', '-DNOMINMAX', '-DUNICODE',
              f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *arm64_includes(target), f'-I{HOST / "posix"}',
-             f'-I{HOST}', *([f'-I{BREW / "include"}'] if mac else [])]
+             f'-I{HOST}', *([f'-I{BREW / "include"}'] if mac else []),
+             *([f'-I{HOST / "android"}', f'-I{ANDROID_WORK / "sdl/include"}'] if target == ANDROID else [])]
     objs = []
     for src in [PORT / 'launch/launcher.cpp', HOST / 'posix/kernel.cpp', HOST / 'posix/pads.cpp', HOST / 'posix/png.cpp']:
         obj = out / f'launcher_{src.stem}.o'
@@ -830,6 +875,10 @@ def build_posix_launcher(target, out, clang):
         link = [*clang, f'--ld-path={tool("ld64.lld")}', '-o', str(PORT / 'launcher'), *objs, f'-L{BREW / "lib"}',
                 f'-Wl,-rpath,{BREW / "lib"}', '-Wl,-rpath,@executable_path', '-Wl,-rpath,@executable_path/../Frameworks', '-lSDL3',
                 '-framework', 'CoreFoundation']
+    elif target == ANDROID:
+        link = [*clang, '-shared', '-fuse-ld=lld', '-static-libstdc++', '-o', str(out / 'liblauncher.so'), '-Wl,-soname,liblauncher.so', '-Wl,-z,defs',
+                '-Wl,-Bsymbolic', '-Wl,-z,max-page-size=16384', *objs, f'-Wl,--version-script={out / "exports.txt"}',
+                f'-L{ANDROID_WORK / "sdl-build"}', '-lSDL3', '-llog', '-landroid', '-lm']
     else:
         link = [*clang, '-fuse-ld=lld', '-static-libstdc++', '-o', str(PORT / 'launcher'), *objs, "-Wl,-rpath,$ORIGIN", '-lSDL3', '-lpthread']
     r = subprocess.run(link, capture_output=True, text=True, errors='replace')
@@ -942,8 +991,8 @@ def main():
     if args.masm:
         setup_masm(args.masm)
     if MAC:
-        if args.target != DARWIN:
-            sys.exit(f'On a Mac the build is the one for {DARWIN}')
+        if args.target not in (DARWIN, ANDROID):
+            sys.exit(f'On a Mac the builds are the ones for {DARWIN} and {ANDROID}')
         if not (XDK_INCLUDE / 'XTL.h').exists():
             sys.exit('The XDK 4361 is not set up: its include folder goes in .local/xdk/include')
         env = dict(os.environ)

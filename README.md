@@ -20,7 +20,7 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 - **The Xbox sound chip, emulated.** The game's own DSP effects program runs on a DSP56300 interpreter.
 - **HDR**
 - **DLAA** (DLSS 4), 8x MSAA, 200% supersampling
-- **Vulkan** on Windows and Linux, and **Metal** on macOS
+- **Vulkan** on Windows, Linux and Android, and **Metal** on macOS
 - **20x object draw distance**, any resolution, widescreen
 - **HD font, HUD and menus**, redrawn from the original pixels
 - **Custom music.** Your own songs play on the radio.
@@ -39,6 +39,17 @@ drop your ISO on the window, or click it to pick the ISO.
 
 **Linux and Steam Deck:** unpack the `linux` archive and run **launcher** in the `Jet2` folder (on the Deck, in Desktop Mode).
 Everything it needs is in the folder; it needs glibc 2.38 or newer: SteamOS 3.5, Ubuntu 24.04, Debian 13, Fedora 39 or later.
+
+
+**Android** (arm64, Android 13 or newer, a GPU with Vulkan 1.3): unpack your disc with the launcher on your computer, then press
+**Make Android App**. It makes `Jet2-android.apk` (about 2.5 GB), with your game inside. Copy it to your phone and open it there to
+install it. Nothing else is needed on the computer or the phone. The app holds your own copy of the game, so keep it to yourself.
+
+- To update, make the app again with the new release and install it over the old one. Your saves stay. Keep `android.key`, beside the
+  launcher: a phone only updates an app made with the same key.
+- With only a phone: install the release's `android.apk`, open **Jet2** and pick an ISO that is on the phone.
+- Touch controls are on the screen, and go away while a gamepad is connected. Saves and `jsrf.log` are in
+  `Android/data/org.jet2set.jet2/files`.
 
 
 ## Custom music

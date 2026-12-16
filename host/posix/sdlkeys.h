@@ -32,7 +32,8 @@ static const struct { int key; SDL_Scancode scan; } s_keys[] = {
 	{ VK_OEM_COMMA, SDL_SCANCODE_COMMA }, { VK_OEM_MINUS, SDL_SCANCODE_MINUS }, { VK_OEM_PERIOD, SDL_SCANCODE_PERIOD },
 	{ VK_OEM_2, SDL_SCANCODE_SLASH }, { VK_OEM_3, SDL_SCANCODE_GRAVE }, { VK_OEM_4, SDL_SCANCODE_LEFTBRACKET },
 	{ VK_OEM_5, SDL_SCANCODE_BACKSLASH }, { VK_OEM_6, SDL_SCANCODE_RIGHTBRACKET }, { VK_OEM_7, SDL_SCANCODE_APOSTROPHE },
-	{ VK_OEM_102, SDL_SCANCODE_NONUSBACKSLASH } };
+	{ VK_OEM_102, SDL_SCANCODE_NONUSBACKSLASH },
+	{ VK_ESCAPE, SDL_SCANCODE_AC_BACK } };   // (Android's Back)
 
 static bool LetterOrDigit(int key) { return (key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9'); }
 

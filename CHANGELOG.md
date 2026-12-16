@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Android:** the same native game and launcher as one app, for arm64 devices with Android 13 or newer and Vulkan 1.3, with touch controls and gamepads. **Make Android App** in the launcher makes it with your game inside: one file to copy to your phone.
+
 ## v0.9.1 (2026-12-16)
 
 - **Free camera:** press **F9** or the left bumper to fly around the stage, and again to come back. Set your own button under **Free Camera** on the launcher's Controls page.
