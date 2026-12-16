@@ -254,7 +254,10 @@ void HostResizeWindow() {
 	if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_HIDDEN)) SDL_SyncWindow(window);
 }
 
+extern "C" void HostNetCancel(void);   // host/online.cpp: leaves the online world
 [[noreturn]] static void Close() {
+	HostNetCancel();   // the server is told this player has gone
+	HostLogEnded("the window was closed");
 	ExitProcess(0);
 }
 

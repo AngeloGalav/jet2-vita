@@ -8,6 +8,8 @@
 #include <string>
 #include "host.h"
 #ifdef _WIN32
+#include <dxgi1_6.h>
+#include "gpu.h"
 #include "titleicon.h"
 #endif
 
@@ -44,6 +46,34 @@ void HostMonitorSize(int & width, int & height) {
 	RECT r = MonitorRect();
 	width = r.right - r.left;
 	height = r.bottom - r.top;
+}
+
+// Whether that monitor shows HDR now, and the brightest it shows, in nits (DXGI says it of every monitor, whatever draws).
+bool gpu::DisplayHdr(HWND window, float * peak) {
+	IDXGIFactory1 * factory = nullptr;
+	if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory))) return false;
+	HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+	bool hdr = false;
+	IDXGIAdapter1 * adapter = nullptr;
+	for (UINT a = 0; !hdr && factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; a++) {
+		IDXGIOutput * output = nullptr;
+		for (UINT o = 0; !hdr && adapter->EnumOutputs(o, &output) != DXGI_ERROR_NOT_FOUND; o++) {
+			IDXGIOutput6 * output6 = nullptr;
+			DXGI_OUTPUT_DESC1 desc;
+			if (SUCCEEDED(output->QueryInterface(__uuidof(IDXGIOutput6), (void **)&output6))) {
+				if (SUCCEEDED(output6->GetDesc1(&desc)) && desc.Monitor == monitor &&
+				    desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) {
+					hdr = true;
+					if (peak) *peak = desc.MaxLuminance;
+				}
+				output6->Release();
+			}
+			output->Release();
+		}
+		adapter->Release();
+	}
+	factory->Release();
+	return hdr;
 }
 
 // The largest picture a window on the monitor holds: its work area, less a window's frame.
@@ -179,12 +209,6 @@ static void ReadOptions() {
 	FILE * file = fopen(IniPath(), "r");
 	char line[512];
 	int percent = -1;
-#ifdef _WIN32
-	// the renderer when the file names none: D3D12 (D3D11 if it does not start), and under Wine, on Linux, Vulkan
-	bool wine = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") != nullptr;
-	g_options.vulkan = wine;
-	g_options.d3d12 = !wine;
-#endif
 	while (file && fgets(line, sizeof line, file)) {
 		char * equals = strchr(line, '=');
 		if (!equals) continue;
@@ -215,10 +239,6 @@ static void ReadOptions() {
 		else if (!strcmp(line, "language")) g_options.language = value;
 		else if (!strcmp(line, "nofog")) g_options.noFog = value != 0;
 		else if (!strcmp(line, "anisotropy")) g_options.anisotropy = value;
-		else if (!strcmp(line, "renderer")) {
-			g_options.vulkan = !strncmp(equals + 1, "vulkan", 6);
-			g_options.d3d12 = !strncmp(equals + 1, "d3d12", 5);
-		}
 		else if (!strcmp(line, "server") || !strcmp(line, "serverkey") || !strcmp(line, "name")) {
 			char * to = line[0] == 'n' ? g_options.name : line[6] ? g_options.serverKey : g_options.server;
 			size_t size = line[0] == 'n' ? sizeof g_options.name : line[6] ? sizeof g_options.serverKey : sizeof g_options.server;
@@ -255,11 +275,6 @@ static void ReadOptions() {
 	g_options.paperWhite = std::clamp(g_options.paperWhite, 50, 500);
 	if (g_options.hdrPeak != 0) g_options.hdrPeak = std::clamp(g_options.hdrPeak, 400, 10000);
 	if (g_options.hdrUiWhite != 0) g_options.hdrUiWhite = std::clamp(g_options.hdrUiWhite, 80, 500);
-#ifndef _WIN32
-	// Vulkan is the one renderer of the other systems, whatever the file names
-	g_options.vulkan = true;
-	g_options.d3d12 = false;
-#endif
 	// custom music: its songs are looked for from the start, so they are ready for the first radio song (host/music.cpp)
 	void HostCustomMusicStart();
 	if (g_options.customMusic) HostCustomMusicStart();
@@ -584,7 +599,7 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		SetIniValue("anisotropy", g_options.anisotropy);
 		break;
 	case 6:
-		// Off, the MSAA the card has, then DLAA where the renderer and the card have it
+		// Off, the MSAA the card has, then DLAA where the card has it
 		if (g_options.dlaa && HostCanDlaa()) {
 			if (direction < 0) g_options.dlaa = false, g_options.msaa = HostMaxSamples();
 		} else {
@@ -660,14 +675,17 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		at = std::clamp(at + direction, -1, 15);
 		g_options.hdrUiWhite = at < 0 ? 0 : s_whites[at];
 		SetIniValue("hdruiwhite", g_options.hdrUiWhite);
+		HostHdrChanged();
 		break;
 	}
 	}
 }
 
-// Whether a setting is left out of the list now: HDR's three settings with HDR off
+// Whether a setting is left out of the list now: HDR's settings with HDR off, and its peak while nothing is brighter
+// than the game's white (hdrHighlights 0)
 extern "C" int HostGraphicsHidden(int item) {
 	ReadOptions();
+	if (item == 16 && !g_options.hdrHighlights) return 1;
 	return (item == 10 || item == 16 || item == 17) && !g_options.hdr;
 }
 

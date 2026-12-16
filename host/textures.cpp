@@ -445,7 +445,7 @@ static bool Create(const XTextureInfo & info, const uint8_t * data, CacheEntry &
 		: info.format == 0x0F ? gpu::FORMAT_BC3 : gpu::FORMAT_BGRA8;
 	UINT levels = info.levels;
 	if (compressed) {
-		// D3D11 wants whole blocks at the top level
+		// the compressed formats want whole blocks at the top level
 		if ((info.width & 3) || (info.height & 3)) return false;
 	}
 	UINT largest = info.width > info.height ? info.width : info.height;

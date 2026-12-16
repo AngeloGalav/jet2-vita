@@ -33,7 +33,7 @@ void CPlayer::UpdateSkateMove() {
 		EnterDrop();
 		return;
 	}
-	if (g_skateContactHandlers[kind] != NULL && (this->*g_skateContactHandlers[kind])(first, second)) {
+	if (g_skateContactHandlers[kind] != NULL && (this->*g_skateContactHandlers[kind])(first, *(float *)&second)) {
 		return;
 	}
 	if (g_skateMoveResultHandlers[turn] != NULL) {

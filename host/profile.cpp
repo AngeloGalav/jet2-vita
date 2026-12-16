@@ -15,11 +15,7 @@ static HANDLE s_thread;
 
 // The base the executable is linked for (build.py's /base), which its map's addresses are from. The loaded header
 // has the base Windows chose in its place.
-#ifdef P32_BASED
 static const size_t LINKED_BASE = 0x140000000ull;
-#else
-static const size_t LINKED_BASE = 0x400000;
-#endif
 
 // The first word on the stack that is an address in the executable, as a return address into it is; 0 if none.
 static DWORD ReturnInto(const DWORD * stack, DWORD exeEnd) {

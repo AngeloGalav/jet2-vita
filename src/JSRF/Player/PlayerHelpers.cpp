@@ -276,7 +276,7 @@ CPlayer::CPlayer(CActBase * lpParent, eACTID ActID, eACTFLAG Flags, PlayerSetup 
 	param.width = 1.0f;
 	param.maxPoints = 30;
 	param.colour = -1;
-	param.texFile = FileGet(eFILETYPE_MISC, 0, 0, 2);
+	param.texFile = (UINT)(size_t)FileGet(eFILETYPE_MISC, 0, 0, 2);
 	param.alphaStart = 0.0f;
 	param.acrossFirst_MAYBE = 0.0f;
 	param.alphaEnd = 0.98f;
@@ -292,7 +292,7 @@ CPlayer::CPlayer(CActBase * lpParent, eACTID ActID, eACTFLAG Flags, PlayerSetup 
 	param.width = vDist(&points[15].position, &points[16].position) * 0.5f;
 	param.maxPoints = 30;
 	param.colour = -1;
-	param.texFile = FileGet(eFILETYPE_CURRENT_PLAYER, this->charID, 5, 0);
+	param.texFile = (UINT)(size_t)FileGet(eFILETYPE_CURRENT_PLAYER, this->charID, 5, 0);
 	param.alphaStart = 0.0f;
 	param.acrossFirst_MAYBE = 0.0f;
 	param.alphaEnd = 0.98f;
@@ -308,7 +308,7 @@ CPlayer::CPlayer(CActBase * lpParent, eACTID ActID, eACTFLAG Flags, PlayerSetup 
 	param.width = vDist(&points[17].position, &points[18].position) * 0.5f;
 	param.maxPoints = 30;
 	param.colour = -1;
-	param.texFile = FileGet(eFILETYPE_CURRENT_PLAYER, this->charID, 5, 0);
+	param.texFile = (UINT)(size_t)FileGet(eFILETYPE_CURRENT_PLAYER, this->charID, 5, 0);
 	param.alphaStart = 0.0f;
 	param.acrossFirst_MAYBE = 0.0f;
 	param.alphaEnd = 0.98f;

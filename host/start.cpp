@@ -156,6 +156,8 @@ void HostSkipToMission() {
 		method = SEQUENCE_HANDLETITLEMENU;
 		step = 1;
 	} else if (step == 1 && method == SEQUENCE_STORYMISSION) {
+		// JSRF_WORLD (a test): the save data is the online game's, the story over with everything open, with no server
+		if (getenv("JSRF_WORLD")) HostNetWorld();
 		g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHAPTER, chapter);
 		g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_MISSION, mission);
 		g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHARID_P1, character);

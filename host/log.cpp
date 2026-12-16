@@ -663,7 +663,7 @@ void HostCrashTest(const char * how) {
 void HostDumpThread(void *) { HostLog("  (a thread's frames are not read from outside on this system)"); }
 void HostDumpOtherThreads() {}
 
-extern "C" char * p32_arena, * p32_image;   // posix/memory.cpp
+extern "C" char * g_image;   // posix/memory.cpp
 
 // A fault: the signal, the address it was at, and the frames as offsets into the program's image, which is loaded
 // somewhere else each run (the program's symbols give the function of an offset). Then the system's own handling,
@@ -671,11 +671,11 @@ extern "C" char * p32_arena, * p32_image;   // posix/memory.cpp
 static void Crash(int signal, siginfo_t * info, void * context) {
 	static volatile LONG once;
 	if (!InterlockedExchange(&once, 1)) {
-		HostLog("CRASH signal %d, access %p; image %p, arena %p", signal, info->si_addr, p32_image, p32_arena);
+		HostLog("CRASH signal %d, access %p; image %p", signal, info->si_addr, g_image);
 #if defined(__linux__) && defined(__x86_64__)
 		greg_t * r = ((ucontext_t *)context)->uc_mcontext.gregs;
 		HostLog("  rip=%llx (image+%llx) rax=%llx rbx=%llx rcx=%llx rdx=%llx rsi=%llx rdi=%llx rbp=%llx rsp=%llx", (long long)r[REG_RIP],
-		        (long long)r[REG_RIP] - (long long)(size_t)p32_image, (long long)r[REG_RAX], (long long)r[REG_RBX], (long long)r[REG_RCX],
+		        (long long)r[REG_RIP] - (long long)(size_t)g_image, (long long)r[REG_RAX], (long long)r[REG_RBX], (long long)r[REG_RCX],
 		        (long long)r[REG_RDX], (long long)r[REG_RSI], (long long)r[REG_RDI], (long long)r[REG_RBP], (long long)r[REG_RSP]);
 		HostLog("  r8=%llx r9=%llx r10=%llx r11=%llx r12=%llx r13=%llx r14=%llx r15=%llx", (long long)r[REG_R8], (long long)r[REG_R9],
 		        (long long)r[REG_R10], (long long)r[REG_R11], (long long)r[REG_R12], (long long)r[REG_R13], (long long)r[REG_R14], (long long)r[REG_R15]);
@@ -684,7 +684,7 @@ static void Crash(int signal, siginfo_t * info, void * context) {
 		void * frames[32];
 		int n = backtrace(frames, 32);
 		HostLog(" frames:");
-		for (int i = 0; i < n; i++) HostLog("  %p image+%llx", frames[i], (long long)((char *)frames[i] - p32_image));
+		for (int i = 0; i < n; i++) HostLog("  %p image+%llx", frames[i], (long long)((char *)frames[i] - g_image));
 #endif
 	}
 	struct sigaction standard = {};

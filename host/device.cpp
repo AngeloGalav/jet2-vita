@@ -1,4 +1,4 @@
-// The Xbox D3D8 device, drawn through D3D11 or Vulkan (gpu.h). The XDK's inline functions keep D3D__RenderState and D3D__TextureState up to date,
+// The Xbox D3D8 device, drawn through Vulkan, or Metal on a Mac (gpu.h). The XDK's inline functions keep D3D__RenderState and D3D__TextureState up to date,
 // so the state is read from them when something is drawn.
 #include <float.h>
 #include <chrono>
@@ -186,8 +186,8 @@ static std::unordered_map<size_t, bool> s_sceneTargets;
 extern "C" volatile long g_hostHoldingLow;   // host/crt.cpp
 extern "C" void HostHoldLow();                // host/lowmem.cpp
 
-// The address space below 2 GB, where everything the game is handed must be (host/lowmem.cpp): logged with
-// JSRF_TARGETLOG.
+// The address space below 2 GB, which is held so that nothing the game is handed is there (host/lowmem.cpp): logged
+// with JSRF_TARGETLOG.
 void HostLogAddressSpace(const char * when) {
 	MEMORY_BASIC_INFORMATION m;
 	unsigned long long free = 0, largest = 0, reserved = 0, committed = 0;
@@ -944,7 +944,9 @@ static void TestFrame() {
 	// JSRF_AT=x,y,z,angle: the first player put there once play begins (a report's "player" line, tools/test.py --at)
 	static const char * at = getenv("JSRF_AT");
 	static bool placed;
-	if (at && !placed && s_playStart >= 0) {
+	// "@time" after it (a test): not when play first begins but at that time of the game's clock (as JSRF_INPUT's), for
+	// a game begun after another in the same run
+	if (at && !placed && s_playStart >= 0 && (!strchr(at, '@') || HostGameSeconds() >= HostTestTime(strchr(at, '@') + 1))) {
 		float f[3] = {};
 		int angle = 0;
 		sscanf(at, "%f,%f,%f,%d", &f[0], &f[1], &f[2], &angle);
@@ -1108,6 +1110,11 @@ static gpu::Texture * s_hdrPicture, * s_hdrView;
 static UINT s_hdrPictureWidth, s_hdrPictureHeight;
 static bool s_hdrPicture10;
 
+// The HUD's and the menus' white, in nits: the chosen one, or the scene's
+static float HdrUiWhite() {
+	return (float)(g_options.hdrUiWhite ? g_options.hdrUiWhite : g_options.paperWhite);
+}
+
 // The peak from the settings, and HDR10's metadata with it when that changed (one line in the log). With HDR off nothing is
 // sent, and the next time it is on the metadata is told again.
 static void HdrSettle() {
@@ -1118,11 +1125,13 @@ static void HdrSettle() {
 		return;
 	}
 	float average = std::min(s_hdrPeak, (float)g_options.paperWhite);
-	if (sentPeak == s_hdrPeak && sentAverage == average) return;
-	sentPeak = s_hdrPeak;
+	// the brightest of the picture: the highlights' peak, or without them the brighter of the two whites
+	float brightest = g_options.hdrHighlights ? s_hdrPeak : std::max((float)g_options.paperWhite, HdrUiWhite());
+	if (sentPeak == brightest && sentAverage == average) return;
+	sentPeak = brightest;
 	sentAverage = average;
-	g_gpu->SetHdrMetadata(s_hdrPeak, average);
-	HostLog("hdr: metadata, mastering peak %.0f nits, content light level %.0f nits, frame average %.0f nits", s_hdrPeak, s_hdrPeak, average);
+	g_gpu->SetHdrMetadata(brightest, average);
+	HostLog("hdr: metadata, mastering peak %.0f nits, content light level %.0f nits, frame average %.0f nits", brightest, brightest, average);
 }
 
 // The peak, the white or the highlights changed in the settings: takes effect at once.
@@ -1137,7 +1146,7 @@ static void UpdateHdr() {
 	bool was = s_hdr;
 	s_hdr10 = g_gpu->SetHdr(wanted);
 	s_hdr = s_hdr10 || forced;
-	g_hostHdr = s_hdr;
+	g_hostHdr = s_hdr && g_options.hdrHighlights;   // (without the highlights the shaders' light ends at white, as with HDR off)
 	if (s_hdr10) {
 		float peak = 0;
 		gpu::DisplayHdr(g_window, &peak);
@@ -1217,7 +1226,7 @@ static float PqOf(float nits) {   // SMPTE ST 2084's inverse EOTF: nits to 0..1
 static HdrTone HdrToneFor(float peak, float highlights) {
 	HdrTone t;
 	t.srcMax = std::min(std::max(2 * highlights, peak), 10000.0f);
-	t.on = t.srcMax > peak;
+	t.on = g_options.hdrHighlights && t.srcMax > peak;   // (the white alone is shown as bright as it was chosen)
 	t.srcPq = PqOf(t.srcMax);
 	t.maxLum = PqOf(peak) / t.srcPq;
 	t.knee = 1.5f * t.maxLum - 0.5f;
@@ -1229,11 +1238,6 @@ static HdrTone HdrToneFor(float peak, float highlights) {
 static float HdrHighlightNits() {
 	float white = (float)g_options.paperWhite;
 	return g_options.hdrHighlights ? std::min(white * g_options.hdrHighlights, s_hdrPeak) : white;
-}
-
-// The HUD's and the menus' white, in nits: the chosen one, or the scene's
-static float HdrUiWhite() {
-	return (float)(g_options.hdrUiWhite ? g_options.hdrUiWhite : g_options.paperWhite);
 }
 
 // The colour matrices in HdrPicture's shader. Each is BT.2020's RGB-to-XYZ matrix inverted, times the source's RGB-to-XYZ
@@ -1250,7 +1254,8 @@ static float HdrUiWhite() {
 // pixels averaged): HDR10, or 8 bits clamped to white where the display has no HDR (JSRF_HDR).
 // The constants k, four float4s: k[0] the white (the HUD's) and the peak, nits, then srcMax (nits) and its PQ value;
 // k[1] maxLum, the knee, 1 for the vivid colours and 1 when the mapping is on; k[2] the half sides of the calibration
-// pattern's squares in pixels, the inner one's PQ value and 1 when the pattern is shown; k[3] the picture's middle.
+// pattern's squares in pixels, the inner one's PQ value and 1 when the pattern is shown; k[3] the pattern's middle, then
+// the brightest of the game's values shown (without the highlights its white: light added to light ends there).
 static gpu::Texture * HdrPicture(gpu::Texture * back) {
 	static gpu::Shader * hdr10, * clamped;
 	if (!hdr10) {
@@ -1282,7 +1287,7 @@ static gpu::Texture * HdrPicture(gpu::Texture * back) {
 			"    if (e < k[2].y) return float4(k[2].z, k[2].z, k[2].z, 1);\n"
 			"    if (e < k[2].x) return float4(1, 1, 1, 1);\n"
 			"  }\n"
-			"  float3 c = max(t.Sample(s, i.uv).rgb, 0);\n"
+			"  float3 c = clamp(t.Sample(s, i.uv).rgb, 0, k[3].z);\n"
 			// the game's values to light (gamma 2.2), in nits
 			"  float3 l = pow(c, 2.2) * k[0].x;\n"
 			// the colours: BT.709's in BT.2020's, or DCI-P3's with D65's white in them (the vivid ones)
@@ -1344,6 +1349,7 @@ static gpu::Texture * HdrPicture(gpu::Texture * back) {
 	k[11] = s_hdr10 && PeakPatternShown() ? 1.0f : 0.0f;
 	k[12] = s_pictureWidth - outer - 0.02f * s_pictureWidth;
 	k[13] = s_pictureHeight / 2.0f;
+	k[14] = g_options.hdrHighlights ? 65504.0f : std::max(powf((float)g_options.paperWhite / HdrUiWhite(), 1 / 2.2f), 1.0f);
 	DrawOver(s_hdrPicture, s_pictureWidth, s_pictureHeight, back, s_hdr10 ? hdr10 : clamped, k, false, sizeof k);
 	return s_hdrPicture;
 }
@@ -1375,6 +1381,7 @@ static void HdrEndScene() {
 			"struct V2P { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
 			"float4 main(V2P i) : SV_Target {\n"
 			"  float3 c = t.Sample(s, i.uv).rgb;\n"
+			"  if (k.z == 0) return float4(k.y / max(c, 1), 1);\n"   // no highlights: each colour ends at white
 			"  float m = max(c.r, max(c.g, c.b));\n"
 			"  float x = saturate((m - 0.7) / 0.3);\n"
 			"  float gain = (m > 1 ? max(k.x / m, 1) : 1 + (k.x - 1) * x * x) * k.y;\n"
@@ -1397,6 +1404,7 @@ static void HdrEndScene() {
 	static float k[4];
 	k[0] = powf(std::max(HdrHighlightNits() / (float)g_options.paperWhite, 1.0f), 1 / 2.2f);
 	k[1] = hud;
+	k[2] = g_options.hdrHighlights ? 1.0f : 0.0f;
 	DrawOver(back->texture, back->hostWidth, back->hostHeight, back->copy, ps, k, true);
 }
 
@@ -1667,12 +1675,9 @@ static void InitDevice() {
 	HostCreateWindow();
 	QueryPerformanceFrequency(&s_frequency);
 	QueryPerformanceCounter(&s_start);
-	// the launcher's Renderer: Vulkan where the machine has it, else D3D11
 	if (getenv("JSRF_TARGETLOG")) HostLogAddressSpace("before the renderer");
-	// The game keeps pointers in 32 bits, so its memory is below 2 GB; the graphics driver's need not be, and it takes
-	// over a gigabyte as it starts and more with every large render target. From here on the free space below 2 GB
-	// is held for the game (host/lowmem.cpp), and the host's own allocations while the renderer is made are the
-	// process heap's (host/crt.cpp).
+	// From here on the free space below 4 GB is held, so that no address the game is handed has an upper half of zero
+	// (host/lowmem.cpp), and the host's own allocations while the renderer is made are the process heap's (host/crt.cpp).
 	HostHoldLow();
 	g_hostHoldingLow = 1;
 #if defined(__APPLE__)
@@ -1681,15 +1686,14 @@ static void InitDevice() {
 	else g_gpu = gpu::CreateMetal(g_window, OutputWidth(), OutputHeight());
 	if (!g_gpu) HostFatal("Metal 4 could not be started");
 #else
-	if (g_options.vulkan) g_gpu = gpu::CreateVulkan(g_window, OutputWidth(), OutputHeight());
-#endif
+	g_gpu = gpu::CreateVulkan(g_window, OutputWidth(), OutputHeight());
+	if (!g_gpu) {
+		const char * why = "Vulkan could not be started. Jet2 needs a graphics card with Vulkan 1.3: try updating its driver. The log says what was missing.";
 #ifdef _WIN32
-	if (g_options.d3d12) g_gpu = gpu::CreateD3D12(g_window, OutputWidth(), OutputHeight());
-	if (!g_gpu) g_gpu = gpu::CreateD3D11(g_window, OutputWidth(), OutputHeight());
-#elif !defined(__APPLE__)
-	// the other systems have the one renderer
-	if (!g_gpu) g_gpu = gpu::CreateVulkan(g_window, OutputWidth(), OutputHeight());
-	if (!g_gpu) HostFatal("Vulkan could not be started");
+		if (!getenv("JSRF_BACKGROUND")) MessageBoxA(nullptr, why, "Jet2", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+#endif
+		HostFatal("%s", why);
+	}
 #endif
 	g_hostHoldingLow = 0;
 	HostLog("renderer %s", g_gpu->Name());
@@ -1770,14 +1774,14 @@ void HostRemakeTargets() {
 }
 void HostSetVSync(bool on) { if (g_gpu) g_gpu->SetVSync(on); }
 bool HostHdrShown() { return s_hdr10; }
-// DLAA: NVIDIA's DLSS at the picture's own resolution, where the renderer (D3D12) and the card have it. Modern only.
+// DLAA: NVIDIA's DLSS at the picture's own resolution, where the system (Windows) and the card have it.
 bool HostCanDlaa() { return g_gpu && g_gpu->CanAntiAlias(); }
 static void UpdateDlaa() {
 	bool on = g_options.dlaa && HostCanDlaa();
 #ifdef __APPLE__
 	if (g_options.dlaa && !on) HostLog("anti-aliasing: MetalFX's temporal anti-aliasing is not available on this Mac");
 #else
-	if (g_options.dlaa && !on) HostLog("anti-aliasing: DLAA needs the D3D12 renderer and an NVIDIA RTX card");
+	if (g_options.dlaa && !on) HostLog("anti-aliasing: DLAA needs Windows and an NVIDIA RTX card");
 #endif
 	s_dlaa = on;
 }
@@ -1958,9 +1962,10 @@ void __stdcall D3DDevice_GetBackBuffer(INT index, DWORD, XHostResource ** out) {
 	*out = surface;
 }
 
-void __stdcall D3DDevice_GetDepthStencilSurface(XHostResource ** out) {
+LONG __stdcall D3DDevice_GetDepthStencilSurface(XHostResource ** out) {
 	D3DResource_AddRef(s_depthSurface);
 	*out = s_depthSurface;
+	return 0;
 }
 
 // The device holds a reference to its targets, as the Xbox's does: the game releases a surface of a texture right
@@ -2123,12 +2128,15 @@ void __stdcall D3DDevice_SetVertexShaderConstant(INT index, const void * data, D
 	memcpy(s_constants[first], data, count * 16);
 }
 
-void __stdcall D3DDevice_SetLight(DWORD index, const XLight * light) {
+// S_OK, as the XDK declares them: the game reads the answer
+LONG __stdcall D3DDevice_SetLight(DWORD index, const XLight * light) {
 	if (index < 32) s_lights[index] = *light;
+	return 0;
 }
 
-void __stdcall D3DDevice_LightEnable(DWORD index, BOOL enable) {
+LONG __stdcall D3DDevice_LightEnable(DWORD index, BOOL enable) {
 	if (index < 32) s_lightOn[index] = enable != 0;
+	return 0;
 }
 
 void __stdcall D3DDevice_SetMaterial(const XMaterial * material) { s_material = *material; }
@@ -2943,7 +2951,7 @@ static TextureMemo s_textureMemo[256];
 
 // ---- DLAA ------------------------------------------------------------------------------------------------------------
 //
-// Temporal anti-aliasing (NVIDIA's DLSS at the picture's own resolution, gpu_d3d12.cpp) makes each frame's picture
+// Temporal anti-aliasing (NVIDIA's DLSS at the picture's own resolution, gpu_vulkan.cpp) makes each frame's picture
 // from it and the frames before. For that the scene (what is drawn in 3D to the back buffer, until the game's draw
 // comes to what it lays over it: HostEndScene) is drawn moved by a part of a pixel, another each frame, and writes
 // to a second target how far each pixel moved since the frame before: its vertices are also put where the frame
@@ -3551,7 +3559,7 @@ static void FetchAttribute(const BYTE * source, UINT sourceStride, BYTE type, fl
 	}
 }
 
-// Turns what D3D11 and Vulkan have no topology for into lists: index(i) is the vertex the i-th of the draw names.
+// Turns what Vulkan and Metal have no topology for into lists: index(i) is the vertex the i-th of the draw names.
 template <class F> static gpu::Topology Expand(DWORD type, UINT count, std::vector<uint32_t> & out, F index) {
 	// sized once and written through a pointer: this runs for every draw
 	auto room = [&](size_t n) { out.resize(n); return out.data(); };

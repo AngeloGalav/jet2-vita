@@ -161,7 +161,7 @@ int CPlayer::MoveWallRide(int * out) {
 // compiler merges the two tails, and a merged tail has its independent instructions in the reverse of the order
 // they were written in. `ground` is also the push-out vector of PushOut (one slot in the original).
 int CPlayer::MovePipeAir(int * heading, int railMode_MAYBE) {
-	D3DVECTOR pos;
+	D3DVECTOR pos = this->bodyPoint5;   // port: FindWall reads it before it is made; here, where it was the last time
 	int result = 0;
 	D3DVECTOR ground;
 	D3DVECTOR next;
@@ -395,7 +395,7 @@ void CPlayer::UpdateLightHit() {
 	int angle = 0;
 	int turn = MoveStep(&angle, NULL);
 	ClearOverlayState();
-	if (g_groundContactMethods[kind] != NULL && (this->*g_groundContactMethods[kind])(first, second)) {
+	if (g_groundContactMethods[kind] != NULL && (this->*g_groundContactMethods[kind])(first, *(float *)&second)) {
 		return;
 	}
 	(this->*g_groundTurnMethods[turn])(angle);
@@ -500,7 +500,7 @@ void CPlayer::UpdateAirborne() {
 	int angle = 0;
 	int turn = MoveAirborne(&angle, NULL);
 	ClearOverlayState();
-	if (g_airContactMethods[kind] != NULL && (this->*g_airContactMethods[kind])(first, second)) {
+	if (g_airContactMethods[kind] != NULL && (this->*g_airContactMethods[kind])(first, *(float *)&second)) {
 		return;
 	}
 	(this->*g_airTurnMethods[turn])(angle);
@@ -1084,70 +1084,78 @@ int CPlayer::DamageThrowsBall() {
 	return 1;
 }
 
+// The contact functions of the tables below and of PlayerDamage.cpp take the kind and the speed of the hit, and answer
+// whether the hit ended the state's update: what their handler answered. Jet2 has some as void (the Xbox's leave the
+// handler's answer in eax) and the tables' type with an int for the speed (the Xbox passes both on the stack); on x64 a
+// float and an int are passed in different registers, so the speed read was whatever the register held.
 // Damage dispatch by speed class: calls the handler of table row 0-8 chosen
 // by the current speed and the speed of the hit (thresholds 1.3888888 and
 // 0.6944444), for the kind. The store of invulnerableTimer is written once
 // after the chain, which VC7 copies into each arm (as the original has it).
 // Address: 0x00092A80
 // Status: matching
-void CPlayer::DispatchDamage(int kind, float hitSpeed) {
+int CPlayer::DispatchDamage(int kind, float hitSpeed) {
+	int result;
 	if (this->speedForwards > 1.3888888f) {
 		if (hitSpeed > 1.3888888f) {
-			(this->*g_damageFastHardHandlers[kind])();
+			result = (this->*g_damageFastHardHandlers[kind])();
 		} else if (hitSpeed > 0.6944444f) {
-			(this->*g_damageFastMidHandlers[kind])();
+			result = (this->*g_damageFastMidHandlers[kind])();
 		} else {
-			(this->*g_damageFastSoftHandlers[kind])();
+			result = (this->*g_damageFastSoftHandlers[kind])();
 		}
 	} else if (this->speedForwards > 0.6944444f) {
 		if (hitSpeed > 1.3888888f) {
-			(this->*g_damageMidHardHandlers[kind])();
+			result = (this->*g_damageMidHardHandlers[kind])();
 		} else if (hitSpeed > 0.6944444f) {
-			(this->*g_damageMidMidHandlers[kind])();
+			result = (this->*g_damageMidMidHandlers[kind])();
 		} else {
-			(this->*g_damageMidSoftHandlers[kind])();
+			result = (this->*g_damageMidSoftHandlers[kind])();
 		}
 	} else {
 		if (hitSpeed > 1.3888888f) {
-			(this->*g_damageSlowHardHandlers[kind])();
+			result = (this->*g_damageSlowHardHandlers[kind])();
 		} else if (hitSpeed > 0.6944444f) {
-			(this->*g_damageSlowMidHandlers[kind])();
+			result = (this->*g_damageSlowMidHandlers[kind])();
 		} else {
-			(this->*g_damageSlowSoftHandlers[kind])();
+			result = (this->*g_damageSlowSoftHandlers[kind])();
 		}
 	}
 	this->invulnerableTimer = this->params->invulnerableTime;
+	return result;
 }
 
 // Address: 0x00092C10
 // Status: matching
-void CPlayer::DispatchContact(int kind, float hitSpeed) {
+int CPlayer::DispatchContact(int kind, float hitSpeed) {
+	int result;
 	if (this->speedForwards > 1.3888888f) {
 		if (hitSpeed > 1.3888888f) {
-			(this->*g_contactFastHardHandlers[kind])();
+			result = (this->*g_contactFastHardHandlers[kind])();
 		} else if (hitSpeed > 0.6944444f) {
-			(this->*g_contactFastMidHandlers[kind])();
+			result = (this->*g_contactFastMidHandlers[kind])();
 		} else {
-			(this->*g_contactFastSoftHandlers[kind])();
+			result = (this->*g_contactFastSoftHandlers[kind])();
 		}
 	} else if (this->speedForwards > 0.6944444f) {
 		if (hitSpeed > 1.3888888f) {
-			(this->*g_contactMidHardHandlers[kind])();
+			result = (this->*g_contactMidHardHandlers[kind])();
 		} else if (hitSpeed > 0.6944444f) {
-			(this->*g_contactMidMidHandlers[kind])();
+			result = (this->*g_contactMidMidHandlers[kind])();
 		} else {
-			(this->*g_contactMidSoftHandlers[kind])();
+			result = (this->*g_contactMidSoftHandlers[kind])();
 		}
 	} else {
 		if (hitSpeed > 1.3888888f) {
-			(this->*g_contactSlowHardHandlers[kind])();
+			result = (this->*g_contactSlowHardHandlers[kind])();
 		} else if (hitSpeed > 0.6944444f) {
-			(this->*g_contactSlowMidHandlers[kind])();
+			result = (this->*g_contactSlowMidHandlers[kind])();
 		} else {
-			(this->*g_contactSlowSoftHandlers[kind])();
+			result = (this->*g_contactSlowSoftHandlers[kind])();
 		}
 	}
 	this->invulnerableTimer = this->params->invulnerableTime;
+	return result;
 }
 
 // Preserve the selected handler result while refreshing the contact timer.
@@ -1177,7 +1185,7 @@ int CPlayer::DispatchContactResult(int kind, float hitSpeed) {
 
 // Address: 0x00092E40
 // Status: matching
-int CPlayer::ResetBoost(int animation, int hitSpeed) {
+int CPlayer::ResetBoost(int animation, float hitSpeed) {
 	this->boostTimer = 0;
 	this->speedForwards = this->params->speedLimit;
 	return 0;
@@ -1185,23 +1193,25 @@ int CPlayer::ResetBoost(int animation, int hitSpeed) {
 
 // Address: 0x00092E70
 // Status: matching
-void CPlayer::GrindTimedContact_MAYBE(int animation, int hitSpeed) {
-	(this->*g_grindTimedHandlers[animation])();
+int CPlayer::GrindTimedContact_MAYBE(int animation, float hitSpeed) {
+	int result;
+	result = (this->*g_grindTimedHandlers[animation])();
 	this->invulnerableTimer = this->params->invulnerableTime;
+	return result;
 }
 
 // Address: 0x00092E90
 // Status: matching
-void CPlayer::GunContact(int animation, int hitSpeed) {
+int CPlayer::GunContact(int animation, float hitSpeed) {
 	this->cameraMode = CAMMODE_DEFAULT;
-	(this->*g_gunContactHandlers[animation])();
+	return (this->*g_gunContactHandlers[animation])();
 }
 
 // Address: 0x00092EB0
 // Status: matching
-void CPlayer::AirGunContact(int animation, int hitSpeed) {
+int CPlayer::AirGunContact(int animation, float hitSpeed) {
 	this->cameraMode = CAMMODE_DEFAULT;
-	(this->*g_airGunContactHandlers[animation])();
+	return (this->*g_airGunContactHandlers[animation])();
 }
 
 // Address: 0x00092ED0
@@ -1223,7 +1233,7 @@ void CPlayer::EnterDrop() {
 
 // Address: 0x00092F60
 // Status: matching
-int CPlayer::ResetBoostToFlatSkate(int animation, int hitSpeed) {
+int CPlayer::ResetBoostToFlatSkate(int animation, float hitSpeed) {
 	this->boostTimer = 0;
 	this->speedForwards = this->stats->move[this->invincible].flatSkateSpeed;
 	return 0;
@@ -1231,18 +1241,22 @@ int CPlayer::ResetBoostToFlatSkate(int animation, int hitSpeed) {
 
 // Address: 0x00092F90
 // Status: matching
-void CPlayer::GroundTimedContact_MAYBE(int animation, int hitSpeed) {
+int CPlayer::GroundTimedContact_MAYBE(int animation, float hitSpeed) {
+	int result;
 	this->cameraMode = CAMMODE_DEFAULT;
-	(this->*g_groundTimedHandlers[animation])();
+	result = (this->*g_groundTimedHandlers[animation])();
 	this->invulnerableTimer = this->params->invulnerableTime;
+	return result;
 }
 
 // Address: 0x00092FC0
 // Status: matching
-void CPlayer::AirTimedContact_MAYBE(int animation, int hitSpeed) {
+int CPlayer::AirTimedContact_MAYBE(int animation, float hitSpeed) {
+	int result;
 	this->cameraMode = CAMMODE_DEFAULT;
-	(this->*g_airTimedHandlers[animation])();
+	result = (this->*g_airTimedHandlers[animation])();
 	this->invulnerableTimer = this->params->invulnerableTime;
+	return result;
 }
 
 // Address: 0x0020DADC

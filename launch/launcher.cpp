@@ -215,17 +215,12 @@ static const int SENS_MOST = 1000;   // mouse look's sensitivity, percent: 1 to 
 static const int ANISOTROPIES = (int)(sizeof s_anisotropies / sizeof *s_anisotropies);
 
 struct Options {
-	// as a new player has them (and host/video.h): the desktop's size in fullscreen, D3D12 (Vulkan under Wine, on
-	// Linux), 240 Hz, drawn as far as on the Xbox, 4x MSAA
+	// as a new player has them (and host/video.h): the desktop's size in fullscreen, 240 Hz, drawn
+	// as far as on the Xbox, 4x MSAA
 	int width = 0, height = 0;
 	bool fullscreen = true, freeLook = true, noFog = false, visibilityList = true;
 	int mouseLook = 1;        // the mouse turns the camera with Freelook; 0 not
-#ifdef _WIN32
-	int renderer = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") ? 2 : 1;   // 0 D3D11, 1 D3D12, 2 Vulkan
-#else
-	int renderer = 2;         // (the other systems have one renderer each, whatever this says: host/window.cpp)
-#endif
-	bool dlaa = false;        // anti-aliasing by DLAA (NVIDIA's DLSS; the D3D12 renderer, an RTX card) in place of MSAA
+	bool dlaa = false;        // anti-aliasing by DLAA (NVIDIA's DLSS; Windows, an RTX card) in place of MSAA
 	int logic = 240, start = START_INTROS, character = 0, draw = 5000, objects = 500, anisotropy = 16;
 	int msaa = 4, scale = 100, language = 1, mouseSens = 100;
 	bool vsync = false, hdr = false;
@@ -308,7 +303,6 @@ static Options Read() {
 			while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
 			(line[0] == 'p' ? o.pad : o.keys) = text;
 		}
-		else if (!strcmp(line, "renderer")) o.renderer = !strncmp(equals + 1, "vulkan", 6) ? 2 : !strncmp(equals + 1, "d3d12", 5) ? 1 : 0;
 		else if (!strcmp(line, "dlaa")) o.dlaa = value != 0;
 		else {
 			if (whole.empty() || whole.back() != '\n') whole += '\n';
@@ -334,11 +328,11 @@ static bool Write(const Options & o) {
 	FILE * file = _wfopen((s_folder + L"jsrf.ini").c_str(), L"w");
 	if (!file) return false;
 	fprintf(file, "width=%d\nheight=%d\nfullscreen=%d\nlogic=%d\nfarplane=%d\nobjectdistance=%d\nvisibilitylist=%d\nstart=%d\n"
-	              "character=%d\nfreelook=%d\nnofog=%d\nanisotropy=%d\nrenderer=%s\n"
+	              "character=%d\nfreelook=%d\nnofog=%d\nanisotropy=%d\n"
 	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\nmouselook=%d\nmousesens=%d\nhrtf=%d\ncustommusic=%d\ncamerarecenter=%d\nsticksens=%d\nstickdead=%d\n"
 	              "musicvolume=%d\neffectvolume=%d\nmusicshuffle=%d\n", o.width, o.height, o.fullscreen,
 	        o.logic, o.draw, o.objects, o.visibilityList, o.start, o.character, o.freeLook, o.noFog, o.anisotropy,
-	        o.renderer == 2 ? "vulkan" : o.renderer == 1 ? "d3d12" : "d3d11", o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens, o.hrtf, o.customMusic, o.cameraRecenter, o.stickSens, o.stickDead,
+	        o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens, o.hrtf, o.customMusic, o.cameraRecenter, o.stickSens, o.stickDead,
 	        o.musicVolume, o.effectVolume, o.musicShuffle);
 	if (o.missionChapter >= 0) fprintf(file, "mission=%d,%d\n", o.missionChapter, o.missionNumber);
 	if (!o.pad.empty()) fprintf(file, "pad=%s\n", o.pad.c_str());
@@ -839,7 +833,7 @@ static const float BOX_H = H - BOX_Y - PLAY_GAP - PLAY_H - MARGIN;
 
 // What the window shows, each an index into its list (s_modes, s_logics, ...) or 0 and 1
 static struct Settings {
-	int resolution, fullscreen, logic, vsync, hdr, msaa, scale, anisotropy, draw, objects, fog, renderer, visibility,
+	int resolution, fullscreen, logic, vsync, hdr, msaa, scale, anisotropy, draw, objects, fog, visibility,
 	    camera, mouseSens, stickSens, stickDead, start, character, language, hrtf, customMusic,
 	    musicVolume, effectVolume, musicShuffle;   // the volumes in steps of 5%
 } s_set;
@@ -847,7 +841,7 @@ static const int DLAA = (int)std::size(s_samples);   // the anti-aliasing list's
 
 enum { PAGE_GAME, PAGE_GRAPHICS, PAGE_CONTROLS, PAGES };
 static const wchar_t * s_pageNames[PAGES] = { L"Game", L"Display", L"Controls" };
-enum { IT_START = 1, IT_CHARACTER, IT_MSAA, IT_RENDERER, IT_RESET, IT_LOOK, IT_SENS };
+enum { IT_START = 1, IT_CHARACTER, IT_MSAA, IT_RESET, IT_LOOK, IT_SENS };
 // A row: a value of a list of them, or (no value) something to press. gap: space above it, between groups.
 struct Item {
 	const wchar_t * name; int * value; int count; std::wstring (*text)(int); int id; float gap;
@@ -922,7 +916,6 @@ static std::wstring Times(const int * table, int i) {
 }
 static std::wstring DrawTimes(int i) { return Times(s_draws, i); }
 static std::wstring ObjectTimes(int i) { return Times(s_objects, i); }
-static std::wstring RendererText(int i) { return i == 2 ? L"Vulkan" : i == 1 ? L"DirectX 12" : L"DirectX 11"; }
 static std::wstring StartText(int i) { return i < STARTS ? s_starts[i].name : s_missions[i - STARTS].name; }
 static std::wstring CharacterText(int i) { return s_characters[i]; }
 static std::wstring LanguageText(int i) { return s_languages[s_languagesHere[i]].name; }
@@ -950,9 +943,8 @@ static void BuildPages() {
 		{ L"VSync", &s_set.vsync, 2, OnOff },
 		{ L"HDR", &s_set.hdr, 2, OnOff },
 #ifdef _WIN32
-		{ L"Renderer", &s_set.renderer, 3, RendererText, IT_RENDERER },
 		{ L"Anti-aliasing", &s_set.msaa, DLAA + 1, MsaaText, IT_MSAA, 12 },
-#else   // (one renderer each, Metal on macOS and Vulkan on Linux, and no DLAA, NVIDIA's for D3D12)
+#else   // (no DLAA)
 		{ L"Anti-aliasing", &s_set.msaa, DLAA, MsaaText, IT_MSAA, 12 },
 #endif
 		{ L"Anisotropic Filtering", &s_set.anisotropy, ANISOTROPIES, AnisotropyText },
@@ -1011,9 +1003,6 @@ static void CloseDrop() {
 static void Set(Item & item, int value) {
 	if (Locked(item) || !item.value || value < 0 || value >= item.count) return;
 	*item.value = value;
-	// DLAA is the D3D12 renderer's: choosing it chooses D3D12, and another renderer leaves it
-	if (item.id == IT_MSAA && value == DLAA) s_set.renderer = 1;
-	if (item.id == IT_RENDERER && value != 1 && s_set.msaa == DLAA) s_set.msaa = 0;
 }
 
 static void CommitTyped() {
@@ -1620,13 +1609,12 @@ static void LoadSettings(const Options & o) {
 	s.musicShuffle = o.musicShuffle;
 	s.hdr = o.hdr;
 	for (int i = 0; i < (int)std::size(s_samples); i++) if (s_samples[i] <= o.msaa) s.msaa = i;
-	if (o.dlaa && o.renderer == 1) s.msaa = DLAA;
+	if (o.dlaa) s.msaa = DLAA;
 	for (int i = 0; i < (int)std::size(s_scales); i++) if (s_scales[i] <= o.scale) s.scale = i;
 	for (int i = 0; i < ANISOTROPIES; i++) if (s_anisotropies[i] <= o.anisotropy) s.anisotropy = i;
 	for (int i = 0; i < DRAWS; i++) if (s_draws[i] == o.draw) s.draw = i;
 	for (int i = 0; i < OBJECTS; i++) if (s_objects[i] == o.objects) s.objects = i;
 	s.fog = !o.noFog;
-	s.renderer = o.renderer;
 	s.visibility = !o.visibilityList;
 	s.camera = !o.freeLook ? 0 : o.cameraRecenter ? 1 : 2;
 	s.mouseSens = (o.mouseSens < 1 ? 1 : o.mouseSens > SENS_MOST ? SENS_MOST : o.mouseSens) - 1;
@@ -1688,8 +1676,6 @@ static bool Save(Options & o, int & start) {
 	o.musicShuffle = s.musicShuffle;
 	o.hdr = s.hdr != 0;
 	if (s.language >= 0 && s.language < (int)s_languagesHere.size()) o.language = s_languagesHere[s.language];
-	o.renderer = s.renderer;
-	if (o.dlaa) o.renderer = 1;
 	o.fullscreen = s.fullscreen != 0;
 	o.character = s.character;
 	start = s.start;

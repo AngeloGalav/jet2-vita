@@ -36,7 +36,7 @@ void CPlayer::UpdateGrindState() {
 	int kind = FindPriorityContact(&first, &second);
 	int angle = 0;
 	int turn = AdvanceGrind(&angle);
-	if (g_grindContactMethods[kind] != NULL && (this->*g_grindContactMethods[kind])(first, second)) {
+	if (g_grindContactMethods[kind] != NULL && (this->*g_grindContactMethods[kind])(first, *(float *)&second)) {
 		return;
 	}
 	if (g_grindTurnMethods[turn] != NULL) {

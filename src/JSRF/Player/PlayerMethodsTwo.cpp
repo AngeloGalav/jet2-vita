@@ -236,7 +236,7 @@ BOOL CPlayer::FindRail(D3DVECTOR * point, D3DVECTOR * from, BOOL railMode_MAYBE)
 	float forward[3];
 	D3DVECTOR dir;
 	GrindPathHits hits;
-	D3DVECTOR segment[2];
+	D3DVECTOR segment[2] = {};   // port: never set; empty, the second search does not look from a random place
 	PushIdentityMatrix();
 	RotateY(this->wallHeading);
 	forward[0] = 0.0f;
@@ -307,7 +307,7 @@ BOOL CPlayer::FindWall(D3DVECTOR * point, D3DVECTOR * from) {
 	float forward[3];
 	D3DVECTOR dir;
 	GrindPathHits hits;
-	D3DVECTOR segment[2];
+	D3DVECTOR segment[2] = {};   // port: never set; empty, the second search does not look from a random place
 	PushIdentityMatrix();
 	RotateY(this->wallHeading);
 	forward[0] = 0.0f;
@@ -524,8 +524,8 @@ void CPlayer::MapBetweenTriangles(D3DVECTOR * out, D3DVECTOR * a, D3DVECTOR * b,
 	D3DVECTOR q;
 	float det;
 	float inv;
-	float u;
-	float v;
+	float u = 0.0f;   // port: a triangle with no area maps to the corner
+	float v = 0.0f;
 	e1.x = a[1].x - a[0].x;
 	e1.y = a[1].y - a[0].y;
 	e1.z = a[1].z - a[0].z;
@@ -2505,7 +2505,7 @@ int CPlayer::MoveAlongWall(D3DVECTOR * out) {
 	float length;
 	float pos;
 	int prev;
-	int angle;
+	int angle = this->wallHeading;   // port: the heading kept when the position is past an end
 	D3DVECTOR * wall;
 	D3DVECTOR d;
 	D3DVECTOR saved;

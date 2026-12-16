@@ -21,7 +21,7 @@ void CPlayer::UpdateAirborneState() {
 	int kind = FindPriorityContact(&first, &second);
 	int angle = 0;
 	int turn = MoveAirborne(&angle, NULL);
-	if (g_airborneContactMethods[kind] != NULL && (this->*g_airborneContactMethods[kind])(first, second)) {
+	if (g_airborneContactMethods[kind] != NULL && (this->*g_airborneContactMethods[kind])(first, *(float *)&second)) {
 		return;
 	}
 	if (g_airborneTurnMethods[turn] != NULL) {

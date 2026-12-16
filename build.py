@@ -28,7 +28,7 @@ BUILD = PORT / 'build'
 HOST = PORT / 'host'
 VULKAN_HEADERS = PORT / '.local/vulkan-headers/include'
 DXC = PORT / '.local/dxc'
-DLSS = PORT / '.local/dlss'   # NVIDIA's DLSS SDK (github.com/NVIDIA/DLSS): DLAA on the D3D12 renderer
+DLSS = PORT / '.local/dlss'   # NVIDIA's DLSS SDK (github.com/NVIDIA/DLSS): DLAA on Windows
 OVERLAY = PORT / 'src'
 SHADOW = BUILD / 'src'
 XDK = PORT / '.local/xdk'
@@ -108,10 +108,8 @@ SOURCE_SUFFIXES = {'.c', '.cpp', '.h', '.hpp', '.inl'}
 # Mechanical changes to every source of build/src for x64, each (regex, replacement), where one rule says it for
 # every file it fits: what is particular to one file is in src/.
 X64_REWRITES = [
-    # The matrix library's pointer variables are 32-bit pointers, like a structure's: the offset-pointer builds
-    # (tools/p32pass, host/p32.h) convert only what is __ptr32, so a global the game, the host and MeshLists' functions
-    # translated from assembly (x64/MUSASHI/MeshLists.cpp) share as a 32-bit slot must be one in every build. In the
-    # builds with 8-byte pointers __ptr32 is nothing (x64/wide/ptr32.h) and they are plain pointers.
+    # The matrix library's pointer variables, declared as a structure's pointers are (__ptr32, which is nothing:
+    # x64/include/ptr32.h), as the host and MeshLists' functions translated from assembly declare them
     (re.compile(r'^((?:extern )?[\w ]+?)((?:\*\s*)+)(?=(?:g_lplpCurrentMatrix|s_lpSinCosTable|g_lpMMatrixLookAt|'
                 r'g_lpMatrixStackBase|g_lpMatrixStackHead|g_lpMMatrix1Vector|g_currentMatrixSlot|g_sinCosTable)\b)', re.M),
      lambda m: m.group(1) + m.group(2).replace(' ', '').replace('*', '* __ptr32 ')),
@@ -254,7 +252,6 @@ def x64_edits():
 
 sys.path.insert(0, str(PORT / 'tools'))
 from x64rewrite import enum_int, ptr32_members, out_arguments, deref_casts, delete_operands, literal_elements, pointer_cast_operands
-from p32ir import static_pointers, NULL_COMPARE
 
 
 SECTION_PRAGMA = re.compile(r'^[ \t]*#[ \t]*pragma[ \t]+(?:code_seg|data_seg|const_seg|bss_seg)\b.*$', re.M)
@@ -346,7 +343,6 @@ def closure(path, seen):
     return seen
 
 
-XDK64 = BUILD / 'xdk64'
 # The XDK's headers know the x86 and IA64 only: x64 takes their 64-bit paths. Each is (file, old, new).
 XDK64_PATCHES = [
     ('WinNT.h', r'#elif defined\(_M_IA64\)(\s*//\s*// IA64 has native 64-bit operations)',
@@ -359,7 +355,7 @@ XDK64_PATCHES = [
 
 
 def xdk64_headers():
-    """build/xdk64: the XDK's headers with XDK64_PATCHES applied. The standard C and C++ headers are the current
+    """build/wide/xdk64: the XDK's headers with XDK64_PATCHES applied. The standard C and C++ headers are the current
     compiler's, searched before these."""
     texts = {}
     for path in XDK_INCLUDE.iterdir():
@@ -403,12 +399,11 @@ X64_CL = ['/Zc:wchar_t-', '/Zc:forScope-', '/permissive', '/GS-', '/Zc:threadSaf
           '/wd4311', '/wd4312', '/wd4302', '/wd4267', '/wd4244', '/wd4996']
 
 
-# clang, for the builds of the other systems (and, with --clang, of this one): the language as MSVC compiles it.
+# clang, for the builds of the other systems: the language as MSVC compiles it.
 # The game's code was written for a compiler that takes it at its word: integers wrap, a pointer may be read as
 # another type, a null pointer is tested after it was used, a function may end without returning its value. clang
 # is told to do the same. Products are not fused into the sums after them, which an ARM would do and the Xbox's
-# processor cannot. Loops are not vectorized: LLVM's code generator fails on a vector of 32-bit pointers made from
-# native ones, which a loop that fills a table of them becomes.
+# processor cannot. Loops are not vectorized, as VC7 did not.
 CLANG = PORT / '.local/llvm/bin'
 MAC = sys.platform == 'darwin'
 if MAC:   # Homebrew's LLVM and lld (brew install llvm lld)
@@ -422,19 +417,23 @@ def tool(name):
     return str(CLANG / (name + '.exe'))
 
 
-CLANG_CL = [f'/clang:{f}' for f in (
+CLANG_FLAGS = [
     '-fno-strict-aliasing', '-fwrapv', '-fno-delete-null-pointer-checks', '-fno-strict-return', '-ffp-contract=off',
     '-fno-vectorize', '-fno-slp-vectorize', '-Wno-c++11-narrowing', '-Wno-incompatible-pointer-types',
-    '-Wno-implicit-function-declaration', '-Wno-int-conversion', '-w')]
-# The build: no __ptr32 anywhere (x64/wide/ptr32.h), native pointers; its objects, host and link outputs are in build/wide.
-# False with --ptr32, --clang or --based: the older builds that keep the game's pointers 32-bit, in build/ itself.
-WIDE = False
-# --cover (on a Mac): the game's units with clang's line coverage (tools/tour.py), in objects of their own, linked to
-# Jet2_cover beside Jet2; the host's units are the same as the normal build's
-COVER = False
-COVER_FLAGS = ['-fprofile-instr-generate', '-fcoverage-mapping']
-OUT = BUILD
-EXE = 'jsrf.exe'
+    '-Wno-implicit-function-declaration', '-Wno-int-conversion', '-w']
+# --cover and --bounds (off Windows): the game's units with something more of clang's in them, in objects of their own,
+# linked to Jet2_cover or Jet2_bounds beside Jet2; the host's units are the same as the normal build's. VARIANT is
+# '-cover', '-bounds' or nothing.
+#   cover   line coverage (tools/tour.py)
+#   bounds  a check of every index into a table, which says each that is past the table's end (host/bounds.cpp,
+#           tools/bounds.py). On the Xbox such a read met whatever Jet2's table was followed by; here that is
+#           wherever the linker put it, another place in every build
+VARIANT = ''
+VARIANT_FLAGS = {'': [], '-cover': ['-fprofile-instr-generate', '-fcoverage-mapping'],
+                 '-bounds': ['-fsanitize=array-bounds', '-fno-sanitize-trap=all']}
+OUT = BUILD / 'wide'   # the objects, the host's and what the link leaves
+XDK64 = OUT / 'xdk64'
+EXE = 'Jet2.exe'
 JOBS = int(os.environ.get('JOBS', os.cpu_count()))   # compilers at a time
 # The other systems, each by the name clang knows it by. A build for one of them is made here, on Windows, by the
 # same clang: SYSROOTS has the system's headers and libraries (.local/sysroot-linux-x64 is a copy of Ubuntu's
@@ -470,68 +469,52 @@ def arm64_includes(target):
 
 
 def posix_command(target, suffix, flags):
-    """clang's command for a unit of the game on another system: the language as build.py's clang-cl has it for
-    Windows, and VC7's flags of the unit (as x64_flags made them) in clang's words."""
+    """clang's command for a unit of the game on another system: the language as MSVC compiles it,
+    and VC7's flags of the unit (as x64_flags made them) in clang's words."""
     own = []
-    wide = [f'-I{X64_FUNCS / "wide"}'] if WIDE else []   # its ptr32.h is found before x64/include's
     for f in flags:
         own += {'/O2': ['-O2'], '/O1': ['-Os'], '/Ob0': ['-fno-inline'], '/Ob1': ['-finline-hint-functions'],
                 '/Zp4': ['-fpack-struct=4']}.get(f, [])
     return [tool('clang++' if suffix == '.cpp' else 'clang'), *target_flags(target),
             '-c', '-g', '-fPIC', *(['-std=gnu++17', '-stdlib=libc++'] if suffix == '.cpp' else ['-std=gnu99']),
             '-fms-extensions', '-fms-compatibility', '-fms-compatibility-version=19.40', '-fdeclspec', '-fshort-wchar',
-            '-Xclang', '-fno-wchar', '-mms-bitfields', *[f[len('/clang:'):] for f in CLANG_CL], '-ferror-limit=30', *own, *os.environ.get('GAME_CFLAGS', '').split(),
-            '-include', 'posix.h', '-include', 'ptr32.h', *wide, *arm64_includes(target), f'-I{X64_FUNCS / "posix"}', f'-I{X64_FUNCS / "include"}',
-            '-idirafter', str(XDK64), *(COVER_FLAGS if COVER else [])]
+            '-Xclang', '-fno-wchar', '-mms-bitfields', *CLANG_FLAGS, '-ferror-limit=30', *own, *os.environ.get('GAME_CFLAGS', '').split(),
+            '-include', 'posix.h', '-include', 'ptr32.h', *arm64_includes(target), f'-I{X64_FUNCS / "posix"}', f'-I{X64_FUNCS / "include"}',
+            '-idirafter', str(XDK64), *VARIANT_FLAGS[VARIANT]]
 
 
-def build_p32pass(env):
-    """tools/p32pass, built against the LLVM libraries of .local/llvm when its source is newer. Returns the program."""
-    out = BUILD / 'p32pass'
-    out.mkdir(exist_ok=True)
-    exe = out / 'p32pass.exe'
-    sources = sorted((PORT / 'tools/p32pass').glob('*.c*'))
-    if exe.exists() and exe.stat().st_mtime >= max(s.stat().st_mtime for s in sources):
-        return exe
-    config = lambda *a: subprocess.run([tool('llvm-config'), *a], capture_output=True, text=True).stdout.split()
-    libs = config('--libs', 'core', 'irreader', 'bitwriter', 'support', 'transformutils')
-    # zlib, zstd and libxml2 are named by the package and not in it (tools/p32pass/nozip.c)
-    system = [l for l in config('--system-libs') if not re.search(r'zstd_static|^zs\.lib|xml2s', l)]
-    objs = []
-    for s in sources:
-        obj = out / (s.stem + '.obj')
-        own = ['/EHs-c-', '/GR-', '/std:c++17', f'/I{CLANG.parent / "include"}', '/DUNICODE', '/D_UNICODE'] if s.suffix == '.cpp' else []
-        r = run(env, [tool('clang-cl'), '/nologo', '/c', '/O2', '/MT', '-w', '/D_CRT_SECURE_NO_WARNINGS', *own, f'/Fo{obj}', str(s)])
-        if r.returncode:
-            sys.exit((r.stdout + r.stderr)[-4000:])
-        objs.append(str(obj))
-    r = run(env, [tool('lld-link'), '/nologo', f'/out:{exe}', *objs, *libs, *system])
-    if r.returncode:
-        sys.exit((r.stdout + r.stderr)[-4000:])
-    return exe
+def size_externs():
+    """build/src-bounds: the tables some header declares without a size (extern int table[];) get their definition's, or
+    an index into them could not be checked. A table the units give two sizes is left as it is."""
+    files = {p: p.read_text(encoding='latin-1') for p in SHADOW.rglob('*') if p.suffix in SOURCE_SUFFIXES}
+    sizes = {}
+    for text in files.values():
+        for name, size in re.findall(r'^[A-Za-z_][^\n;=()]*?\b(\w+)\[(\w+)\](?:\[\w+\])*\s*[=;]', text, re.M):
+            sizes.setdefault(name, set()).add(str(int(size, 0)) if size[0].isdigit() else size)
+
+    def sized(m):
+        known = sizes.get(m.group(2), ())
+        return m.group(1) + (next(iter(known)) if len(known) == 1 else '')
+
+    for path, text in files.items():
+        new = re.sub(r'^(extern [^\n;()]*?\b(\w+)\[)(?=\])', sized, text, flags=re.M)
+        if new != text:
+            path.write_bytes(new.encode('latin-1'))
 
 
-def compile_game(env, clang=False, based=False, target=None):
-    """Compiles every game, MUSASHI and CRI unit of build/src, each with its own flags, by the current MSVC or by
-    clang. An object is kept while its unit, the files it includes and its flags are unchanged. Returns the objects,
-    in the order of their paths.
-
-    clang compiles a unit in two steps, to LLVM assembly and from it to the object, with the 32-bit pointers of
-    its static data rewritten between them (tools/p32ir.py). With based, the step between is tools/p32pass: the
-    32-bit pointers are offsets from the host's bases in place of addresses. With target, the objects are another
-    system's (SYSROOTS), and based."""
-    out = BUILD / (f'wide/obj-{target}' + ('-cover' if COVER else '') if WIDE and target else 'wide/obj' if WIDE else f'obj-{target}' if target else 'obj-based' if based else 'obj-clang' if clang else 'obj')
-    to = (lambda path: ['-o', str(path)]) if target else (lambda path: [f'/Fo{path}'])
-    p32pass = build_p32pass(env) if based else None
+def compile_game(env, target=None):
+    """Compiles every game, MUSASHI and CRI unit of build/src, each with its own flags: by the current MSVC for Windows,
+    by clang for another system (target, of SYSROOTS). An object is kept while its unit, the files it includes and its
+    flags are unchanged. Returns the objects, in the order of their paths."""
+    out = OUT / (f'obj-{target}{VARIANT}' if target else 'obj')
+    to = lambda path: ['-o', str(path)]
     out.mkdir(parents=True, exist_ok=True)
     xdk64_headers()
     include = [p for p in env.get('INCLUDE', '').split(';') if p and not re.search(r'[\\/](um|shared|winrt|cppwinrt)[\\/]?$', p)]
     # x64/include: the port's own headers for x64 (ptr32.h), searched first
-    # (WIDE: x64/wide/ptr32.h in place of x64/include's)
-    wide_dir = [str(X64_FUNCS / 'wide')] if WIDE else []
-    cl_env = dict(env, INCLUDE=';'.join(wide_dir + [str(X64_FUNCS / 'include')] + include + [str(XDK64)]), TMP=str(out), TEMP=str(out))
-    own_headers = b''.join(f.read_bytes() for f in sorted([*(X64_FUNCS / 'include').glob('*'), *(X64_FUNCS / 'posix').glob('*')])) + (b''.join(f.read_bytes() for f in sorted((X64_FUNCS / 'wide').glob('*'))) if WIDE else b'')
-    CL = tool('clang-cl') if clang else shutil.which('cl', path=next(v for k, v in env.items() if k.upper() == 'PATH'))
+    cl_env = dict(env, INCLUDE=';'.join([str(X64_FUNCS / 'include')] + include + [str(XDK64)]), TMP=str(out), TEMP=str(out))
+    own_headers = b''.join(f.read_bytes() for f in sorted([*(X64_FUNCS / 'include').glob('*'), *(X64_FUNCS / 'posix').glob('*')]))
+    CL = tool('clang-cl') if target else shutil.which('cl', path=next(v for k, v in env.items() if k.upper() == 'PATH'))
     COMPILER = json.loads((JET2 / 'config/project.json').read_text())['compiler']
     units = sorted(u for u in SHADOW.rglob('*') if u.suffix in ('.cpp', '.c')
                    and u.relative_to(SHADOW).as_posix().startswith(UNITS))
@@ -547,21 +530,15 @@ def compile_game(env, clang=False, based=False, target=None):
         flags += COMPILER['flags_game'].split()
         flags += ['/FIptr32.h']
         files = {unit.resolve()} if unit.suffix == '.asm' else closure(unit.resolve(), set())
-        command = posix_command(target, unit.suffix, flags) if target else [CL, '/nologo', '/c', *X64_CL, *flags, *CLANG_CL]
-        digest = hashlib.sha256(json.dumps([CL, *flags, *(command if target else CLANG_CL if clang else [])]).encode())
+        command = posix_command(target, unit.suffix, flags) if target else None
+        digest = hashlib.sha256(json.dumps([CL, *flags, *(command or [])]).encode())
         digest.update(own_headers)
-        if clang:
-            digest.update((PORT / 'tools/p32ir.py').read_bytes())
-        if based:
-            digest.update(p32pass.read_bytes())
         for f in sorted(files):
             digest.update(str(f.relative_to(SHADOW.resolve())).encode()); digest.update(f.read_bytes())
         obj = out / (rel.replace('/', '__') + ('.o' if target else '.obj'))
         stamp = obj.with_suffix('.key')
         key = digest.hexdigest()
-        if based:
-            return build_based(unit, rel, obj, key, command)
-        if target:   # WIDE with a target: clang's code generation of the unit as it is, no p32pass
+        if target:
             if obj.exists() and stamp.exists() and stamp.read_text() == key:
                 return obj, False
             r = subprocess.run([*command, *to(obj), str(unit)], cwd=unit.parent, env=cl_env, capture_output=True, text=True, errors='replace')
@@ -576,17 +553,6 @@ def compile_game(env, clang=False, based=False, target=None):
             r = subprocess.run([str(ML), '/nologo', *flags, f'/Fo{obj}', str(unit)], cwd=unit.parent,
                                env=dict(os.environ, TMP=str(out), TEMP=str(out)), capture_output=True, text=True,
                                errors='replace')
-        elif clang:
-            ir = obj.with_suffix('.ll')
-            common = [CL, '/nologo', '/c', *X64_CL, *flags, *CLANG_CL]
-            r = subprocess.run([*common, '-Xclang', '-emit-llvm', '-Xclang', '-disable-llvm-passes', f'/Fo{ir}', str(unit)],
-                               cwd=unit.parent, env=cl_env, capture_output=True, text=True, errors='replace')
-            if not r.returncode:
-                ir.write_text(static_pointers(ir.read_text(encoding='utf-8')), encoding='utf-8')
-                r = subprocess.run([*common, f'/Fo{obj}', str(ir)], cwd=unit.parent, env=cl_env, capture_output=True,
-                                   text=True, errors='replace')
-                if not r.returncode:
-                    ir.unlink()
         else:
             r = subprocess.run([CL, '/nologo', '/c', '/W3', '/wd4103', *X64_CL, *flags, f'/Fo{obj}', str(unit)],
                                cwd=unit.parent, env=cl_env, capture_output=True, text=True, errors='replace')
@@ -596,103 +562,19 @@ def compile_game(env, clang=False, based=False, target=None):
         stamp.write_text(key)
         return obj, True
 
-    # The based build has two rounds. The first compiles each unit to LLVM assembly and lists its C functions; from
-    # every unit's list come the functions that some unit calls with other types than their definition's
-    # (conform.txt). The second passes each unit's assembly through tools/p32pass, which is given that list, and
-    # compiles the result.
-    conform = {}
-
-    def build_based(unit, rel, obj, key, common):
-        ir, sig, front = obj.with_suffix('.ll'), obj.with_suffix('.sig'), obj.with_suffix('.front')
-        stamp = obj.with_suffix('.key')
-        if 'key' not in conform:
-            if ir.exists() and sig.exists() and front.exists() and front.read_text() == key:
-                return obj, False
-            r = subprocess.run([*common, '-Xclang', '-emit-llvm', '-Xclang', '-disable-llvm-passes', *to(ir), str(unit)],
-                               cwd=unit.parent, env=cl_env, capture_output=True, text=True, errors='replace')
-            if not r.returncode:
-                ir.write_text(NULL_COMPARE.sub(r'\1null', ir.read_text(encoding='utf-8')), encoding='utf-8')
-                r = subprocess.run([str(p32pass), 'sig', str(ir), str(sig)], capture_output=True, text=True, errors='replace')
-            if r.returncode:
-                front.unlink(missing_ok=True)
-                return f'{rel}:\n{(r.stdout + r.stderr)[-3000:]}', False
-            front.write_text(key)
-            return obj, False
-        key += conform['key']
-        if obj.exists() and stamp.exists() and stamp.read_text() == key:
-            return obj, False
-        bc = obj.with_suffix('.bc')
-        r = subprocess.run([str(p32pass), str(ir), str(bc), str(out / 'conform.txt')], capture_output=True, text=True,
-                           errors='replace')
-        if not r.returncode:
-            r = subprocess.run([*common, *to(obj), str(bc)], cwd=unit.parent, env=cl_env, capture_output=True,
-                               text=True, errors='replace')
-        bc.unlink(missing_ok=True)
-        if r.returncode:
-            obj.unlink(missing_ok=True)
-            return f'{rel}:\n{(r.stdout + r.stderr)[-3000:]}', False
-        stamp.write_text(key)
-        return obj, True
-
-    def round_of_units():
-        with ThreadPoolExecutor(JOBS) as pool:
-            results = list(pool.map(build, units))
-        failed = [r for r, _ in results if isinstance(r, str)]
-        if failed:
-            (BUILD / 'errors.txt').write_text('\n'.join(failed))
-            sys.exit(f'{len(failed)} of {len(units)} units failed: build/errors.txt')
-        return results
-
-    results = round_of_units()
-    if based:
-        text = mismatched_c_functions(out)
-        (out / 'conform.txt').write_text(text)
-        conform['key'] = hashlib.sha256(text.encode()).hexdigest()
-        results = round_of_units()
+    with ThreadPoolExecutor(JOBS) as pool:
+        results = list(pool.map(build, units))
+    failed = [r for r, _ in results if isinstance(r, str)]
+    if failed:
+        (BUILD / 'errors.txt').write_text('\n'.join(failed))
+        sys.exit(f'{len(failed)} of {len(units)} units failed: build/errors.txt')
     built = sum(1 for _, b in results if b)
     print(f'{len(units)} units, {built} compiled')
     return [str(r) for r, _ in results]
 
 
-def mismatched_c_functions(out):
-    """Writes build/mismatched.txt: the functions with C names that one unit defines with one type and another calls
-    with another (the .sig lists of tools/p32pass), where the difference is one that matters: a pointer against an
-    integer, or integers of two widths. Returns those functions for tools/p32pass, a line each: the name, and the
-    kind of the definition's result and of each of its parameters (p a pointer, i32, x anything else)."""
-    defined, used, conform = {}, {}, {}
-    for sig in sorted(out.glob('*.sig')):
-        for line in sig.read_text().splitlines():
-            kind, name, kind_of = line.split(' ', 2)
-            (defined if kind == 'def' else used).setdefault(name, {}).setdefault(kind_of, []).append(sig.stem)
-    lines = []
-    for name, types in sorted(used.items()):
-        if name not in defined:
-            continue
-        (right, where), = list(defined[name].items())[:1]
-
-        def parts(kind_of):
-            result, _, parameters = kind_of.partition(' (')
-            return [result] + [p.strip() for p in parameters.rstrip(')').split(',') if p.strip() and p.strip() != '...']
-
-        def differ(a, b):
-            # a result nobody reads, or one the callee does not set, is the game's own business
-            return a != b and 'void' not in (a, b) and not (a[0] == b[0] == 'i' and int(a[1:]) <= 32 and int(b[1:]) <= 32)
-
-        for wrong, units in types.items():
-            a, b = parts(right), parts(wrong)
-            if any(differ(x, y) for x, y in zip(a, b)):
-                lines.append(f'{name}\n  {right}  {where[0]}\n  {wrong}  {", ".join(units)}')
-                conform[name] = ' '.join([name] + [{'ptr': 'p', 'i32': 'i32'}.get(k, 'x') for k in a])
-    (BUILD / 'mismatched.txt').write_text('\n'.join(lines) + '\n')
-    if lines:
-        print(f'{len(lines)} calls of C functions with types they are not defined with, converted: build/mismatched.txt')
-    return '\n'.join(sorted(conform.values())) + '\n'
-
-
 # The host's units that are Windows' alone: the other systems have host/posix's in their place.
-WINDOWS_ONLY = {'lowmem.cpp', 'p32.cpp', 'gpu_d3d11.cpp', 'gpu_d3d12.cpp', 'profile.cpp'}
-# host/posix's units that deal in native pointers only, and are not passed through tools/p32pass
-POSIX_NATIVE = {'kernel.cpp', 'memory.cpp'}
+WINDOWS_ONLY = {'lowmem.cpp', 'profile.cpp'}
 
 
 def alias_pairs():
@@ -760,12 +642,11 @@ def virtual_aliases():
 def link_posix(env, target, objs):
     """The host's units for another system and the link: Jet2 in the repository root."""
     sysroot = SYSROOTS[target]
-    out = BUILD / (f'wide/host-{target}' + ('-cover' if COVER else '') if WIDE else f'host-{target}')
+    out = OUT / f'host-{target}{VARIANT}'
     out.mkdir(parents=True, exist_ok=True)
-    p32pass = None if WIDE else build_p32pass(env)
     clang = [tool('clang++'), *target_flags(target), '-stdlib=libc++']
     common = [*clang, '-c', '-g', '-O2', '-fPIC', '-std=c++20', '-fms-extensions', '-fdeclspec', '-ffp-contract=off', '-w',
-              '-ferror-limit=40', *(['-DJET_WIDE'] if WIDE else ['-DP32_BASED']), *(['-DJET2_COVER'] if COVER else []), '-DNOMINMAX', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"',
+              '-ferror-limit=40', *([f'-DJET2_{VARIANT[1:].upper()}'] if VARIANT else []), '-DNOMINMAX', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"',
               *online_defines('-D'), *arm64_includes(target), f'-I{HOST / "posix"}', f'-I{HOST}',
               *([f'-I{BREW / "include"}', f'-I{BREW / "opt/openssl@3/include"}'] if target == DARWIN else [])]
     headers = max(p.stat().st_mtime for p in [*HOST.glob('*.h'), *(HOST / 'posix').glob('*.h'), PORT / 'build.py'])
@@ -783,16 +664,8 @@ def link_posix(env, target, objs):
             # that only Apple's linker makes
             r = subprocess.run(['xcrun', 'clang++', *common[1:], '-x', 'objective-c++', '-fobjc-arc', '-o', str(obj), str(src)],
                                capture_output=True, text=True, errors='replace')
-        elif WIDE or (src.parent.name == 'posix' and src.name in POSIX_NATIVE):   # WIDE: nothing is converted
-            r = subprocess.run([*common, '-o', str(obj), str(src)], capture_output=True, text=True, errors='replace')
         else:
-            ir, bc = obj.with_suffix('.ll'), obj.with_suffix('.bc')
-            r = subprocess.run([*common, '-Xclang', '-emit-llvm', '-Xclang', '-disable-llvm-passes', '-o', str(ir), str(src)],
-                               capture_output=True, text=True, errors='replace')
-            if not r.returncode:
-                r = subprocess.run([str(p32pass), str(ir), str(bc)], capture_output=True, text=True, errors='replace')
-            if not r.returncode:
-                r = subprocess.run([*common, '-o', str(obj), str(bc)], capture_output=True, text=True, errors='replace')
+            r = subprocess.run([*common, '-o', str(obj), str(src)], capture_output=True, text=True, errors='replace')
         if r.returncode:
             obj.unlink(missing_ok=True)
             return src.name + ':\n' + (r.stdout + r.stderr)[-12000:]
@@ -820,7 +693,7 @@ def link_posix(env, target, objs):
     # The first definition of a name is the one linked, and the host's units come first: the host has its own of
     # some functions the game defines. malloc and free are the host's (crt.cpp) for the program's own objects, and
     # the C library's for the system's libraries.
-    exe = PORT / ('Jet2_cover' if COVER else 'Jet2' if WIDE else 'jsrf_ptr32')
+    exe = PORT / f'Jet2{VARIANT.replace("-", "_")}'
     mac = target == DARWIN
     if mac:
         # ld64 has neither --allow-multiple-definition nor --wrap. The game's objects are copies with every name they
@@ -848,7 +721,7 @@ def link_posix(env, target, objs):
             hosts = list(pool.map(lambda o: prepared(o, False), hosts))
             objs = list(pool.map(lambda o: prepared(o, True), objs))
         commons = prepared(out / 'commons.o', True)
-        link = [*clang, f'--ld-path={tool("ld64.lld")}', *os.environ.get('GAME_LDFLAGS', '').split(), *(['-fprofile-instr-generate'] if COVER else []), '-o', str(exe), '-Wl,--error-limit=0', '-Wl,-dead_strip_dylibs',
+        link = [*clang, f'--ld-path={tool("ld64.lld")}', *os.environ.get('GAME_LDFLAGS', '').split(), *(['-fprofile-instr-generate'] if VARIANT == '-cover' else []), '-o', str(exe), '-Wl,--error-limit=0', '-Wl,-dead_strip_dylibs',
                 f'-L{BREW / "lib"}', f'-L{BREW / "opt/openssl@3/lib"}', f'-Wl,-rpath,{BREW / "lib"}', '-Wl,-rpath,@executable_path']
         spirv = BREW / 'opt/spirv-cross/lib'
         libs = ['-lSDL3', '-lssl', '-lcrypto', '-lm', *[str(spirv / f'libspirv-cross-{p}.a') for p in ('c', 'msl', 'hlsl', 'cpp', 'reflect', 'glsl', 'util', 'core')],
@@ -924,8 +797,8 @@ def link_posix(env, target, objs):
         if s.returncode:
             sys.exit(s.stderr[-3000:])
         r = run_link([*extra, str(out / 'missing.o')])
-    (out / f'link-{target}.log' if WIDE else BUILD / f'link-{target}.log').write_text(r.stderr)
-    (out / f'stubbed-{target}.txt' if WIDE else BUILD / f'stubbed-{target}.txt').write_text('\n'.join(missing))
+    (out / f'link-{target}.log').write_text(r.stderr)
+    (out / f'stubbed-{target}.txt').write_text('\n'.join(missing))
     if r.returncode:
         print('\n'.join(r.stderr.splitlines()[-40:]))
         sys.exit(1)
@@ -935,7 +808,7 @@ def link_posix(env, target, objs):
     else:
         shutil.copy2(PORT / '.local/dxc-linux/lib/libdxcompiler.so', PORT / 'libdxcompiler.so')
     print(f'linked {exe.name}, {len(extra)} aliases, {len(missing)} stubbed')
-    if not COVER:
+    if not VARIANT:
         build_posix_launcher(target, out, clang)
 
 
@@ -944,7 +817,7 @@ def build_posix_launcher(target, out, clang):
     files), pads and PNG files, as the game's host has them."""
     mac = target == DARWIN
     flags = [*clang, '-c', '-g', '-O2', '-fPIC', '-std=c++20', '-fms-extensions', '-fdeclspec', '-w', '-DNOMINMAX', '-DUNICODE',
-             '-DJET_WIDE', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *arm64_includes(target), f'-I{HOST / "posix"}',
+             f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *arm64_includes(target), f'-I{HOST / "posix"}',
              f'-I{HOST}', *([f'-I{BREW / "include"}'] if mac else [])]
     objs = []
     for src in [PORT / 'launch/launcher.cpp', HOST / 'posix/kernel.cpp', HOST / 'posix/pads.cpp', HOST / 'posix/png.cpp']:
@@ -1046,40 +919,31 @@ def main():
     parser = argparse.ArgumentParser(description='Builds Jet2.exe (the game) and launcher.exe in the repository root, beside game, as in a release; on a Mac, Jet2 and launcher.')
     parser.add_argument('--xdk', help='the XDK 4361 installation, copied to .local/xdk the first time')
     parser.add_argument('--masm', help='ml.exe of MASM 6.15.8803, copied to .local/masm the first time')
-    parser.add_argument('--clang', action='store_true', help='compile the game with clang (.local/llvm) in place of MSVC')
-    parser.add_argument('--based', action='store_true', help="with clang, the game's 32-bit pointers as offsets from the host's bases (tools/p32pass)")
-    parser.add_argument('--target', choices=sorted(SYSROOTS), help='build for another system, with clang and the pointers as offsets')
-    parser.add_argument('--ptr32', action='store_true', help="the older build, the game's pointers kept 32-bit (jsrf_ptr32.exe, build/): as --clang and --based are")
-    parser.add_argument('--cover', action='store_true', help='on a Mac: Jet2_cover, the game with line coverage for tools/tour.py (LLVM_PROFILE_FILE)')
+    parser.add_argument('--target', choices=sorted(SYSROOTS), help='build for another system, with clang (on a Mac, the Mac itself unless told)')
+    parser.add_argument('--cover', action='store_true', help='not for Windows: Jet2_cover, the game with line coverage for tools/tour.py (LLVM_PROFILE_FILE)')
+    parser.add_argument('--bounds', action='store_true', help='not for Windows: Jet2_bounds, the game saying each index past the end of a table, for tools/bounds.py')
     parser.add_argument('--exe', help='link the game to this name in the repository root (Jet2_music.exe) and build nothing else: a test build beside a Jet2.exe that is running')
     args = parser.parse_args()
     if MAC and not args.target:
         args.target = DARWIN
-    args.wide = not (args.ptr32 or args.clang or args.based)
-    global WIDE, OUT, EXE
-    if args.wide:
-        global XDK64
-        WIDE, OUT, EXE, XDK64 = True, BUILD / 'wide', 'Jet2.exe', BUILD / 'wide/xdk64'
-        OUT.mkdir(parents=True, exist_ok=True)
-    else:
-        EXE = 'jsrf_ptr32.exe'
+    global EXE, VARIANT, SHADOW
+    OUT.mkdir(parents=True, exist_ok=True)
     if args.exe:
         EXE = args.exe
-    if args.cover:
-        if not MAC:
-            sys.exit('--cover is the Mac\'s (on Windows host/cover.cpp measures Jet2.exe as it is)')
-        global COVER
-        COVER = True
-    args.based |= bool(args.target) and not args.wide
-    args.clang |= args.based or (args.wide and bool(args.target))
-    based = args.based
+    if args.cover and args.bounds:
+        sys.exit('--cover or --bounds, one at a time')
+    if (args.cover or args.bounds) and not args.target:
+        sys.exit('--cover and --bounds are clang\'s, for the other systems (on Windows host/cover.cpp measures Jet2.exe as it is)')
+    VARIANT = '-cover' if args.cover else '-bounds' if args.bounds else ''
+    if args.bounds:
+        SHADOW = BUILD / 'src-bounds'   # (its declarations are changed: size_externs)
     if args.xdk:
         setup_xdk(args.xdk)
     if args.masm:
         setup_masm(args.masm)
     if MAC:
-        if args.target != DARWIN or not args.wide:
-            sys.exit(f'On a Mac the build is the one for {DARWIN}, with no --ptr32, --clang or --based')
+        if args.target != DARWIN:
+            sys.exit(f'On a Mac the build is the one for {DARWIN}')
         if not (XDK_INCLUDE / 'XTL.h').exists():
             sys.exit('The XDK 4361 is not set up: its include folder goes in .local/xdk/include')
         env = dict(os.environ)
@@ -1091,44 +955,31 @@ def main():
     overlaid = sync_shadow()
     if overlaid:
         print(f'{len(overlaid)} files of src/')
+    if args.bounds:
+        size_externs()
     if args.target:
         virtual_aliases()
-    objs = compile_game(env, args.clang, args.based, args.target)
+    objs = compile_game(env, args.target)
     if args.target:
         return link_posix(env, args.target, objs)
     hosts = []
     headers = max([p.stat().st_mtime for p in HOST.glob('*.h')] + [(PORT / 'VERSION').stat().st_mtime])   # (the version is compiled in)
     host_includes = [f'/I{VULKAN_HEADERS}', f'/I{DXC / "inc"}', f'/I{DLSS / "include"}',
                      f'/DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *online_defines()]
-    host_out = BUILD / ('host-based' if args.based else 'host-clang') if args.clang else OUT
-    host_out.mkdir(exist_ok=True)
-    p32pass = build_p32pass(env) if based else None
-    host_cl = [tool('clang-cl'), '/Z7', '/clang:-ffp-contract=off', *(['/DP32_BASED'] if args.based else [])] if args.clang else ['cl', '/Zi', f'/Fd{OUT / "host.pdb"}', *(['/DJET_WIDE'] if WIDE else [])]
+    host_cl = ['cl', '/Zi', f'/Fd{OUT / "host.pdb"}']
 
     def host_unit(src):
-        obj = host_out / (src.stem + '.obj')
+        obj = OUT / (src.stem + '.obj')
         if not obj.exists() or obj.stat().st_mtime < max(src.stat().st_mtime, headers):
             common = [*host_cl, '/nologo', '/c', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20',
                       '/DWIN32_LEAN_AND_MEAN', '/DNOMINMAX', '/D_CRT_SECURE_NO_WARNINGS', *host_includes]
-            if based and src.name != 'p32.cpp':
-                # The host keeps the game's pointers in 32-bit fields too (a texture's data, a buffer's), and casts
-                # between the two: tools/p32pass makes each of those casts the conversion, as in the game's units.
-                # p32.cpp is the conversion itself
-                ir, bc = obj.with_suffix('.ll'), obj.with_suffix('.bc')
-                r = run(env, [*common, '-Xclang', '-emit-llvm', '-Xclang', '-disable-llvm-passes', f'/Fo{ir}', str(src)])
-                if not r.returncode:
-                    r = run(env, [str(p32pass), str(ir), str(bc)])
-                if not r.returncode:
-                    r = run(env, [*common, f'/Fo{obj}', str(bc)])
-            else:
-                r = run(env, [*common, f'/Fo{obj}', str(src)])
+            r = run(env, [*common, f'/Fo{obj}', str(src)])
             if r.returncode:
                 obj.unlink(missing_ok=True)
                 return src.name + ':\n' + '\n'.join(l for l in (r.stdout + r.stderr).splitlines() if ' warning ' not in l)[-6000:]
         return obj
 
-    with ThreadPoolExecutor(JOBS if args.clang else 1) as pool:   # MSVC's units share one host.pdb
-        results = list(pool.map(host_unit, sorted(HOST.glob('*.cpp'))))
+    results = [host_unit(src) for src in sorted(HOST.glob('*.cpp'))]   # one at a time: they share one host.pdb
     failed = [r for r in results if isinstance(r, str)]
     if failed:
         print('\n'.join(failed))
@@ -1141,16 +992,13 @@ def main():
             sys.exit(r.stdout[-3000:])
         hosts.append(str(obj))
     libs = ['libcmt.lib', 'libcpmt.lib', 'libvcruntime.lib', 'libucrt.lib', 'legacy_stdio_definitions.lib',
-            'kernel32.lib', 'user32.lib', 'gdi32.lib', 'ole32.lib', 'winmm.lib', 'd3d11.lib', 'dxgi.lib',
-            'd3dcompiler.lib', 'ntdll.lib', 'xaudio2.lib', 'dbghelp.lib', 'advapi32.lib', 'windowscodecs.lib',
-            'd3d12.lib', 'ws2_32.lib', 'bcrypt.lib', 'winhttp.lib', 'iphlpapi.lib', str(DLSS / 'lib/Windows_x86_64/x64/nvsdk_ngx_s.lib')]
-    # The game keeps pointers in 32-bit fields: the image is low, and everything the game is handed is allocated
-    # below 2 GB by the host (host/lowmem.cpp), which holds that space for it. The rest of the process (the graphics
-    # driver, Windows' libraries) has the 64-bit address space above. The game has no console (/subsystem:windows):
-    # its log is jsrf.log and redirected output. d3d12.dll is loaded when the D3D12 renderer first calls it
-    # (/delayload): a Windows without it (before 10, Wine with no vkd3d) still starts the game, on another renderer
-    args = ['/nologo', '/machine:x64', '/subsystem:windows', '/entry:HostEntry' if based else '/entry:mainCRTStartup', '/incremental:no', '/force:multiple',
-            '/largeaddressaware', '/delayload:d3d12.dll', 'delayimp.lib', *(['/highentropyva', '/dynamicbase', '/base:0x140000000'] if based or WIDE else ['/highentropyva:no', '/dynamicbase:no', '/base:0x400000']), '/debug', *[f'/nodefaultlib:{n}' for n in ('libc.lib', 'libcp.lib', 'xapilib.lib', 'xboxkrnl.lib',
+            'kernel32.lib', 'user32.lib', 'gdi32.lib', 'ole32.lib', 'winmm.lib', 'dxgi.lib',
+            'ntdll.lib', 'xaudio2.lib', 'dbghelp.lib', 'advapi32.lib', 'windowscodecs.lib',
+            'ws2_32.lib', 'bcrypt.lib', 'winhttp.lib', 'iphlpapi.lib', str(DLSS / 'lib/Windows_x86_64/x64/nvsdk_ngx_s.lib')]
+    # The game has no console (/subsystem:windows):
+    # its log is jsrf.log and redirected output.
+    args = ['/nologo', '/machine:x64', '/subsystem:windows', '/entry:mainCRTStartup', '/incremental:no', '/force:multiple',
+            '/largeaddressaware', '/highentropyva', '/dynamicbase', '/base:0x140000000', '/debug', *[f'/nodefaultlib:{n}' for n in ('libc.lib', 'libcp.lib', 'xapilib.lib', 'xboxkrnl.lib',
             'd3d8.lib', 'd3dx8.lib', 'dsound.lib', 'xgraphics.lib', 'xbdm.lib', 'uuid.lib', 'oldnames.lib')], '/ignore:4006,4088,4075,4099,4217,4286', '/nxcompat:no',
             f'/out:{PORT / EXE}', f'/pdb:{(PORT / EXE).with_suffix(".pdb")}', f'/map:{OUT / "jsrf.map"}', *hosts, *objs, *libs]
 

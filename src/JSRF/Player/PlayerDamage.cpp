@@ -583,39 +583,39 @@ int CPlayer::GunHitA2
 
 // Address: 0x00093F60
 // Status: matching
-void CPlayer::MiscContact(int kind, int unused) {
+int CPlayer::MiscContact(int kind, float unused) {
 	this->cameraMode = CAMMODE_DEFAULT;
 	dealDamage_MAYBE(this->stats->damageMisc, 2, 2, 1);
 	this->angleY = this->contactAngle;
 	PlayReactionVoice2();
-	(this->*g_miscContactHandlers[kind])();
+	return (this->*g_miscContactHandlers[kind])();
 }
 
 // Address: 0x00093FB0
 // Status: matching
-void CPlayer::damageMisc1(int kind, int unused) {
+int CPlayer::damageMisc1(int kind, float unused) {
 	this->cameraMode = CAMMODE_DEFAULT;
 	dealDamage_MAYBE(this->stats->damageMisc, 2, 2, 1);
 	this->angleY = this->contactAngle;
-	(this->*g_damageMisc1Handlers[kind])();
+	return (this->*g_damageMisc1Handlers[kind])();
 }
 
 // Address: 0x00094000
 // Status: matching
-void CPlayer::ExplosionContact(int kind, int unused) {
+int CPlayer::ExplosionContact(int kind, float unused) {
 	this->cameraMode = CAMMODE_DEFAULT;
 	dealDamage_MAYBE(this->stats->damageExplosion, 2, 5, 1);
 	this->angleY = this->contactAngle;
-	(this->*g_explosionContactHandlers[kind])();
+	return (this->*g_explosionContactHandlers[kind])();
 }
 
 // Address: 0x00094050
 // Status: matching
-void CPlayer::damageExplosion(int kind, int unused) {
+int CPlayer::damageExplosion(int kind, float unused) {
 	this->cameraMode = CAMMODE_DEFAULT;
 	dealDamage_MAYBE(this->stats->damageExplosion, 2, 5, 1);
 	this->angleY = this->contactAngle;
-	(this->*g_damageExplosionHandlers[kind])();
+	return (this->*g_damageExplosionHandlers[kind])();
 }
 
 // Address: 0x000940A0
@@ -669,26 +669,25 @@ int CPlayer::damageCop_MAYBE(int kind, float hitSpeed) {
 
 // Address: 0x000941F0
 // Status: matching
-void CPlayer::FenceContact(int kind, int unused) {
+int CPlayer::FenceContact(int kind, float unused) {
 	this->cameraMode = CAMMODE_DEFAULT;
 	dealDamage_MAYBE(this->stats->damageFence, 2, 4, 1);
 	this->angleY = this->contactAngle;
-	(this->*g_fenceContactHandlers[kind])();
+	return (this->*g_fenceContactHandlers[kind])();
 }
 
 // Address: 0x00094240
 // Status: matching
-void CPlayer::damageMisc2(int kind, int unused) {
+int CPlayer::damageMisc2(int kind, float unused) {
 	this->cameraMode = CAMMODE_DEFAULT;
 	dealDamage_MAYBE(this->stats->damageMisc, 2, 4, 1);
 	this->angleY = this->contactAngle;
-	(this->*g_damageMisc2Handlers[kind])();
+	return (this->*g_damageMisc2Handlers[kind])();
 }
 
 // Address: 0x00094290
 // Status: matching
-int CPlayer::damageFire
-(int kind, int unused) {
+int CPlayer::damageFire(int kind, float unused) {
 	this->cameraMode = CAMMODE_DEFAULT;
 	dealDamage_MAYBE(this->stats->damageFire, 4, 3, 1);
 	this->contactTimer_MAYBE = 0xB4;

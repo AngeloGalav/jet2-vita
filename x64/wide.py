@@ -9,6 +9,8 @@ WIDE = {
     ],
     # SetModelColour walked the Progress meshes through a ModelNode laid over them (a hard-coded 4-byte layout)
     'JSRF/Player/PlayerHelpers.hpp': [
+        ('\tvoid *    texFile;',
+         '\tUINT      texFile;'),
         ('struct ModelMaterial {\n\tBYTE pad_0x00[0x10];\n\tint  texture; // 0x10\n\tBYTE pad_0x14[0x20 - 0x14];\n};\n', 'typedef ProgressMeshPart ModelMaterial;\n'),
         ('struct ModelNode {\n\tBYTE                pad_0x00[0x0C];\n\tModelMaterial * materials;     // 0x0C\n\tUINT                materialCount; // 0x10\n\tBYTE                pad_0x14[0x64 - 0x14];\n\tModelNode *     child;         // 0x64\n\tModelNode *     next;          // 0x68\n};\n', 'typedef ProgressMesh ModelNode;\n'),
     ],
@@ -65,6 +67,8 @@ WIDE = {
          'CreateInputManager(void * instance, HWND window, DWORD unused, IInputManager * * out, IUnknown * outer) {'),
     ],
     'MUSASHI/DirectInputWrapper.hpp': [
+        ('BYTE pad_0x04[0x24]; int offset;',
+         'BYTE pad_0x04[0x28]; int offset;'),
         ('SetCooperativeLevel)(IDirectInputDevice8 * self, DWORD hwnd, DWORD flags);',
          'SetCooperativeLevel)(IDirectInputDevice8 * self, HWND hwnd, DWORD flags);'),
         ('RunControlPanel)(IDirectInputDevice8 * self, DWORD hwnd, DWORD flags);',
@@ -262,6 +266,8 @@ WIDE = {
         ('BOOL   FileQueue(enum eFILETYPE fileType, UINT id);', 'BOOL   FileQueue(enum eFILETYPE fileType, size_t id);'),
     ],
     'JSRF/Actor/CAimingWalker.hpp': [
+        ('\tBYTE    pad_0x0C[0x8];',
+         '\tMotion * pad_0x0C[2];'),
         ('BYTE                   pad_0x04[0x14];', 'UINT modelCount; void * modelData; UINT modelDataCount; void * textureKeys; UINT textureCount;'),
     ],
     'JSRF/Actor/CBounceMachine.hpp': [
@@ -329,6 +335,8 @@ WIDE = {
         ('BYTE                   pad_0x1C[4];', 'UINT animationCount;'),
     ],
     'JSRF/Effect/CMotionTrail.hpp': [
+        ('\tBYTE   pad_0x00[0x64];',
+         '\tvoid * pad_0x00[25];   // the twenty-sixth of the animations'),
         ('BYTE                pad_0x04[0x0C];', 'UINT modelCount; void * modelData; UINT modelDataCount;'),
         ('BYTE                pad_0x14[4];', 'UINT textureCount;'),
     ],

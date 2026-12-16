@@ -444,7 +444,7 @@ void SetLastError(DWORD error) { Self()->lastError = error; }
 
 // ---- threads -----------------------------------------------------------------------------------------------------------
 
-// A thread's stack is the arena's (memory.cpp): the game keeps pointers to what is on its stacks in 32 bits.
+// A thread's stack is the arena's (memory.cpp): the game keeps pointers to what is on its stacks.
 HANDLE KernelCreateThread(SECURITY_ATTRIBUTES *, SIZE_T, LPTHREAD_START_ROUTINE routine, void * parameter, DWORD flags, DWORD * id) {
 	Started();
 	const size_t STACK_BYTES = 1 << 20;

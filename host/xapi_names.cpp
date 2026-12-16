@@ -28,7 +28,7 @@ void * __stdcall VirtualAlloc(void * address, size_t bytes, unsigned type, unsig
 int __stdcall VirtualFree(void * address, size_t bytes, unsigned type) { return HostVirtualFree(address, bytes, type); }
 void * __stdcall HeapAlloc(void * heap, unsigned flags, unsigned bytes) { return HostHeapAlloc(heap, flags, bytes); }
 int __stdcall HeapFree(void * heap, unsigned flags, void * p) { return HostHeapFree(heap, flags, p); }
-// The game's other allocations of Windows' heaps are the host's too, so they are below 2 GB (host/lowmem.cpp)
+// The game's other allocations of Windows' heaps are the host's too, so they are above 4 GB (host/lowmem.cpp)
 void * __stdcall GlobalAlloc(unsigned flags, unsigned long long bytes) { return HostHeapAlloc(nullptr, 0, (unsigned)bytes); }
 void * __stdcall LocalFree(void * p) { HostHeapFree(nullptr, 0, p); return nullptr; }
 void * __stdcall RtlAllocateHeap(void * heap, unsigned flags, unsigned long long bytes) { return HostHeapAlloc(heap, flags, (unsigned)bytes); }

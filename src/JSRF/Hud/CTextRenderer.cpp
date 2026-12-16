@@ -364,7 +364,7 @@ void CTextRenderer::DrawTextEx(float x, float y, float depth, D3DCOLOR colour, f
 float CTextRenderer::LatinWidth(WORD c) {
 	int cell = (WORD)c - g_codeRangeBounds[5];
 	int entry = this->FindLatinGlyph(cell, (WORD)c);
-	int page;
+	int page = c;   // what the Xbox reads: past the sheets, so the width is a whole cell
 	if (entry != -1) {
 		page = (g_latinWidths[entry].glyph - 1) / g_fontSheets[1].perPage;
 		cell = (g_latinWidths[entry].glyph - 1) % g_fontSheets[1].perPage;
@@ -562,7 +562,7 @@ int CTextRenderer::FindLatinGlyph(int hint, WORD code) {
 			result = i + hint;
 			break;
 		}
-		if (hint - i > 0 && code == g_latinWidths[hint - i].code) {
+		if (hint - i > 0 && hint - i < 0x9C && code == g_latinWidths[hint - i].code) {   // port: a first guess past the table (0x9C on) read what is behind it
 			result = hint - i;
 			break;
 		}

@@ -1,11 +1,19 @@
 # Changelog
 
-## Unreleased
+## v0.9.1 (2026-12-16)
 
 - **Free camera:** press **F9** or the left bumper to fly around the stage, and again to come back. Set your own button under **Free Camera** on the launcher's Controls page.
-- **Missing buildings:** buildings you could see but the game left out are drawn, on 12 stages.
-- **Draw distance** is the original's unless you raise it, up to 10000. **Draw Whole Stage** is off unless you turn it on, and marked experimental.
+- **Missing buildings:** buildings you could see but the game left out are now drawn, on 12 stages.
+- **Draw distance** and **Object Draw Distance** start at the original game's, and go up to 10000. **Draw Whole Stage** is off unless you turn it on, and marked experimental.
 - **Fixed:** the top of a turnaround combo fell from 16x to 7x.
+- **Vulkan** no longer drops to half the display's refresh rate when a frame is a little late.
+- **Vulkan is the one renderer on Windows**, as on Linux: DirectX 11 and 12 are gone, with the launcher's Renderer setting. A graphics card with Vulkan 1.3 is needed. **DLAA** works on Vulkan now.
+- **HDR** no longer has highlights: nothing is brighter than the game's normal white. HDR Peak, which was only for them, is gone from the settings.
+- **Fixed:** the first X or Y trick on a rail could be the wrong one, such as an X trick when you pressed Y. It affected 17 of the 24 characters, Beat, Combo and Yoyo among them.
+- **Fixed:** getting hit by rivals, cops and cars ignored how fast the hit was, so the wrong knockback could play, and you could keep skating through a hit or stop for no reason.
+- **Fixed:** a rare crash as the music changed or stopped.
+- **Fixed:** the trails of the skates and the ball, the throwing enemy's animations and a flickering light effect used the wrong data.
+- **Fixed:** riding a wall or a half-pipe could, rarely, snap you to the wrong place or direction.
 
 ## v0.9.0 (2026-12-12)
 

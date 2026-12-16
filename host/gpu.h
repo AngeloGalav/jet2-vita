@@ -1,5 +1,5 @@
-// The graphics API under the Xbox device (device.cpp, textures.cpp): D3D11 (gpu_d3d11.cpp), D3D12 (gpu_d3d12.cpp) or
-// Vulkan (gpu_vulkan.cpp), chosen by the launcher (jsrf.ini "renderer"). Everything is called on the game's thread,
+// The graphics API under the Xbox device (device.cpp, textures.cpp): Vulkan (gpu_vulkan.cpp) on Windows and
+// Linux, and Metal (gpu_metal.mm) on macOS. Everything is called on the game's thread,
 // but CreateShader and ShaderCached, which the shader compile threads call too.
 #pragma once
 #include <windows.h>
@@ -30,7 +30,7 @@ struct TextureDesc {
 	                             // samples it or copies it gets the samples' average
 };
 
-// The data of one level of one face: faces first, each with its levels (D3D11's subresource order).
+// The data of one level of one face: faces first, each with its levels (D3D's subresource order).
 struct SubData {
 	const void * data;
 	UINT rowPitch, slicePitch;   // bytes a row (of blocks, compressed) and a slice of a volume
@@ -116,7 +116,7 @@ public:
 
 	// The most samples a target can have, wanted at most.
 	virtual UINT Samples(UINT wanted) = 0;
-	// Temporal anti-aliasing (DLAA, on D3D12 with an NVIDIA RTX card): whether there is any, and a frame of it. colour
+	// Temporal anti-aliasing (DLAA on Windows with an NVIDIA RTX card, MetalFX on a Mac): whether there is any, and a frame of it. colour
 	// is the scene drawn moved by jitter (in pixels, x right and y down), depth its depth buffer and motion where each
 	// pixel was in the frame before less where it is, in shares of the picture's size; reset when the frame before is
 	// not the picture before this one. colour is left the smoothed picture. False when it was not done.
@@ -143,17 +143,11 @@ public:
 	virtual void Resize(UINT width, UINT height) = 0;   // of the window's buffers
 };
 
-Device * CreateD3D11(HWND window, UINT width, UINT height);
-Device * CreateD3D12(HWND window, UINT width, UINT height);    // null when the machine has no D3D12
-Device * CreateVulkan(HWND window, UINT width, UINT height);   // null when Vulkan or dxcompiler.dll is missing
+Device * CreateVulkan(HWND window, UINT width, UINT height);   // null when Vulkan 1.3 or the HLSL compiler is missing
 Device * CreateMetal(HWND window, UINT width, UINT height);    // macOS: Metal 4 (gpu_metal.mm); null without it
 
 // Whether the display the window is on shows HDR now (Windows' "Use HDR" is on), and the brightest it shows, in nits.
 bool DisplayHdr(HWND window, float * peak);
-// HDR10's static metadata on a DXGI swap chain (D3D11's and D3D12's): with hdr, BT.2020's primaries, the white D65, the
-// darkest 0.0001 nits and the brightest maxNits (also the brightest of any one frame) with the frame average
-// averageNits; without it (or with no brightest yet, 0) none. Not an error where the system has no such call.
-void SendDxgiHdrMetadata(void * swapChain, bool hdr, float maxNits, float averageNits);
 // The pixels of a FORMAT_FLOAT16 picture (rows of rowPitch bytes) as BGRA, for Read.
 void FloatToBgra(const void * data, UINT rowPitch, UINT width, UINT height, std::vector<uint8_t> & pixels);
 

@@ -11,6 +11,20 @@ EDITS = {
     'JSRF/Player/PlayerCombo.cpp': [(
         'int comboMultipliers[8][2] = { { 1, 1 }, { 2, 2 }, { 4, 4 }, { 8, 8 }, { 8, 0x10 }, { 8, 0x10 }, { 8, 0x10 }, { 8, 0x10 } };',
         'int comboMultipliers[9][2] = { { 1, 1 }, { 2, 2 }, { 4, 4 }, { 8, 8 }, { 8, 0x10 }, { 8, 0x10 }, { 8, 0x10 }, { 8, 0x10 }, { 8, 0x10 } };')],
+    # The first X or Y trick of a grind: the animation of the side and the character's own number, 0 to 5 (its .bin's
+    # fourth section), twelve animations in all. Jet2 has them as two tables of six, one behind the other on the Xbox; on the
+    # Mac and Linux the X tricks that follow are behind the first, and the 17 characters with a number of 3 or more did one of those:
+    # Yoyo's first Y was an X trick. The rows are the table's own.
+    # The mission objects of kind 28, a flock's birds, are made by the function right after g_missionSpawnFuncs, which has
+    # 28: the one of g_eventCallbacks_MAYBE. Here it is the table's last
+    # (src/JSRF/Stage/CStageObjectSet.cpp).
+    'JSRF/Mission/MissionObjectManager.hpp': [
+        ('extern MissionSpawnFunc g_missionSpawnFuncs[0x1c];', 'extern MissionSpawnFunc g_missionSpawnFuncs[0x1d];')],
+    'JSRF/Player/PlayerStateTables.hpp': [(
+        'extern UINT g_comboSideAnimations_MAYBE[6];', 'extern UINT g_comboSideAnimations_MAYBE[12];')],
+    'JSRF/Player/PlayerStateTables.cpp': [(
+        'UINT g_comboSideAnimations_MAYBE[6] = { 0x19, 0x1a, 0x21, 0x22, 0x29, 0x2a };',
+        'UINT g_comboSideAnimations_MAYBE[12] = { 0x19, 0x1a, 0x21, 0x22, 0x29, 0x2a, 0x31, 0x32, 0x39, 0x3a, 0x41, 0x42 };')],
     # The sun's glare through walls (an original bug, Modern fixes it): the line from the camera to the sun is cut into
     # pieces, each kept as its box, and the test then ran from the box's smallest corner to its largest: the piece
     # itself only when the sun is ahead on all three axes, else its mirror image, which can miss a wall the real line
@@ -62,11 +76,22 @@ EDITS = {
     # The effect volume did nothing on x64. CSoundBuffer::GetVolumeFraction never sets its result on success (an
     # original defect): VC7 returns the stack slot of the object's pointer, never negative on the Xbox, and x64 returns
     # whatever is in the register, which SetVolumeRange took for a failure, so no sound of a bank was given its volume.
-    'MUSASHI/CSoundBuffer.cpp': [('\tHRESULT hr;\n\tif (this->directSoundBuffer != NULL) {\n\t\tint fraction;\n\t\tint level = this->volume;',
+    'MUSASHI/CSoundBuffer.cpp': [
+        ('\tHRESULT hr;\n\tif (this->directSoundBuffer != NULL) {\n\t\tif (out != NULL) {\n\t\t\t*out = this->frequency;',
+         '\tHRESULT hr = S_OK;\n\tif (this->directSoundBuffer != NULL) {\n\t\tif (out != NULL) {\n\t\t\t*out = this->frequency;'),
+        ('\tHRESULT hr;\n\tif (this->directSoundBuffer != NULL) {\n\t\tint fraction;\n\t\tint level = this->volume;',
                                   '\tHRESULT hr = S_OK;\n\tif (this->directSoundBuffer != NULL) {\n\t\tint fraction;\n\t\tint level = this->volume;')],
-    'MUSASHI/CStreamSound.cpp': [('\tHRESULT hr;\n\tif (this->directSoundBuffer != NULL) {\n\t\tint fraction;\n\t\tint level = this->volume;',
+    'MUSASHI/CStreamSound.cpp': [
+        ('\tHRESULT hr;\n\tif (this->directSoundBuffer != NULL) {\n\t\tif (out != NULL) {\n\t\t\t*out = this->frequency;',
+         '\tHRESULT hr = S_OK;\n\tif (this->directSoundBuffer != NULL) {\n\t\tif (out != NULL) {\n\t\t\t*out = this->frequency;'),
+        ('\tHRESULT hr;\n\tif (this->stream != NULL) {\n\t\tif (position != NULL) {\n\t\t\tUINT index = 0;',
+         '\tHRESULT hr = S_OK;\n\tif (this->stream != NULL) {\n\t\tif (position != NULL) {\n\t\t\tUINT index = 0;'),
+        ('\tHRESULT hr;\n\tif (this->directSoundBuffer != NULL) {\n\t\tint fraction;\n\t\tint level = this->volume;',
                                   '\tHRESULT hr = S_OK;\n\tif (this->directSoundBuffer != NULL) {\n\t\tint fraction;\n\t\tint level = this->volume;')],
-    'MUSASHI/CSoundBuffer.hpp': [('	LPDIRECTSOUND  directSound;  // 0x008', '	IDirectSound *  directSound;  // 0x008')],
+    'MUSASHI/CSoundBuffer.hpp': [
+        ('GetVolumeFractionInline(int * out) {\n\t\tHRESULT hr;',
+         'GetVolumeFractionInline(int * out) {\n\t\tHRESULT hr = S_OK;'),
+        ('	LPDIRECTSOUND  directSound;  // 0x008', '	IDirectSound *  directSound;  // 0x008')],
     # the export block's matrix slot is a native float * (g_lpMatrixStackHead): a 32-bit view of it, its upper half
     # being zero below 2 GB
     'MUSASHI/MMatrix.cpp': [
@@ -392,6 +417,143 @@ EDITS = {
         ('addModOrClamp(this->animation, &this->frame, 0.5f, FALSE);',
          '{ extern float g_drawStep; addModOrClamp(this->animation, &this->frame, 0.5f * g_drawStep, FALSE); }'),
     ],
+    # The contact functions (src/JSRF/Player/PlayerLandState.cpp, PlayerDamage.cpp) take the hit's speed, a float, and
+    # answer: their tables are called with one type, and x64 passes a float and an int in different registers.
+    'JSRF/Player/CPlayer.hpp': [
+        ('\tvoid DispatchDamage(int kind, float hitSpeed);',
+         '\tint DispatchDamage(int kind, float hitSpeed);'),
+        ('\tvoid DispatchContact(int kind, float hitSpeed);',
+         '\tint DispatchContact(int kind, float hitSpeed);'),
+        ('\tvoid GrindTimedContact_MAYBE(int animation, int hitSpeed);',
+         '\tint GrindTimedContact_MAYBE(int animation, float hitSpeed);'),
+        ('\tvoid GunContact(int animation, int hitSpeed);',
+         '\tint GunContact(int animation, float hitSpeed);'),
+        ('\tvoid AirGunContact(int animation, int hitSpeed);',
+         '\tint AirGunContact(int animation, float hitSpeed);'),
+        ('\tvoid GroundTimedContact_MAYBE(int animation, int hitSpeed);',
+         '\tint GroundTimedContact_MAYBE(int animation, float hitSpeed);'),
+        ('\tvoid AirTimedContact_MAYBE(int animation, int hitSpeed);',
+         '\tint AirTimedContact_MAYBE(int animation, float hitSpeed);'),
+        ('\tvoid MiscContact(int kind, int unused);',
+         '\tint MiscContact(int kind, float unused);'),
+        ('\tvoid damageMisc1(int kind, int unused);',
+         '\tint damageMisc1(int kind, float unused);'),
+        ('\tvoid ExplosionContact(int kind, int unused);',
+         '\tint ExplosionContact(int kind, float unused);'),
+        ('\tvoid damageExplosion(int kind, int unused);',
+         '\tint damageExplosion(int kind, float unused);'),
+        ('\tvoid FenceContact(int kind, int unused);',
+         '\tint FenceContact(int kind, float unused);'),
+        ('\tvoid damageMisc2(int kind, int unused);',
+         '\tint damageMisc2(int kind, float unused);'),
+        ('\tint ResetBoost(int animation, int hitSpeed);',
+         '\tint ResetBoost(int animation, float hitSpeed);'),
+        ('\tint ResetBoostToFlatSkate(int animation, int hitSpeed);',
+         '\tint ResetBoostToFlatSkate(int animation, float hitSpeed);'),
+        ('\tint damageFire(int kind, int unused);',
+         '\tint damageFire(int kind, float unused);'),
+    ],
+    'JSRF/Player/PlayerLandState.hpp': [
+        ('(CPlayer::*PlayerContactMethod)(int animation, int hitSpeed);',
+         '(CPlayer::*PlayerContactMethod)(int animation, float hitSpeed);'),
+    ],
+    'JSRF/Player/PlayerAirState.hpp': [
+        ('(CPlayer::*PlayerContactMethod)(int first, int second);',
+         '(CPlayer::*PlayerContactMethod)(int animation, float hitSpeed);'),
+    ],
+    'MUSASHI/AsyncFile.cpp': [
+        ('DWORD count, DWORD * done) {\n\tHRESULT hr;\n\tmemset(&this->overlapped',
+         'DWORD count, DWORD * done) {\n\tHRESULT hr = S_OK;   // at the end of the file: the Xbox answers its own pointer, no failure\n\tmemset(&this->overlapped'),
+    ],
+    # The music's server (the vsync thread) reads the streams under ADXCRS's lock and the game's thread opened, stopped and
+    # closed them without it. The Xbox's one core let the server finish first; on several, a close cleared the file's
+    # handle under the server's read of it, a crash now and then as a stage's music changed.
+    'CRI/adx_stmc.c': [
+        ('\tADX_STM *stm = 0;\n\tSint32 i;\n\tfor (i = 0; i < adxstmf_rtim_num; i++) {',
+         '\tADX_STM *stm = 0;\n\tSint32 i;\n\tADXCRS_Lock();\n\tfor (i = 0; i < adxstmf_rtim_num; i++) {'),
+        ('\tif (i == adxstmf_rtim_num)\n\t\treturn 0;\n',
+         '\tif (i == adxstmf_rtim_num) {\n\t\tADXCRS_Unlock();\n\t\treturn 0;\n\t}\n'),
+        ('\tstm->used = 1;\n\treturn stm;',
+         '\tstm->used = 1;\n\tADXCRS_Unlock();\n\treturn stm;'),
+        ('\tcvFsSeek(stm->fh, stm->base + off, 0);\n\treturn cvFsTell(stm->fh) - stm->base;',
+         '\tSint32 pos;\n\tADXCRS_Lock();\n\tcvFsSeek(stm->fh, stm->base + off, 0);\n\tpos = cvFsTell(stm->fh) - stm->base;\n\tADXCRS_Unlock();\n\treturn pos;'),
+        ('\tif (stm->size == 0) {\n\t\tstm->readBytes = 0;\n\t\tstm->startPos = 0;\n\t\tstm->stat = 3;\n\t\treturn 1;',
+         '\tADXCRS_Lock();\n\tif (stm->size == 0) {\n\t\tstm->readBytes = 0;\n\t\tstm->startPos = 0;\n\t\tstm->stat = 3;\n\t\tADXCRS_Unlock();\n\t\treturn 1;'),
+        ('\tstm->startPos = ADXSTM_Tell(stm);\n\tstm->rtryCnt = 0;\n',
+         '\tstm->startPos = ADXSTM_Tell(stm);\n\tstm->rtryCnt = 0;\n\tADXCRS_Unlock();\n'),
+        ('void ADXSTM_Stop(ADX_STM *stm)\n{\n\tstm->stat = 1;\n\tif (stm->busy == 1 && stm->fh != 0) {\n\t\tcvFsStopTr(stm->fh);\n\t\tstm->busy = 0;\n\t}\n',
+         'void ADXSTM_Stop(ADX_STM *stm)\n{\n\tADXCRS_Lock();\n\tstm->stat = 1;\n\tif (stm->busy == 1 && stm->fh != 0) {\n\t\tcvFsStopTr(stm->fh);\n\t\tstm->busy = 0;\n\t}\n\tADXCRS_Unlock();\n'),
+        ('\tif (stm == 0)\n\t\treturn;\n\tstm->stat = 1;',
+         '\tif (stm == 0)\n\t\treturn;\n\tADXCRS_Lock();\n\tstm->stat = 1;'),
+        ('\tmemset(stm, 0, sizeof(ADX_STM));\n',
+         '\tmemset(stm, 0, sizeof(ADX_STM));\n\tADXCRS_Unlock();\n'),
+    ],
+    'CRI/adx_tlk.c': [
+        ('void ADXT_Stop(ADXT adxt)\n{\n',
+         'void ADXT_Stop(ADXT adxt)\n{\n\tADXCRS_Lock();\n'),
+        ('\tADXT_StopWithoutLsc(adxt);\n}\n\n// Address: 0x0013A720',
+         '\tADXT_StopWithoutLsc(adxt);\n\tADXCRS_Unlock();\n}\n\n// Address: 0x0013A720'),
+        ('\t\tadxt_detach_func_MAYBE(adxt);\n\tif (adxt->used == 1)',
+         '\t\tadxt_detach_func_MAYBE(adxt);\n\tADXCRS_Lock();\n\tif (adxt->used == 1)'),
+        ('\t\tLSC_Destroy(adxt->lsc);\n\tADXCRS_Lock();\n',
+         '\t\tLSC_Destroy(adxt->lsc);\n'),
+    ],
+    # The forwards have the arguments and the answers they forward: without, they passed them only as long as the compiler
+    # left the registers alone.
+    'CRI/adx_rnas.c': [
+        ('extern void mwRnaInit();',
+         'extern void mwRnaInit(void);'),
+        ('extern void mwRnaFinish();',
+         'extern void mwRnaFinish(void);'),
+        ('extern void mwRnaCreate();',
+         'extern ADXRNA mwRnaCreate(SJ *sjo, Sint32 maxnch);'),
+        ('void ADXRNA_Create()\n{\n\tmwRnaCreate();',
+         'ADXRNA ADXRNA_Create(SJ *sjo, Sint32 maxnch)\n{\n\treturn mwRnaCreate(sjo, maxnch);'),
+        ('extern void mwRnaStop();',
+         'extern void mwRnaStop(ADXRNA rna);'),
+        ('void ADXRNA_Stop()\n{\n\tmwRnaStop();',
+         'void ADXRNA_Stop(ADXRNA rna)\n{\n\tmwRnaStop(rna);'),
+        ('extern void mwRnaSetTransSw();',
+         'extern void mwRnaSetTransSw(ADXRNA rna, Sint32 v);'),
+        ('void ADXRNA_SetTransSw()\n{\n\tmwRnaSetTransSw();',
+         'void ADXRNA_SetTransSw(ADXRNA rna, Sint32 v)\n{\n\tmwRnaSetTransSw(rna, v);'),
+        ('extern void mwRnaSetPlaySw();',
+         'extern void mwRnaSetPlaySw(ADXRNA rna, Sint32 v);'),
+        ('void ADXRNA_SetPlaySw()\n{\n\tmwRnaSetPlaySw();',
+         'void ADXRNA_SetPlaySw(ADXRNA rna, Sint32 v)\n{\n\tmwRnaSetPlaySw(rna, v);'),
+        ('extern void mwRnaSetNumChan();',
+         'extern void mwRnaSetNumChan(ADXRNA rna, Sint32 v);'),
+        ('void ADXRNA_SetNumChan()\n{\n\tmwRnaSetNumChan();',
+         'void ADXRNA_SetNumChan(ADXRNA rna, Sint32 v)\n{\n\tmwRnaSetNumChan(rna, v);'),
+        ('extern void mwRnaSetSfreq();',
+         'extern void mwRnaSetSfreq(ADXRNA rna, Sint32 v);'),
+        ('void ADXRNA_SetSfreq()\n{\n\tmwRnaSetSfreq();',
+         'void ADXRNA_SetSfreq(ADXRNA rna, Sint32 v)\n{\n\tmwRnaSetSfreq(rna, v);'),
+        ('extern void mwRnaSetOutVol();',
+         'extern void mwRnaSetOutVol(ADXRNA rna, Sint32 v);'),
+        ('void ADXRNA_SetOutVol()\n{\n\tmwRnaSetOutVol();',
+         'void ADXRNA_SetOutVol(ADXRNA rna, Sint32 v)\n{\n\tmwRnaSetOutVol(rna, v);'),
+        ('extern void mwRnaSetBitPerSmpl();',
+         'extern void mwRnaSetBitPerSmpl(ADXRNA rna, Sint32 v);'),
+        ('void ADXRNA_SetBitPerSmpl()\n{\n\tmwRnaSetBitPerSmpl();',
+         'void ADXRNA_SetBitPerSmpl(ADXRNA rna, Sint32 v)\n{\n\tmwRnaSetBitPerSmpl(rna, v);'),
+        ('extern void mwRnaGetTime();',
+         'extern void mwRnaGetTime(ADXRNA rna, Sint32 *ncount, Sint32 *tscale);'),
+        ('void ADXRNA_GetTime()\n{\n\tmwRnaGetTime();',
+         'void ADXRNA_GetTime(ADXRNA rna, Sint32 *ncount, Sint32 *tscale)\n{\n\tmwRnaGetTime(rna, ncount, tscale);'),
+        ('extern void mwRnaGetNumData();',
+         'extern Sint32 mwRnaGetNumData(ADXRNA rna);'),
+        ('void ADXRNA_GetNumData()\n{\n\tmwRnaGetNumData();',
+         'Sint32 ADXRNA_GetNumData(ADXRNA rna)\n{\n\treturn mwRnaGetNumData(rna);'),
+        ('extern void mwRnaExecServer();',
+         'extern void mwRnaExecServer(void);'),
+        ('void ADXRNA_ExecServer()\n{\n\tmwRnaExecServer();',
+         'void ADXRNA_ExecServer(void)\n{\n\tmwRnaExecServer();'),
+        ('extern void mwRnaSetOutPan();',
+         'extern void mwRnaSetOutPan(ADXRNA rna, Sint32 ch, Sint32 pan);'),
+        ('void ADXRNA_SetOutPan()\n{\n\tmwRnaSetOutPan();',
+         'void ADXRNA_SetOutPan(ADXRNA rna, Sint32 ch, Sint32 pan)\n{\n\tmwRnaSetOutPan(rna, ch, pan);'),
+    ],
 }
 
 # The port's own hooks in Jet2's sources: what a test needs, and the fixes
@@ -611,7 +773,11 @@ HOOKS = {
     # The versus stages' effects (effect file 5) are read with the player effects of entry 25 of g_effectPaths, which has
     # 25: on the Xbox the word after the table, g_effectPathPtcl00_MAYBE's one path. Here the two are wherever the
     # linker puts them, and the versus mode crashed loading its first stage. The same path, by its name.
+    # An enemy without effects (14, 20, 21 in g_enemyEffectFiles) releases file -1: on the Xbox the words before
+    # g_effectFileStates are zero, so nothing is loaded; here they are another table's, the shared records' counts on
+    # the Mac.
     'JSRF/Effect/EffectView.cpp': [
+        ('	if (!g_effectFileStates[id].loaded) return;', '	if (id < 0 || !g_effectFileStates[id].loaded) return;'),
         ('	strcpy(g_effectPathBuffer, g_effectPaths[id]);',
          '	extern char * g_effectPathPtcl00_MAYBE[1];\n'
          '	strcpy(g_effectPathBuffer, id == 25 ? g_effectPathPtcl00_MAYBE[0] : g_effectPaths[id]);'),

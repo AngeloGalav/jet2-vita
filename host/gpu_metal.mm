@@ -1,5 +1,5 @@
 // The graphics API on macOS: Metal 4 (gpu.h), with MetalFX's temporal scaler as the anti-aliasing of AntiAlias (in
-// place of D3D12's DLAA) and its spatial scaler for a render scale under 100% (Upscale).
+// place of DLAA) and its spatial scaler for a render scale under 100% (Upscale).
 //
 // Metal 4 as it is meant to be used: a MTL4CommandQueue, command buffers from a MTL4CommandAllocator of each frame,
 // one argument table for every draw's bindings (buffers by their GPU address, textures and samplers by their resource
@@ -1269,7 +1269,7 @@ public:
 
 	bool CanAntiAlias() override { return [MTLFXTemporalScalerDescriptor supportsMetal4FX:device]; }
 
-	// MetalFX's temporal scaler at the picture's own size: its anti-aliasing, as D3D12's DLAA
+	// MetalFX's temporal scaler at the picture's own size: its anti-aliasing, as Windows' DLAA
 	bool AntiAlias(Texture * colour, Texture * depth, Texture * motion, float jitterX, float jitterY, bool reset) override {
 		if (!colour || !depth || !motion || colour->msaa || depth->samples > 1) return false;
 		@autoreleasepool {

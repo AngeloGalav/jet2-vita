@@ -1,5 +1,5 @@
 ; HostCallOnStack(top, routine, parameter, result): runs routine(parameter) on the stack ending at top and stores what
-; it returns (x64, ml64). For the game's threads, whose stacks are below 2 GB (host/lowmem.cpp).
+; it returns (x64, ml64). For the game's threads, whose stacks are the game's memory (host/lowmem.cpp).
 
 PUBLIC HostCallOnStack
 

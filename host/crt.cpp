@@ -34,8 +34,8 @@ void _String_base::_Xran() const { HostFatal("string position out of range"); }
 
 #ifndef _WIN32
 // On the other systems a program's malloc would be every library's too, the graphics driver's among them, and all
-// of it would be in the game's 2 GB. The link gives these four names to the program's own objects only (build.py:
-// --wrap), and a block that is not in the arena is the C library's, allocated by a library and freed here.
+// of it would be among the game's blocks. The link gives these four names to the program's own objects only (build.py:
+// --wrap), and a block that is not the game's (posix/memory.cpp) is the C library's, allocated by a library and freed here.
 #include <windows.h>
 #include "p32.h"
 #define malloc __wrap_malloc
@@ -46,11 +46,7 @@ extern "C" {
 void __real_free(void * p);
 void * __real_realloc(void * p, size_t bytes);
 }
-#ifdef JET_WIDE
 static bool Foreign(void * p) { return !HostOwns(p); }
-#else
-static bool Foreign(void * p) { return (char *)p < p32_arena || (char *)p >= p32_arena + P32_ARENA_BYTES; }
-#endif
 #else
 static bool Foreign(void *) { return false; }
 #endif
@@ -62,12 +58,12 @@ __declspec(dllimport) void * __stdcall HeapAlloc(void * heap, unsigned long flag
 __declspec(dllimport) int __stdcall HeapFree(void * heap, unsigned long flags, void * p);
 __declspec(dllimport) void * __stdcall HeapCreate(unsigned long options, size_t initial, size_t maximum);
 #endif
-// Set while the renderer is made with the space below 2 GB held (host/device.cpp): what is allocated then is the
+// Set while the renderer is made with the space below 4 GB held (host/device.cpp): what is allocated then is the
 // host's and the graphics driver's own, and comes from the process's heap, wherever that is.
 volatile long g_hostHoldingLow;
 }
 
-// The heap of everything the game may be handed is below 2 GB (host/lowmem.cpp).
+// The heap of everything the game may be handed is above 4 GB (host/lowmem.cpp).
 extern "C" void * HostLowHeapAlloc(size_t bytes, void ** heap);
 
 // In front of every block: what HeapAlloc returned, the size asked for and a mark of ours.
@@ -82,7 +78,7 @@ constexpr unsigned MARK_PROCESS = 0x50366C41;   // of the process's heap (see g_
 constexpr unsigned MARK_WATCHED = 0x57366C41;   // a block of its own, write-watched (watch.cpp)
 constexpr size_t LARGE = 256 * 1024;   // smaller ones come and go too often for a block each
 
-#if defined(_WIN32) && defined(JET_WIDE)
+#ifdef _WIN32
 // JSRF_GUARD=1, to find a write past the end of a block: every block has pages of its own and ends against a page
 // that is only reserved, so the write that runs off its end faults where it is made, not later in the heap's checks
 // (c0000374). Slow, and each block takes 64 KB of address space; the game's memory is above 4 GB, where there is room.
@@ -162,7 +158,7 @@ void __cdecl free(void * p) {
 	if (header->mark == MARK || header->mark == MARK_WATCHED || header->mark == MARK_PROCESS || header->mark == MARK_GUARD)
 		WideBlockFreed(p, header->bytes);
 #endif
-#if defined(_WIN32) && defined(JET_WIDE)
+#ifdef _WIN32
 	if (header->mark == MARK_GUARD) {
 		header->mark = 0;
 		VirtualFree(header->raw, 0, 0x8000 /* MEM_RELEASE */);

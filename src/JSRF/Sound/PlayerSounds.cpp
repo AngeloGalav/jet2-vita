@@ -415,7 +415,7 @@ void CPlayer::UpdateWallrideState() {
 	int kind = FindPriorityContact(&first, &second);
 	angle = 0;
 	int turn = MoveWallRide(&angle);
-	if (g_wallrideContactHandlers[kind] != NULL && (this->*g_wallrideContactHandlers[kind])(first, second)) {
+	if (g_wallrideContactHandlers[kind] != NULL && (this->*g_wallrideContactHandlers[kind])(first, *(float *)&second)) {
 		return;
 	}
 	if (g_wallrideMoveResultHandlers[turn] != NULL) {

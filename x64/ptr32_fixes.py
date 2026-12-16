@@ -1,5 +1,5 @@
 """Line edits for the 32-bit pointer members of the x64 build (tools/x64rewrite.py), by file: each old line
-must be in the file once. Proposed by tools/ptr32fix.py from the compiler's errors, and reviewed."""
+must be in the file once."""
 
 FIXES = {
     'JSRF/Actor/CAimingWalker.cpp': [

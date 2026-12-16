@@ -20,8 +20,8 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 - **The Xbox sound chip, emulated.** The game's own DSP effects program runs on a DSP56300 interpreter.
 - **HDR**
 - **DLAA** (DLSS 4), 8x MSAA, 200% supersampling
-- **DirectX 11, DirectX 12, Vulkan**, and **Metal** on macOS
-- **4x draw distance**, any resolution, widescreen
+- **Vulkan** on Windows and Linux, and **Metal** on macOS
+- **2x draw distance**, any resolution, widescreen
 - **HD font, HUD and menus**, redrawn from the original pixels
 - **Custom music.** Your own songs play on the radio.
 - **Every disc.** USA, Europe, Japan, both Sega GT 2002 double packs.

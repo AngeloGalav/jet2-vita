@@ -2406,7 +2406,7 @@ static __forceinline void stepEnd7F(EventEntity * actor, int next) {
 // original shares between them.
 void CEventPlayer::StepModelState(UINT entityIndex) {
 	EventEntity * actor = this->entities[entityIndex];
-	int next;
+	int next = (int)entityIndex;   // what the Xbox reads for a mode other than 0-3
 	if (actor->pathValue == 0) {
 		next = 1;
 	}
@@ -2587,7 +2587,7 @@ void CEventPlayer::StepPlayerActor(UINT entityIndex) {
 				actor->player->SetPose((Motion *)this->data->resources[actor->resource], 0.0f, actor->resourceFrame);
 				return;
 			}
-			Progress * file;
+			Progress * file = NULL;   // the Xbox has the last FileGet's NULL here
 			if (FileGet(eFILETYPE_CURRENT_PLAYER, actor->characterId, 0, 0) != NULL) {
 				file = (Progress *)FileGet(eFILETYPE_CURRENT_PLAYER, actor->characterId, 0, 0);
 			} else if (FileGet(eFILETYPE_PLAYER, actor->characterId, 0, 0) != NULL) {

@@ -1,9 +1,7 @@
-// The game's memory and the program's start, on the systems that are not Windows (there: lowmem.cpp and p32.cpp).
+// The game's memory and the program's start, on the systems that are not Windows (there: lowmem.cpp).
 //
-// The game's 32-bit pointers are offsets from two bases (p32.h): the arena and the program's image. The arena is
-// 2 GB of address space reserved when the program starts, wherever the system puts it. Everything the game may be
-// handed is allocated in it: its VirtualAlloc, its heap (crt.cpp's malloc), its threads' stacks (kernel.cpp) and the
-// stack its main runs on.
+// Everything the game may be handed is allocated here, so that it can be told from the libraries' memory (HostOwns):
+// its VirtualAlloc, its heap (crt.cpp's malloc) and its threads' stacks (kernel.cpp). "The arena" below is all of it.
 #include <windows.h>
 #include <errno.h>
 #include <pthread.h>
@@ -22,9 +20,7 @@
 void WideBlockFreed(void * block, size_t size);
 
 extern "C" {
-char * p32_arena;
-char * p32_image;
-uint64_t p32_image_bytes;
+char * g_image;   // where the program is loaded (log.cpp)
 void KernelCritical(int change);   // kernel.cpp
 // the C library's own heap: the program's malloc and free are crt.cpp's (build.py links with --wrap)
 void * __real_malloc(size_t bytes);
@@ -36,12 +32,10 @@ namespace {
 
 // ---- the arena's pages -----------------------------------------------------------------------------------------------
 //
-// The arena is handed out in runs of 64 KB pieces, as Windows hands out address space. The first piece is never
-// used: an offset below 64 KB is a number, not a pointer (p32.h).
+// Memory is handed out in runs of 64 KB pieces, as Windows hands out address space.
 
 const size_t PIECE = 0x10000;
-#ifdef JET_WIDE
-// The build with native pointers (build.py's own, JET_WIDE): no arena. Each run of pieces is a mapping of its own, wherever the
+// Each run of pieces is a mapping of its own, wherever the
 // system puts it (above 4 GB, from the top of the address space down). Which pieces are the game's is two bitmaps
 // over the 47 bits of address (mapped when first used): one bit a piece that is taken, one at each run's first.
 const uint64_t PIECES = 1ull << (47 - 16);
@@ -57,13 +51,6 @@ void SetBits(uint8_t * map, uint64_t piece, uint64_t count, bool on) {
 		else __atomic_fetch_and(&map[i >> 3], (uint8_t)~(1u << (i & 7)), __ATOMIC_RELAXED);
 	}
 }
-#else
-const uint32_t PIECES = (uint32_t)(P32_ARENA_BYTES / PIECE);
-uint32_t s_run[PIECES];     // at a run's first piece, its length in pieces
-uint8_t s_taken[PIECES];
-uint32_t s_from = 1;        // where the search starts
-pthread_mutex_t s_pagesLock = PTHREAD_MUTEX_INITIALIZER;
-#endif
 
 struct Locked {
 	pthread_mutex_t * lock;
@@ -77,7 +64,6 @@ struct Locked {
 	}
 };
 
-#ifdef JET_WIDE
 void Reserve() {
 	if (s_first) return;
 	const size_t BYTES = (size_t)PIECES / 8;
@@ -151,51 +137,8 @@ void * TakePages(size_t bytes) {
 	Note(base, size);   // (said outside the locks: logging may allocate)
 	return base;
 }
-#else
-void Reserve() {
-	if (p32_arena) return;
-	void * arena = mmap(nullptr, P32_ARENA_BYTES, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-	if (arena == MAP_FAILED) {
-		fprintf(stderr, "no room for the game's 2 GB of address space (%d)\n", errno);
-		_exit(3);
-	}
-	p32_arena = (char *)arena;
-}
-
-bool InArena(const void * address) { return (const char *)address >= p32_arena && (const char *)address < p32_arena + P32_ARENA_BYTES; }
-
-size_t RunBytes(const void * base) { return InArena(base) ? (size_t)s_run[((const char *)base - p32_arena) / PIECE] * PIECE : 0; }
-
-void * TakePages(size_t bytes) {
-	uint32_t count = (uint32_t)((bytes + PIECE - 1) / PIECE);
-	if (!count || count >= PIECES) return nullptr;
-	Locked locked(&s_pagesLock);
-	Reserve();
-	for (int pass = 0; pass < 2; pass++) {
-		uint32_t free = 0;
-		for (uint32_t i = pass ? 1 : s_from; i < PIECES; i++) {
-			free = s_taken[i] ? 0 : free + 1;
-			if (free < count) continue;
-			uint32_t first = i + 1 - count;
-			memset(s_taken + first, 1, count);
-			s_run[first] = count;
-			s_from = i + 1 < PIECES ? i + 1 : 1;
-			char * base = p32_arena + (size_t)first * PIECE;
-			if (mprotect(base, (size_t)count * PIECE, PROT_READ | PROT_WRITE)) {
-				memset(s_taken + first, 0, count);
-				s_run[first] = 0;
-				return nullptr;
-			}
-			return base;
-		}
-	}
-	return nullptr;
-}
-
-#endif
 
 // The pages go back to the system, and are zeros when the address space is handed out again.
-#ifdef JET_WIDE
 bool GivePages(void * base) {
 	Locked locked(&s_pagesLock);
 	size_t bytes = RunBytes(base);
@@ -206,19 +149,6 @@ bool GivePages(void * base) {
 	munmap(base, bytes);
 	return true;
 }
-#else
-bool GivePages(void * base) {
-	Locked locked(&s_pagesLock);
-	size_t first = ((char *)base - p32_arena) / PIECE;
-	if (!InArena(base) || ((char *)base - p32_arena) % PIECE || !s_run[first]) return false;
-	uint32_t count = s_run[first];
-	mmap(base, (size_t)count * PIECE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
-	memset(s_taken + first, 0, count);
-	s_run[first] = 0;
-	if (first < s_from) s_from = (uint32_t)first;
-	return true;
-}
-#endif
 
 // ---- the arena's heap --------------------------------------------------------------------------------------------------
 //
@@ -391,11 +321,7 @@ BOOL VirtualProtect(void * address, SIZE_T bytes, DWORD protect, DWORD * old) {
 }
 
 static bool Mapped(const void * address) {
-#ifdef JET_WIDE
 	if (InArena(address)) return true;
-#else
-	if (InArena(address)) return s_taken[((const char *)address - p32_arena) / PIECE] != 0;
-#endif
 	void * page = (void *)((uintptr_t)address & ~(uintptr_t)4095);
 #ifdef __APPLE__
 	char in;
@@ -443,96 +369,20 @@ void GetSystemInfo(SYSTEM_INFO * information) {
 	information->dwAllocationGranularity = (DWORD)PIECE;
 }
 
-// ---- the 32-bit pointers' runtime (p32.h; p32.cpp on Windows) --------------------------------------------------------
-
-static void Trace(const char * what) {
-#if defined(__GLIBC__) || defined(__APPLE__)
-	void * frames[12];
-	int got = backtrace(frames, 12);
-	// as the program's symbols have them: the image is loaded elsewhere each run
-	for (int i = 1; i < got; i++) HostLog("p32:   from %p (%s)", (void *)((char *)frames[i] - p32_image), what);
-#endif
 }
 
-// A pointer the game put in 32 bits that is in neither the arena nor the image: something it was handed that the
-// host allocated elsewhere. The first of each are logged; the low 32 bits go on, which are wrong.
-uint32_t p32_bad(void * pointer) {
-	static volatile LONG count;
-	if (InterlockedIncrement(&count) <= 32) {
-		HostLog("p32: %p is outside the arena and the image", pointer);
-		Trace("image offset");
-	}
-	return (uint32_t)(uintptr_t)pointer;
-}
-
-// A 64-bit integer cast to a pointer (p32pass calls this for each such cast it cannot see the source of). A number
-// from 64 KB to 4 GB that is the address of nothing is 32 bits of the game's that were widened as a number: it is
-// decoded.
-void * p32_wide(uint64_t value) {
-	if (value - 0x10000 >= 0xFFFF0000ull) return (void *)value;
-	if ((char *)value >= p32_image && (char *)value < p32_image + p32_image_bytes) return (void *)value;
-	if (InArena((void *)value)) return (void *)value;
-	static volatile LONG count;
-	if (InterlockedIncrement(&count) <= 64) {
-		HostLog("p32: the number %08x was cast to a pointer", (unsigned)value);
-		Trace("image offset");
-	}
-	return P32Decode((uint32_t)value);
-}
-
-}
-
-// The records of the static tables' 32-bit pointers (p32pass's p32.fixups of every unit) and the game's static
-// constructors (its p32.constructors), each a section the linker gives the bounds of.
+// Where the program is loaded, for the crash log's offsets (log.cpp); set before any constructor of the program's, with
+// the maps of the memory, so that the constructors can allocate.
 #ifdef __APPLE__
-extern const void * const s_fixupsFirst[] __asm("section$start$__DATA$__p32fix");
-extern const void * const s_fixupsLast[] __asm("section$end$__DATA$__p32fix");
-extern void (* const s_constructorsFirst[])() __asm("section$start$__DATA$__p32init");
-extern void (* const s_constructorsLast[])() __asm("section$end$__DATA$__p32init");
 extern "C" const char s_imageFirst __asm("__mh_execute_header");
 #else
-extern "C" {
-#ifndef JET_WIDE
-extern const void * const __start_p32fix[], * const __stop_p32fix[];
-extern void (* const __start_p32init[])(), (* const __stop_p32init[])();
+extern "C" const char __executable_start;
+#define s_imageFirst __executable_start
 #endif
-extern const char __executable_start, _end;
-}
-#ifndef JET_WIDE
-#define s_fixupsFirst __start_p32fix
-#define s_fixupsLast __stop_p32fix
-#define s_constructorsFirst __start_p32init
-#define s_constructorsLast __stop_p32init
-#endif
-#endif
-
-// Before any constructor of the program's: the bases are set and the tables' pointers filled in, so the host's own
-// constructors can allocate and the game's code can run.
 __attribute__((constructor(101))) static void Bases() {
-	{
-		Locked locked(&s_pagesLock);
-		Reserve();
-	}
-#ifdef JET_WIDE
-#ifdef __APPLE__
-	p32_image = (char *)&s_imageFirst;   // (for the crash log's offsets)
-	p32_image_bytes = 0x7FFF0000;
-#else
-	p32_image = (char *)&__executable_start;   // (for the crash log's offsets)
-	p32_image_bytes = (uint64_t)(&_end - &__executable_start);
-#endif
-	return;
-#endif
-#ifdef __APPLE__
-	p32_image = (char *)&s_imageFirst;
-	p32_image_bytes = 0x7FFF0000;   // the image's segments follow its header
-#else
-	p32_image = (char *)&__executable_start;
-	p32_image_bytes = (uint64_t)(&_end - &__executable_start);
-#endif
-#ifndef JET_WIDE
-	for (const void * const * at = s_fixupsFirst; at + 1 < s_fixupsLast; at += 2) *(uint32_t *)at[0] = P32Encode(at[1]);
-#endif
+	Locked locked(&s_pagesLock);
+	Reserve();
+	g_image = (char *)&s_imageFirst;
 }
 
 int game_main();   // the game's main (x64/include/posix.h)
@@ -582,23 +432,6 @@ _HostCallOnStack:
 )");
 #endif
 
-#ifdef JET_WIDE
 // The game's constructors are the program's own (no section of them), run before main; main runs the game on the
 // thread's own stack
 int main() { return game_main(); }
-#else
-static DWORD Game(void *) {
-	for (void (* const * constructor)() = s_constructorsFirst; constructor < s_constructorsLast; constructor++) (*constructor)();
-	return (DWORD)game_main();
-}
-
-// The game's constructors and its main run on a stack in the arena: the game keeps pointers to what is on its stack.
-int main() {
-	const size_t STACK_BYTES = 1 << 20;
-	char * stack = (char *)TakePages(STACK_BYTES);
-	if (!stack) return 3;
-	DWORD result = 0;
-	HostCallOnStack(stack + STACK_BYTES - 64, Game, nullptr, &result);
-	return (int)result;
-}
-#endif

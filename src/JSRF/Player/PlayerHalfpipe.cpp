@@ -202,7 +202,7 @@ void CPlayer::UpdateHalfpipeAirState() {
 	UINT buttons = (BYTE)getInputMask_MAYBE();
 	int angle = 0;
 	int turn = MovePipeAir(&angle, buttons >> 4 & 1);
-	if (g_halfpipeAirContactMethods[kind] != NULL && (this->*g_halfpipeAirContactMethods[kind])(first, second)) {
+	if (g_halfpipeAirContactMethods[kind] != NULL && (this->*g_halfpipeAirContactMethods[kind])(first, *(float *)&second)) {
 		return;
 	}
 	if (g_halfpipeTurnMethods[turn] != NULL) {
