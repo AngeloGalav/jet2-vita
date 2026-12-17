@@ -9,7 +9,7 @@ float g_playerStep = 1.0f;
 BOOL  g_playerFrame = TRUE;
 BOOL  g_playerEveryTick = TRUE;
 
-static PlayerTickState s_states[16];
+static PlayerTickState s_states[48];   // more than the game has places for players (32): one that lost its own had its trail drawn from the map's middle
 static UINT s_next;
 float g_cameraRest[4][8];
 

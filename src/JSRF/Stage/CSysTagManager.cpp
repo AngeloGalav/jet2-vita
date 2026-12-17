@@ -512,7 +512,8 @@ void Tag::Exec0Default() {
 		CSysTagManagerChild * other;
 		if (g_frame) {
 			// port: in an online game a mark another player sprayed is there to spray over, as an empty one is
-			BOOL shared = NetGraffitiShared();
+			// (not a save point's tag, type 5: NetGraffiti.cpp leaves those each player's own)
+			BOOL shared = NetGraffitiShared() && this->mssnDatData1->type != 5;
 			for (i = 0; i < total; i++) {
 				if ((tag->frontTagState & (7 << i * 3)) == (7 << i * 3)) {
 					break;

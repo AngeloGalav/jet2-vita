@@ -14,6 +14,7 @@ void PauseSettingsShow();
 #include <stdio.h>
 BOOL PauseTitleOffered();
 extern char ** g_uncoveredMenuTexts[5];
+extern void HostGameEvent(const char * format, ...);   // host/log.cpp
 
 
 // Address: 0x00078B50
@@ -58,6 +59,7 @@ BOOL SpawnMenuFromFlags(CActBase * lpParent, DWORD missionId) {
 void CPauseScreen::SelectItem() {
 	SXboxSaveInfoHeader headers[9];
 	int i;
+	HostGameEvent("pause menu (mode %d): select on page %d, item %d", this->mode, this->page, this->pages[this->page].selection);   // port: the flight recorder
 	switch (this->page) {
 	case 6:
 		this->page = 0;
@@ -140,6 +142,7 @@ void CPauseScreen::SelectItem() {
 // Status: matching
 // Back (B or back).
 void CPauseScreen::GoBack() {
+	HostGameEvent("pause menu (mode %d): back from page %d", this->mode, this->page);   // port: the flight recorder
 	switch (this->page) {
 	case 0:
 		this->SetPageChildren(0, FALSE);

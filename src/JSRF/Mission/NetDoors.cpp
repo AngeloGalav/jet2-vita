@@ -12,8 +12,11 @@ Street: the wall nobody sees in front of them is taken out, and the road's floor
 while the screen fades (NetDoorsStage). Only online: the story's Garage is as it was. */
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include "CMission.hpp"
+#include "../Files/WideMission.hpp"
+#include "../Event/PlayerCameraModes.hpp"
 #include "RacePathManager.hpp"
 #include "../Event/Action.hpp"
 #include "../Event/CEventCamera.hpp"
@@ -32,9 +35,14 @@ static const UINT CHAPTER = 9, GARAGE = 0, SHOWA_PARK = 81, EXPO_TRACK = 82, SEW
                   TSUZURA_PARK = 86;   // (not 85: the world's stages that one can begin in are the multiples of 5)
 
 // The arenas: their number in chapter 9, and the versus mission whose stage and places they have
+// The races' tracks (host/netwire.h's RACES has their numbers too): the six of the versus game's City Rush, the world's
+// own Dogenzaka Hill for the story's race down it (its file has the race's line and path), and the Test Runs' Jet Dashes
 static const struct { UINT mission, chapter, versus; } s_arenas[] = {
 	{ SHOWA_PARK, 24, 0 }, { RADEN_PARK, 24, 10 }, { TSUZURA_PARK, 24, 20 }, { EXPO_TRACK, 20, 10 }, { SEWAGE_TRACK, 20, 20 },
+	{ 87, 20, 0 }, { 88, 20, 30 }, { 89, 20, 40 }, { 91, 20, 50 }, { 92, 9, 21 }, { 93, 32, 12 }, { 98, 32, 22 }, { 99, 32, 31 },
+	{ 79, 32, 33 },
 };
+extern "C" int HostNetTrack(int mission);   // host/online.cpp
 
 // The doors, each as the disc's own exits are. All is told from a point on the floor of the opening for one who faces
 // out through it (0 is +z, 0x4000 +x): ahead is out. The name comes up on the blue band from `name` on, within `half` to
@@ -166,7 +174,7 @@ void NetDoorsMission(MissionBin * bin, UINT missionId) {
 	int arena = ArenaOf(missionId);
 	if (arena >= 0) {
 		// (an arena's own: the mission left and the one gone to are both there for a moment)
-		static Cmd starts[ARENAS][16], listens[ARENAS][1], blocks[ARENAS][1];
+		static Cmd starts[ARENAS][64], listens[ARENAS][1], blocks[ARENAS][1];
 		Cmd * start = starts[arena], * listen = listens[arena], * block = blocks[arena];
 		UINT count = 0;
 		int music = -1;
@@ -187,6 +195,13 @@ void NetDoorsMission(MissionBin * bin, UINT missionId) {
 		for (UINT i = 0; i < bin->pickupLists.count && count < 12; i++) {
 			Command(start[count], CMD_SPAWNPICKUPS);
 			start[count++].args[0].i = (int)i;
+		}
+		// the stage's own ways: the planes that take one from a part of it to the next (Dogenzaka Hill's two halves, the
+		// sewers' drops) and the places one who fell off is put back at. Without them a track in such a stage ends in
+		// a fall with no bottom
+		for (UINT i = 0; i < bin->immediateCmds.count && count < 56; i++) {
+			Cmd * cmd = (Cmd *)bin->immediateCmds.offset.p + i;
+			if (cmd->header.opcode == CMD_CREATEPLANEREGION || cmd->header.opcode == CMD_CREATEDEATHWARP || cmd->header.opcode == 124) start[count++] = *cmd;   // 124: a teleporter
 		}
 		// its door: the one place more, and the regions (the versus missions have none of their own)
 		static Coordinates places[ARENAS][ARENA_PLACE + 1];
@@ -216,7 +231,10 @@ void NetDoorsMission(MissionBin * bin, UINT missionId) {
 		bin->missionFlags[0] = 0xBF703100;
 		bin->missionFlags[1] = 0x20000000;
 		bin->missionFlags[2] = 0x98000000;
-		bin->missionFlags[3] = bin->missionFlags[4] = 0;
+		bin->missionFlags[3] = 0;
+		// (no lens flare, as in the versus race itself: its file has not the sun's pictures that a stage of the world's
+		// has, and the flare drew as a white box across Chuo Street)
+		bin->missionFlags[4] = 0x400;
 		bin->global19FValue_MAYBE = 0;
 		bin->multipleControllers = FALSE;
 		bin->professorKMode = 1;
@@ -278,19 +296,24 @@ static BOOL IsFence(const CollisionModel & model, const CollisionTriangle & tria
 // lower right, lower left (a vertex of a stage's collision is 16 bytes)
 static void Alley(CollisionModel & model) {
 	static const float X = 438.16f, FAR_X = 1000.0f, HIGH = 51.38f, SIDE = 199.81f, POST = 229.8f, END = 441.74f;
+	static const float STRIP = 372.0f;   // where the strip at the left ends: the front of the green house across it
 	static const float HOUSE_X = 452.9f, HOUSE = 215.9f, NARROW = 207.2f;   // the house at its left: its corner, and how near it comes
-	static float vertices[20][4] = {
+	// Left of the opening, between the fence's wall and the house's side, there was nothing: one who turned that way
+	// fell out of the world. That strip has a floor too, the house's side goes on along it, and a wall ends it
+	static float vertices[28][4] = {
 		{ X, HIGH, END }, { X, HIGH, POST }, { X, 0.0f, POST }, { X, 0.0f, END },
 		{ X, 0.0f, POST }, { FAR_X, 0.0f, POST }, { FAR_X, 0.0f, SIDE }, { X, 0.0f, SIDE },
 		{ HOUSE_X, HIGH, HOUSE }, { FAR_X, HIGH, NARROW }, { FAR_X, 0.0f, NARROW }, { HOUSE_X, 0.0f, HOUSE },
 		{ FAR_X, HIGH, SIDE }, { X, HIGH, SIDE }, { X, 0.0f, SIDE }, { FAR_X, 0.0f, SIDE },
-		{ HOUSE_X, HIGH, POST }, { HOUSE_X, HIGH, HOUSE }, { HOUSE_X, 0.0f, HOUSE }, { HOUSE_X, 0.0f, POST },
+		{ HOUSE_X, HIGH, STRIP }, { HOUSE_X, HIGH, HOUSE }, { HOUSE_X, 0.0f, HOUSE }, { HOUSE_X, 0.0f, STRIP },
+		{ X, 0.0f, STRIP }, { HOUSE_X, 0.0f, STRIP }, { HOUSE_X, 0.0f, POST }, { X, 0.0f, POST },
+		{ X, HIGH, STRIP }, { HOUSE_X, HIGH, STRIP }, { HOUSE_X, 0.0f, STRIP }, { X, 0.0f, STRIP },
 	};
-	static CollisionTriangle triangles[10];
-	for (UINT t = 0; t < 10; t++) {
+	static CollisionTriangle triangles[14];
+	for (UINT t = 0; t < 14; t++) {
 		UINT v = t / 2 * 4, corner[3] = { v, v + 1 + (t & 1 ? 0 : 1), v + 2 + (t & 1 ? 0 : 1) };
 		// what it is (a floor, a wall), and which of its corners have its least and greatest x, y and z (RunQueries)
-		UINT flags = t / 2 == 1 ? 1 : 4;
+		UINT flags = t / 2 == 1 || t / 2 == 5 ? 1 : 4;
 		for (int axis = 0; axis < 3; axis++) {
 			UINT least = 0, most = 0;
 			for (UINT k = 1; k < 3; k++) {
@@ -305,9 +328,9 @@ static void Alley(CollisionModel & model) {
 	memset(model.transform, 0, sizeof model.transform);
 	model.transform[0] = model.transform[5] = model.transform[10] = model.transform[15] = 1.0f;
 	model.vertices = (D3DVECTOR *)vertices;
-	model.vertexCnt = 20;
+	model.vertexCnt = 28;
 	model.triangles = triangles;
-	model.triangleCnt = 10;
+	model.triangleCnt = 14;
 	model.bounds.min.x = X;
 	model.bounds.min.y = 0.0f;
 	model.bounds.min.z = SIDE;
@@ -760,9 +783,35 @@ void NetDoorsName(int kind, float alpha) {
 }
 
 // Whether this game's player is on a race's track, which only a race leads to
+// The route of one of the game's own racers over the track this game is on (Player/NetGhost.cpp makes them), or NULL
+// when the track has none. A City Rush's is not in its own file, whose one route is for a player who is done: it
+// is the second route of the file of the same race against the game (chapter 21), which is read for it and kept. The race
+// down Dogenzaka Hill has three, one for each of the three it is run against.
+extern "C" void * HostDiscFileWhole(const char * name, unsigned * size);   // host/files.cpp
+void * NetDoorsRivalRoute(int index) {
+	CMission * mission = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
+	int arena = mission != NULL ? ArenaOf(mission->missionId) : -1;
+	if (arena < 0) return NULL;
+	if (s_arenas[arena].chapter != 20) {
+		UINT count = mission->layout->playerPaths.count;
+		return s_arenas[arena].chapter == 9 && count > 0 ? (Route *)mission->layout->playerPaths.offset.p + index % count : NULL;
+	}
+	static MissionBin * against[ARENAS];
+	static BOOL tried[ARENAS];
+	if (!tried[arena]) {
+		tried[arena] = TRUE;
+		char path[64];
+		sprintf(path, "D:\\Media\\Mission\\mssn21%02u.bin", s_arenas[arena].versus);
+		void * block = HostDiscFileWhole(path, NULL);
+		against[arena] = block != NULL ? WideLoadMission(block) : NULL;
+		HostLog("doors: the game's own racer of this track has %s", against[arena] != NULL && against[arena]->playerPaths.count > 1 ? "its route" : "no route");
+	}
+	MissionBin * bin = against[arena];
+	return bin != NULL && bin->playerPaths.count > 1 ? (Route *)bin->playerPaths.offset.p + 1 : NULL;
+}
+
 BOOL NetDoorsOnTrack() {
 	CMission * mission = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
 	if (mission == NULL || mission->missionId >> 16 != CHAPTER) return FALSE;
-	UINT number = NumberOf(mission->missionId);
-	return number == EXPO_TRACK || number == SEWAGE_TRACK;
+	return HostNetTrack((int)NumberOf(mission->missionId));
 }

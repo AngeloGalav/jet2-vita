@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.9.4 (2026-12-17)
+
+- **Fixed:** changing character from the pause menu at a save point could crash the game, online and off.
+- **Eleven races online:** **/race** now has every race in the game, not two. The six City Rush tracks (**expo**, **sewage**, **stadium**, **chuo**, **bottom**, **highway**), the story's race down Dogenzaka Hill (**dogenzaka**) and the Test Runs' Jet Dashes (**dogenzakadash**, **kibogaoka**, **dino**, **highwaydash**): each is one lap, or once from start to finish. **/race** alone takes any of them.
+- **The game's own racers:** a race with fewer than four players is filled with the game's own CPU racers, the ones its versus races are run against. **/race 20**, or **/race chuo 20**, makes it twenty racers instead of four (up to 29). They are real players in the game: they take the route the game made for them, pick up items, throw bombs and go down when hit. One racer's game runs them (the one with the best connection; another takes over if that player leaves) and everyone in the race sees the same ones. They replace the recorded bots in races.
+- **Items work in online races:** an item or a can that one player takes is gone for the others too, a mine one player lays is there for everyone, and a bomb or a mine that goes off at another player knocks that player down.
+- **Smoother players:** other players and the bots of the world are now drawn where they were when they moved, not when the news of it happened to arrive, and the bots move between the recorded steps of their paths. The stutter of the free roam bots is gone.
+- **Your graffiti, by gang:** the first time you go online in a gang you get a random graffiti of that gang for each size, so the walls aren't all the same one. What you pick after that is kept for that gang, and each gang remembers its own.
+- **Save points are yours:** online, another player can no longer spray over your save point.
+- **Fixed:** the gangs' scores in the corner no longer lie over the health gauge and the cans, and past the fence to Tsuzura Park in the Garage, turning left no longer drops you out of the world.
+- **A crash log has everything:** the `-crashed` log now holds what the game and the player were doing in the seconds before, and the whole run's recording, so one file is enough to play a crash again.
+
 ## v0.9.3 (2026-12-16)
 
 - **Fixed:** going from one area to another could crash the game or leave it loading forever. It happened mostly online, going into the parks and to the race tracks.

@@ -249,6 +249,7 @@ void PickupList::Exec0Default() {
 // are separate blocks, as in the original. The hide timer is a switch with
 // case 5 first: the original tests type <= 1, then lays out case 5 before
 // cases 0-1 and the default, which an if/else-if chain does not produce.
+void NetItemTaken(PickupList * list, UINT item);
 void PickupList::Exec1Default() {
 	for (UINT i = 0; i < this->count; i++) {
 		if (this->allocatedPickups[i].visible) {
@@ -275,6 +276,7 @@ void PickupList::Exec1Default() {
 			}
 
 			if (g_frame && this->allocatedPickups[i].drawn && this->allocatedPickups[i].query.results != NULL) {
+				NetItemTaken(this, i);   // PC port: the others in an online race lose it too (Mission/NetItems.cpp)
 				switch (this->allocatedPickups[i].type) {
 					case 5:
 						this->allocatedPickups[i].hideFrames = 120;

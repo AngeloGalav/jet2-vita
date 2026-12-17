@@ -1,7 +1,7 @@
 /* JSRF PC port: what the online game shows of the gangs' war over the world (host/netwire.h has the gangs, whose
 graffiti is whose and how many marks there are; Graffiti/NetGraffiti.cpp is the war itself).
 
-NetGangHud, in play: in the upper right corner each gang, how much of the world it holds and how much of the stage this
+NetGangHud, in play: at the right, under the health gauge and the cans, each gang, how much of the world it holds and how much of the stage this
 player is in, this player's own gang lit. NetGangMenu, in the Garage's graffiti menu: on the board's 28 cells their
 gang's are in its colour and the other gangs' dark, which are not theirs to pick, and whose the one under the cursor is. */
 
@@ -27,8 +27,9 @@ int NetGraffitiKey(UINT stageID, UINT tagIndex);
 BOOL NetGraffitiLocked(int tag);
 BOOL NetDoorsOnTrack();   // Mission/NetDoors.cpp
 
-static const float HUD_SCALE = 0.45f, HUD_TOP = 24.0f, HUD_ROW = 15.0f;
-static const float HUD_STAGE = 630.0f, HUD_WORLD = 588.0f, HUD_NAME = 548.0f;   // the columns' right edges: the health gauge and the cans end at 482
+// Under the health gauge and the cans, which have the corner itself (the gauge's foot is at 60, the cans' at 106)
+static const float HUD_SCALE = 0.45f, HUD_TOP = 114.0f, HUD_ROW = 15.0f;
+static const float HUD_STAGE = 630.0f, HUD_WORLD = 588.0f, HUD_NAME = 548.0f;   // the columns' right edges
 
 // A text that ends at x, with its shadow: the sky and the walls behind it are of any colour
 static void TextEndingAt(float x, float y, DWORD colour, char * text) {

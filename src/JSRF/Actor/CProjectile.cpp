@@ -95,6 +95,12 @@ CProjectile::~CProjectile() {
 	}
 }
 
+// PC port: what the online game does with a projectile (Mission/NetItems.cpp)
+void NetItemFlies(CProjectile * projectile);
+void NetItemBlast(CProjectile * projectile);
+void NetItemGone(CProjectile * projectile);
+void NetItemMine(const D3DVECTOR * at);
+
 // Address: 0x000864E0
 // Status: matching
 void CProjectile::Exec0Default() {
@@ -102,8 +108,10 @@ void CProjectile::Exec0Default() {
 	switch (this->state) {
 	case 0:
 		this->UpdateFlight();
+		NetItemFlies(this);
 		return;
 	case 1:
+		NetItemBlast(this);
 		this->state = 2;
 		this->stateFrames = 0;
 		PushMatrix();
@@ -126,6 +134,7 @@ void CProjectile::Exec0Default() {
 		}
 		break;
 	case 3:
+		NetItemGone(this);
 		this->SetDelete(this);
 		this->SetDeleteChild(this->m_lpChild);
 		break;
@@ -451,6 +460,7 @@ void ThrowProjectile(D3DVECTOR * position, D3DVECTOR * direction, int target, in
 		switch (kind) {
 		case 0:
 			new CMine(mission, eACTID_NOTINDEXED, eACTFLAG_NONE, position, direction);
+			NetItemMine(position);
 			break;
 		case 1: {
 			CPlayer * player = (CPlayer *)g_lpActMan->GetAction((eACTID)target);

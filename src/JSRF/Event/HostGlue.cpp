@@ -64,3 +64,27 @@ extern "C" void HostNewGameSave(void) {
 	g_SaveData.Reset();
 	g_SaveData.ResetSelectedTags();
 }
+
+// The flight recorder (host/log.cpp): the game's state for a crash's report and F12's, a line at a time: every global
+// that is not zero and every action that has an id.
+#include <stdio.h>
+extern "C" void HostGameState(void (*put)(const char * line)) {
+	if (!g_lpActMan) return;
+	char line[160];
+	int used = 0;
+	put("the game's globals that are not zero (number=value, hex):");
+	for (int g = 0; g < GLOBAL_CNT; g++) {
+		DWORD value = g_lpActMan->GetGlobal((eGLOBAL)g);
+		if (!value) continue;
+		used += snprintf(line + used, sizeof line - used, " %x=%lx", g, (unsigned long)value);
+		if (used > 120) put(line), used = 0;
+	}
+	if (used) put(line), used = 0;
+	put("the actions with an id (hex):");
+	for (int id = 0; id < eACTID_CNT; id++) {
+		if (!g_lpActMan->GetAction((eACTID)id)) continue;
+		used += snprintf(line + used, sizeof line - used, " %x", id);
+		if (used > 120) put(line), used = 0;
+	}
+	if (used) put(line);
+}

@@ -89,6 +89,8 @@ struct UnusedObject_MAYBE {
 	~UnusedObject_MAYBE() { }
 };
 
+extern void HostLog(const char * format, ...);
+
 // Address: 0x0018ADC0
 // Status: matching
 // Symbol: _$E1
@@ -324,6 +326,10 @@ static void UpdateFlare(CLensFlare * flare, BOOL frame) {
 		flare->layer1Texture = (UINT)(size_t)FileGet(eFILETYPE_EFFECT, flare->stageId, 1, 0);
 		flare->layer2Texture = (UINT)(size_t)FileGet(eFILETYPE_EFFECT, flare->stageId, 1, 1);
 		flare->filesPending = FALSE;
+		HostLog("flare: the sun's pictures of stage file %lu are there", (unsigned long)flare->stageId);
+	} else if (flare->filesPending) {
+		static DWORD told = (DWORD)-1;
+		if (told != flare->stageId) HostLog("flare: no effect file %lu is loaded: the sun has no pictures", (unsigned long)(told = flare->stageId));
 	}
 	if (!flare->fixedView) {
 		flare->UpdateSunPosition();

@@ -223,6 +223,37 @@ static double WallMs() {
 	return (now.QuadPart - s_wallStart.QuadPart) * 1000.0 / s_frequency.QuadPart;
 }
 
+static std::wstring s_path;   // this run's recording
+
+bool InputLogCopy(const char * session, FILE * out, size_t most) {
+	if (!session && !s_log) return false;
+	if (!session) fflush(s_log);
+	std::wstring path = session ? ExeFolder() + L"logs\\" + Widen(session) : s_path;
+	FILE * in = _wfopen(path.c_str(), L"rb");
+	if (!in) return false;
+	std::string all;
+	static char part[1 << 16];   // (not on the stack: a crash's report runs on a small one)
+	for (size_t n; (n = fread(part, 1, sizeof part, in)) > 0;) all.append(part, n);
+	fclose(in);
+	std::string name;
+	for (size_t i = path.find_last_of(L"\\/") + 1; i < path.size(); i++) name += (char)path[i];
+	fprintf(out, "RECORDING %s %zu bytes (the run's input recording: tools/replay.py plays this log)\n", name.c_str(), all.size());
+	size_t header = all.find("\nstart\n");
+	header = header == std::string::npos ? 0 : header + 7;
+	if (all.size() <= most || all.size() - header <= most / 2) {
+		fwrite(all.data(), 1, all.size(), out);
+	} else {
+		// too long: the header (the build, the settings, the saves) and the newest presses, from a line's start
+		size_t from = all.find('\n', all.size() - most / 2) + 1;
+		fwrite(all.data(), 1, header, out);
+		fprintf(out, "# %zu bytes of the oldest presses are left out here: the whole recording is logs\\%s\n", from - header, name.c_str());
+		fwrite(all.data() + from, 1, all.size() - from, out);
+	}
+	if (!all.empty() && all.back() != '\n') fputc('\n', out);
+	fprintf(out, "RECORDING END\n");
+	return true;
+}
+
 static void StartLog() {
 	std::wstring folder = ExeFolder() + L"logs";
 	CreateDirectoryW(folder.c_str(), nullptr);
@@ -242,7 +273,8 @@ static void StartLog() {
 	GetLocalTime(&t);
 	wchar_t name[64];
 	swprintf_s(name, L"\\session-%04d%02d%02d-%02d%02d%02d.jsrfinput", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-	s_log = _wfopen((folder + name).c_str(), L"w");
+	s_path = folder + name;
+	s_log = _wfopen(s_path.c_str(), L"w");
 	if (!s_log) return;
 	setvbuf(s_log, nullptr, _IOFBF, 1 << 16);
 	fprintf(s_log, "JET2 INPUT LOG 2\nversion %s\n", JET2_VERSION);
@@ -300,7 +332,11 @@ static void Where(char kind, unsigned long tick, Key key) {
 
 bool InputReplaying() { return s_replaying; }
 
+static LogPad s_shown[4];
+LogPad InputLogShown(int port) { return s_shown[port & 3]; }
+
 void InputLogPad(int port, LogPad & pad) {
+	if (!s_replaying) s_shown[port] = pad;
 	if (!s_replaying && !s_log) return;
 	Key key = Now();
 	if (s_replaying) {
@@ -308,6 +344,7 @@ void InputLogPad(int port, LogPad & pad) {
 		size_t & at = s_padAt[port];
 		while (at < list.size() && list[at].key <= key) at++;
 		pad = at ? list[at - 1].pad : LogPad{};
+		s_shown[port] = pad;
 		return;
 	}
 	static LogPad last[4];

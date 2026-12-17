@@ -15,7 +15,7 @@
 namespace wire {
 
 const uint32_t MAGIC = 0x3153324A;   // "J2S1"
-const int PROTOCOL = 2;
+const int PROTOCOL = 4;
 const int DEFAULT_PORT = 52277;
 const size_t HEADER = 12, SEALED = 8 + 16, MAX_PACKET = 1200, MAX_BODY = MAX_PACKET - HEADER - SEALED;
 const size_t HELLO_SIZE = 160;       // a HELLO is padded to this, so that no answer is longer than what was asked
@@ -26,6 +26,8 @@ enum Type : uint8_t {
 	HELLO = 1, WELCOME, INFOASK, INFO,                     // open
 	JOIN, ACCEPT, REFUSE, BYE,                             // sealed from here
 	STATE, STATES, STATUS, UPDATE, PAINT, CHATS, ROSTER, CHOICEASK, CHOICES, PIECEASK, PIECES, NOTICE, EVENT,
+	ITEMS,
+	GUESTS,
 	TYPES
 };
 inline bool Sealed(int type) { return type >= JOIN && type < TYPES; }
@@ -84,6 +86,45 @@ inline bool PlainText(const std::string & text, size_t most) {
 
 // ---- a player as the others see them ----
 // What one game tells the others of its player (src/JSRF/Player/NetGhost.cpp has the same)
+// The game's own racers in a race of the online world. A race with fewer players than RIVAL_FILL has the rest of the
+// game's own (as many as the track has routes for): the server names one racer's game their host, which makes them as
+// the versus race does, players of the game's own that skate the track's route, and tells the server of each as it tells
+// of its own player (GUESTS: how many are in the packet, then of each its number, its state, the lap, the section and
+// its time once done). The server gives each a slot, and to all the others they are players like any. The host is the racer whose
+// answers come back soonest; when it leaves, the next one takes them on from where they were.
+// /race takes how many are to race, players and the game's own together (/race 20, /race chuo 20): RIVAL_FILL where it
+// is not said. The game has 28 places for players beside its own four, which the game's own racers and the other
+// players of a host's game share.
+const int RIVAL_FILL = 4, RIVALS_MOST = 28;
+
+// What a player did with the things of a race, which the others in the place have to know of. Each game has its own
+// pickups and its own bombs: one tells what became of its own, the server tells the others of the place, and each of
+// them does the same to its own. kind 1: a pickup taken (a: the mission's list, b: which of it). 2: a bomb or a mine
+// went off at a place; victim is the slot of the player it went off at, 0 for nobody. 3: a mine was laid at a place.
+enum { ITEM_TAKEN = 1, ITEM_BLAST, ITEM_MINE };
+struct Item { uint8_t kind, a, b, victim; float at[3]; };
+inline void PutItem(Writer & w, const Item & e) { w.u8(e.kind); w.u8(e.a); w.u8(e.b); w.u8(e.victim); w.bytes(e.at, sizeof e.at); }
+inline bool GetItem(Reader & r, Item & e) {
+	e.kind = r.u8(); e.a = r.u8(); e.b = r.u8(); e.victim = r.u8();
+	r.bytes(e.at, sizeof e.at);
+	for (float v : e.at)
+		if (!(v > -1e6f && v < 1e6f)) return false;
+	return r.ok && e.kind >= ITEM_TAKEN && e.kind <= ITEM_MINE && e.victim <= MOST_PLAYERS;
+}
+
+// When a state was made, on the clock of the game that hears it: its stamp and the least that any of its player's took
+// to come (which creeps up, for clocks that drift apart). 0: the same state again
+struct StampClock { bool set; uint32_t last; double offset; };
+inline double StampTime(StampClock & clock, uint32_t stamp, double now) {
+	if (clock.set && stamp == clock.last) return 0;
+	double sent = stamp / 1000.0, offset = now - sent;
+	if (!clock.set || offset < clock.offset - 1 || offset > clock.offset + 1) clock.offset = offset;   // (a new player, or a clock begun again)
+	else clock.offset = offset < clock.offset + 0.0002 ? offset : clock.offset + 0.0002;
+	clock.set = true;
+	clock.last = stamp;
+	return sent + clock.offset;
+}
+
 struct GhostState {
 	int   place;       // chapter * 1000 + mission; -1: not in play
 	int   character;
@@ -94,10 +135,15 @@ struct GhostState {
 	short rotation[48][3];
 	float move[3];              // the body's move of a 60 Hz frame
 	int   contact;              // 0: no body to meet; else 1 + the body's kind (1 down, 2 invincible, 3 boosting)
+	// When its game made it, in milliseconds of that game's clock. The states come as the net and the server's own
+	// ticks let them, late by this much and that, and one may come twice: a game puts each where its stamp says, and
+	// a player moves as evenly as they did where they are. (Not in a file of states: stamped false.)
+	uint32_t stamp;
 };
-const size_t STATE_MOST = 4 + 1 + 12 + 6 + 12 + 1 + 48 * 6 + 12 + 1;
+const size_t STATE_MOST = 4 + 4 + 1 + 12 + 6 + 12 + 1 + 48 * 6 + 12 + 1;
 
-inline void PutState(Writer & w, const GhostState & s) {
+inline void PutState(Writer & w, const GhostState & s, bool stamped = true) {
+	if (stamped) w.u32(s.stamp);
 	w.u32((uint32_t)s.place);
 	w.u8((uint8_t)s.character);
 	w.bytes(s.position, sizeof s.position);
@@ -111,8 +157,9 @@ inline void PutState(Writer & w, const GhostState & s) {
 
 // Only numbers the game can take are let through. The game looks nothing up by them but the character, which is one
 // of its 24; the rest are places and angles, and any angle is one.
-inline bool GetState(Reader & r, GhostState & s) {
+inline bool GetState(Reader & r, GhostState & s, bool stamped = true) {
 	memset(&s, 0, sizeof s);
+	if (stamped) s.stamp = r.u32();
 	s.place = (int)r.u32();
 	s.character = r.u8();
 	r.bytes(s.position, sizeof s.position);
@@ -146,10 +193,14 @@ const size_t PIECE = 1024;
 // What the game is told of a painter's graffiti (src/JSRF/Graffiti/NetGraffiti.cpp has the same)
 struct Choice {
 	uint8_t  tag[SIZES];     // of each size, the disc's number,
-	uint8_t  custom;         // or (a bit for each size) the player's own picture,
+	uint8_t  custom;         // or (a bit for each size) the player's own picture; and CHOSEN,
 	uint8_t  unused[2];
 	uint64_t hash[SIZES];    // which is this one
 };
+
+// Of custom: the graffiti are the ones the player has for this gang, picked by them or drawn for them at random the
+// first time they came online in it (Graffiti/NetGraffiti.cpp). A choice without it is from before, and is drawn again.
+const uint8_t CHOSEN = 0x80;
 
 inline void PutChoice(Writer & w, const Choice & c) {
 	w.u8(c.custom);
@@ -161,7 +212,7 @@ inline void PutChoice(Writer & w, const Choice & c) {
 inline void GetChoice(Reader & r, Choice & c) {
 	static const uint8_t first[SIZES] = { 0, 0x1C, 0x38, 0x54, 0x70 };
 	memset(&c, 0, sizeof c);
-	c.custom = r.u8() & ((1 << SIZES) - 1);
+	c.custom = r.u8() & (CHOSEN | ((1 << SIZES) - 1));
 	r.bytes(c.tag, SIZES);
 	for (uint64_t & hash : c.hash) hash = r.u64();
 	for (int s = 0; s < SIZES; s++)
@@ -263,11 +314,32 @@ enum EventPhase : uint8_t {
 	EVENT_COUNT,                // all there: held at the start
 	EVENT_PLAY, EVENT_RESULTS
 };
-struct Arena { int mission; const char * name; };   // in chapter 9 (src/JSRF/Mission/NetDoors.cpp)
-const Arena RACES[2] = { { 82, "the Rokkaku Expo track" }, { 83, "the Sewage Facility track" } };
-const int RACE_LAPS = 2;
+// A race: its track's mission in chapter 9 (src/JSRF/Mission/NetDoors.cpp, which has the file each is made of), the word
+// /race takes for it, its name, its laps and how many places its line has. Every race the disc has a path for: the six
+// of the versus game's City Rush (two laps), the story's race down Dogenzaka Hill and the Test Runs' Jet Dashes, which
+// are run once from one end to the other.
+struct Arena { int mission; const char * key, * name; int laps, grid, rivals; };   // rivals: how many of the game's own racers the track has routes for
+const Arena RACES[] = {
+	{ 82, "expo", "the Rokkaku Expo track", 1, 4, 3 },
+	{ 83, "sewage", "the Sewage Facility track", 1, 4, 3 },
+	{ 87, "stadium", "Rokkaku Expo Stadium", 1, 4, 3 },
+	{ 88, "chuo", "Chuo Street", 1, 4, 3 },
+	{ 89, "bottom", "the Bottom point of Sewage Facility", 1, 4, 3 },
+	{ 91, "highway", "Highway Zero", 1, 4, 3 },
+	{ 92, "dogenzaka", "Dogenzaka Hill", 1, 4, 3 },
+	{ 93, "dogenzakadash", "Dogenzaka Hill (Jet Dash)", 1, 2, 0 },
+	{ 98, "kibogaoka", "Kibogaoka Hill (Jet Dash)", 1, 1, 0 },
+	{ 99, "dino", "Sky Dinosaurian Square (Jet Dash)", 1, 1, 0 },
+	{ 79, "highwaydash", "Highway Zero (Jet Dash)", 1, 2, 0 },
+};
+const int RACE_COUNT = sizeof RACES / sizeof *RACES;
+inline int RaceOfMission(int mission) {   // by the mission's number in chapter 9, or -1
+	for (int i = 0; i < RACE_COUNT; i++)
+		if (RACES[i].mission == mission) return i;
+	return -1;
+}
 enum { RACER_THERE = 1, RACER_DONE = 2 };
-struct Racer { uint8_t slot, flags, lap; uint32_t time; };   // in the order they stand; time: milliseconds, once done
+struct Racer { uint8_t slot, flags, lap; uint16_t section; uint32_t time; };   // in the order they stand; time: milliseconds, once done
 
 // ---- sealing ----
 // One end of a session: its key, and the numbers of the packets each way. The game's packets are numbered on their

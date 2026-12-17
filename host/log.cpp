@@ -20,6 +20,8 @@
 #include <signal.h>
 #include <exception>
 #include "host.h"
+#include "video.h"
+#include "inputlog.h"
 
 // The last lines logged, for a report (F12): RECENT of them, the oldest overwritten first.
 static const int RECENT = 200;
@@ -45,11 +47,67 @@ void HostEvent(const char * format, ...) {
 	va_end(args);
 }
 
-// The events, the oldest first, each line given to put (a crash's report logs them; F12's writes them to its file)
-template <class Put> static void Events(Put put) {
-	LONG next = s_eventNext;
-	for (LONG i = next > EVENTS ? next - EVENTS : 0; i < next; i++)
-		if (s_events[i & (EVENTS - 1)][0]) put(s_events[i & (EVENTS - 1)]);
+// A ring's lines, the oldest first, each given to put (a crash's report logs them; F12's writes them to its file)
+template <size_t W, class Put> static void Each(char (*ring)[W], LONG size, LONG next, Put put) {
+	for (LONG i = next > size ? next - size : 0; i < next; i++)
+		if (ring[i & (size - 1)][0]) put(ring[i & (size - 1)]);
+}
+template <class Put> static void Events(Put put) { Each(s_events, EVENTS, s_eventNext, put); }
+
+// The game's ring: what the game's flow did, apart from the memory and the files above so that a load does not push it
+// out. Each change of a global, each action with an id made or gone (the menus, the missions, the players), a menu's
+// choices: GAME_EVENTS of them, with the game's clock and its tick.
+unsigned long HostTicks();   // host/device.cpp
+static const LONG GAME_EVENTS = 4096;   // a power of 2
+static char s_game[GAME_EVENTS][112];
+static volatile LONG s_gameNext;
+void HostGameEvent(const char * format, ...) {
+	char * line = s_game[(InterlockedIncrement(&s_gameNext) - 1) & (GAME_EVENTS - 1)];
+	int n = snprintf(line, sizeof s_game[0], "%9.3f %7lu ", HostGameSeconds(), HostTicks());
+	va_list args;
+	va_start(args, format);
+	vsnprintf(line + n, sizeof s_game[0] - n, format, args);
+	va_end(args);
+}
+
+// The frames' ring: a line for each of the last FRAMES 60 Hz frames (17 seconds), which says where the game was and
+// what the player and their pad were doing: the clock and tick, the flow (HostFlowState), chapter, mission and
+// character, the first pad as the game was given it (buttons, sticks, the eight pressures), then the game's own words
+// (HostFrameState in src/JSRF/Mission/CMission.cpp: the mission's state and the first player's).
+int HostFlowState();                                              // host/start.cpp
+void HostWhere(int * chapter, int * mission, int * character);
+extern "C" int HostFrameState(char * out, int size);
+extern "C" void HostGameState(void (*put)(const char * line));    // src/JSRF/Event/HostGlue.cpp
+static const LONG FRAMES = 1024;   // a power of 2
+static char s_frames[FRAMES][400];
+static volatile LONG s_frameNext;
+void HostFrameRecord() {
+	static unsigned long last;
+	unsigned long tick = HostTicks();
+	if (tick - last < (unsigned long)(g_options.logic / 60)) return;
+	last = tick;
+	char * line = s_frames[(InterlockedIncrement(&s_frameNext) - 1) & (FRAMES - 1)];
+	int chapter = 0, mission = 0, character = 0;
+	HostWhere(&chapter, &mission, &character);
+	LogPad pad = InputLogShown(0);
+	int n = snprintf(line, sizeof s_frames[0], "%9.3f %7lu flow %d at %d/%d/%d pad %04x %d %d %d %d", HostGameSeconds(), tick, HostFlowState(),
+	                 chapter, mission, character, pad.buttons, pad.lx, pad.ly, pad.rx, pad.ry);
+	for (int i = 0; i < 8; i++) n += snprintf(line + n, sizeof s_frames[0] - n, "%c%u", i ? ',' : ' ', pad.analog[i]);
+	n += snprintf(line + n, sizeof s_frames[0] - n, "; ");
+	HostFrameState(line + n, (int)sizeof s_frames[0] - n);
+}
+
+// All of it, for a crash's report and F12's: the game's state now, then the three rings
+template <class Put> static void Recorder(Put put) {
+	static thread_local void * s_put;
+	s_put = &put;
+	HostGameState([](const char * line) { (*(Put *)s_put)(line); });
+	put("the last frames (game seconds, tick, flow, chapter/mission/character, pad 1: buttons lx ly rx ry pressures; the game):");
+	Each(s_frames, FRAMES, s_frameNext, put);
+	put("the game's last events (game seconds, tick):");
+	Each(s_game, GAME_EVENTS, s_gameNext, put);
+	put("the last events of memory and files (game seconds, thread):");
+	Events(put);
 }
 
 void HostRecentLog(FILE * out) {
@@ -59,27 +117,53 @@ void HostRecentLog(FILE * out) {
 		if (*line) fprintf(out, "%s\n", line);
 	}
 	ReleaseSRWLockExclusive(&s_recentLock);
-	fprintf(out, "\nthe last events (game seconds, thread):\n");
-	Events([out](const char * line) { fprintf(out, "%s\n", line); });
+	fprintf(out, "\n");
+	Recorder([out](const char * line) { fprintf(out, "%s\n", line); });
 }
 
 // The line a run's log ends with when the game closed as it should (HostLogEnded). A log without it was cut short: a
 // crash, the process ended from outside, or the machine went down.
 static const char ENDED[] = "ended: ";
 
+// A crash's log carries the run's input recording (host/inputlog.cpp: the build, the settings, the saves as they were
+// and every press), so that the one file a player sends is enough to play the run again (tools/replay.py takes the
+// log). Report appends it as the game crashes; the log of a run that was cut short with no report gets it from the
+// next start (OpenLog). Past RECORDING_MOST bytes the oldest presses are left out.
+static const size_t RECORDING_MOST = 6u << 20;
+static const char RECORDING[] = "RECORDING ";
+static char s_session[160];    // the last run's recording, by name (ReadEnding)
+static bool s_recorded;        // and whether its log has it already
+
 // Whether the log at path ends with the ENDED line, and whether it has a CRASH line
 static void ReadEnding(const char * path, bool * ended, bool * crash) {
 	*ended = *crash = false;
+	s_session[0] = 0, s_recorded = false;
 	FILE * file = fopen(path, "rb");
 	if (!file) return;
 	static char text[1 << 16];
 	char last[512] = "";
 	while (fgets(text, sizeof text, file)) {
 		if (!strncmp(text, "CRASH ", 6)) *crash = true;
+		if (!strncmp(text, RECORDING, sizeof RECORDING - 1)) s_recorded = true;
+		if (!strncmp(text, "input logging to ", 17)) {
+			const char * name = text + 17;
+			for (const char * c = name; *c; c++) if (*c == '\\' || *c == '/') name = c + 1;
+			snprintf(s_session, sizeof s_session, "%s", name);
+			s_session[strcspn(s_session, "\r\n")] = 0;
+		}
 		if (text[0] != '\r' && text[0] != '\n') snprintf(last, sizeof last, "%s", text);
 	}
 	fclose(file);
 	*ended = !strncmp(last, ENDED, sizeof ENDED - 1);
+}
+
+// The last run's recording, appended to its log (the one cut short, now at path) unless it is there already
+static void AddRecording(const char * path) {
+	if (s_recorded || !s_session[0]) return;
+	if (FILE * file = fopen(path, "a")) {
+		InputLogCopy(s_session, file, RECORDING_MOST);
+		fclose(file);
+	}
 }
 
 #ifdef _WIN32
@@ -212,9 +296,11 @@ static FILE * OpenLog() {
 			snprintf(s_lastRun, sizeof s_lastRun, "jsrf.log is another game's, running: this one's log is %s", name);
 			return Started(fopen(name, "w"));
 		}
-		if (!ended)
+		if (!ended) {
 			snprintf(s_lastRun, sizeof s_lastRun, "the last run did not end as it should (%s): its log is %s",
 			         crash ? "a crash" : "cut short, no crash seen", name);
+			AddRecording(name);
+		}
 		Prune("logs\\jsrf-*.log", "-crashed", KEPT);
 		Prune("logs\\jsrf-*-crashed*.log", nullptr, KEPT_CRASHED);
 	}
@@ -316,9 +402,11 @@ static FILE * OpenLog() {
 			snprintf(s_lastRun, sizeof s_lastRun, "jsrf.log could not be moved: this run's log is %s", name);
 			return Started(fopen(name, "w"));
 		}
-		if (!ended)
+		if (!ended) {
 			snprintf(s_lastRun, sizeof s_lastRun, "the last run did not end as it should (%s): its log is %s",
 			         crash ? "a crash" : "cut short, no crash seen", name);
+			AddRecording(name);
+		}
 		Prune("logs/jsrf-*.log", "-crashed", KEPT);
 		Prune("logs/jsrf-*-crashed*.log", nullptr, KEPT_CRASHED);
 	}
@@ -326,8 +414,24 @@ static FILE * OpenLog() {
 }
 #endif
 
-static void Print(const char * format, va_list args) {
+static FILE * LogFile() {
 	static FILE * file = OpenLog();
+	return file;
+}
+
+// What a crash's report has past the frames: the flight recorder, and the run's recording
+static void Aftermath() {
+	Recorder([](const char * line) { HostLog("  %s", line); });
+}
+static void AftermathRecording() {
+	if (FILE * file = LogFile()) {
+		InputLogCopy(nullptr, file, RECORDING_MOST);
+		fflush(file);
+	}
+}
+
+static void Print(const char * format, va_list args) {
+	FILE * file = LogFile();
 	char line[2048];
 	vsnprintf(line, sizeof line, format, args);
 	AcquireSRWLockExclusive(&s_recentLock);
@@ -388,10 +492,12 @@ static void Describe(void * address) {
 		GetModuleFileNameA(handle, module, MAX_PATH);
 		if (const char * slash = strrchr(module, '\\')) memmove(module, slash + 1, strlen(slash));
 	}
+	// (the offset in the module is what the build's map names, wherever the module was loaded)
+	unsigned long long in = handle ? (unsigned long long)((char *)address - (char *)handle) : 0;
 	if (SymFromAddr(process, (DWORD64)(DWORD_PTR)address, &offset, symbol))
-		HostLog("  %p %s!%s+0x%llx", address, module, symbol->Name, offset);
+		HostLog("  %p %s+0x%llx %s+0x%llx", address, module, in, symbol->Name, offset);
 	else
-		HostLog("  %p %s", address, module);
+		HostLog("  %p %s+0x%llx", address, module, in);
 }
 
 // The return addresses of the context's frames, by the unwind data of x64 (no symbol handler, which can wait on a
@@ -525,10 +631,12 @@ static void Report(EXCEPTION_POINTERS * info, const char * how) {
 	        record->NumberParameters > 1 ? (void *)record->ExceptionInformation[1] : nullptr, how, GetCurrentThreadId());
 	HostLog("  rax=%llx rbx=%llx rcx=%llx rdx=%llx rsi=%llx rdi=%llx rbp=%llx rsp=%llx", context.Rax,
 	        context.Rbx, context.Rcx, context.Rdx, context.Rsi, context.Rdi, context.Rbp, context.Rsp);
+	HostLog("  r8=%llx r9=%llx r10=%llx r11=%llx r12=%llx r13=%llx r14=%llx r15=%llx rip=%llx; image %p", context.R8, context.R9, context.R10,
+	        context.R11, context.R12, context.R13, context.R14, context.R15, context.Rip, (void *)GetModuleHandleA(nullptr));
 	Walk(context);
-	HostLog("the last events before it (game seconds, thread):");
-	Events([](const char * line) { HostLog("  %s", line); });
+	Aftermath();
 	WriteDump(info);
+	AftermathRecording();
 }
 
 static LONG WINAPI Crash(EXCEPTION_POINTERS * info) {
@@ -693,6 +801,8 @@ static void Crash(int signal, siginfo_t * info, void * context) {
 		HostLog(" frames:");
 		for (int i = 0; i < n; i++) HostLog("  %p image+%llx", frames[i], (long long)((char *)frames[i] - g_image));
 #endif
+		Aftermath();
+		AftermathRecording();
 	}
 	struct sigaction standard = {};
 	standard.sa_handler = SIG_DFL;

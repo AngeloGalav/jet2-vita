@@ -72,6 +72,19 @@ extern "C" int HostDiscFileExists(const char * name) {
 	return GetFileAttributesW(Translate(name).c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
+// A file of the disc, whole, in memory of malloc's (NULL when it is not there): for what the online game takes of a
+// mission's file that the game itself has not loaded (Mission/NetDoors.cpp)
+extern "C" void * HostDiscFileWhole(const char * name, unsigned * size) {
+	HANDLE file = CreateFileW(Translate(name).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+	if (file == INVALID_HANDLE_VALUE) return nullptr;
+	DWORD bytes = GetFileSize(file, nullptr), done = 0;
+	void * block = bytes && bytes != INVALID_FILE_SIZE ? malloc(bytes) : nullptr;
+	if (block && (!ReadFile(file, block, bytes, &done, nullptr) || done != bytes)) { free(block); block = nullptr; }
+	CloseHandle(file);
+	if (block && size) *size = bytes;
+	return block;
+}
+
 extern "C" {
 
 HANDLE __stdcall HostCreateFile(const char * name, DWORD access, DWORD share, SECURITY_ATTRIBUTES * security,

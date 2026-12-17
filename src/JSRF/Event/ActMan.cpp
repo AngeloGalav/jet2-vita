@@ -261,6 +261,8 @@ CActMan::~CActMan() {
 	if (g_lpMusashi) delete g_lpMusashi;
 }
 
+extern void HostGameEvent(const char * format, ...);   // host/log.cpp
+
 // Address: 0x000123E0
 // Status: matching
 void CActMan::ActionExec() {
@@ -660,6 +662,8 @@ void CActMan::SetDrawMode(eDRAWMODE Mode) {
 // Address: 0x000127C0
 // Status: matching
 void CActMan::SetGlobal(eGLOBAL Index, DWORD dwVal) {
+	// port: the flight recorder (host/log.cpp) keeps each change of a global
+	if (this->m_Globals[Index] != dwVal) HostGameEvent("global %x: %lx -> %lx", (unsigned)Index, (unsigned long)this->m_Globals[Index], (unsigned long)dwVal);
 	this->m_Globals[Index] = dwVal;
 	if (dwVal == 0) this->m_GlobalPointers[Index] = NULL;   // a slot cleared the old way holds no pointer either
 }
@@ -718,15 +722,19 @@ void CActMan::DeleteDrawList(CActBase * lpAct) {
 // Address: 0x00012870
 // Status: matching
 void CActMan::InsertActionExecList(eACTID ActID, CActBase * lpAct) {
-	if (0 <= ActID && ActID < eACTID_CNT)
+	if (0 <= ActID && ActID < eACTID_CNT) {
+		HostGameEvent("action %x made", (unsigned)ActID);   // port: the flight recorder (host/log.cpp)
 		this->m_lpActTbl[ActID] = lpAct;
+	}
 }
 
 // Address: 0x00012890
 // Status: matching
 void CActMan::FreeActID(eACTID ActID) {
-	if (0 <= ActID && this->m_lpActTbl[ActID] != NULL)
+	if (0 <= ActID && this->m_lpActTbl[ActID] != NULL) {
+		HostGameEvent("action %x gone", (unsigned)ActID);   // port: the flight recorder (host/log.cpp)
 		this->m_lpActTbl[ActID] = NULL;
+	}
 }
 
 // Address: 0x000128C0

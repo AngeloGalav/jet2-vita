@@ -133,6 +133,26 @@ void NetDoorsMission(MissionBin * bin, UINT missionId);
 void NetDoorsStage(struct StageBin * stage, UINT missionId);
 int  NetDoorsExit(UINT missionId, int * place);
 extern void HostLog(const char * format, ...);
+extern void HostGameEvent(const char * format, ...);   // host/log.cpp: the flight recorder's ring of the game's flow
+
+// The flight recorder (host/log.cpp HostFrameRecord): what a frame's line says of the game, the mission (its id, its
+// state and the one it returns to, the spawn position's global) and the first player (where, how fast, which way,
+// the movement state, the ground, the cans, the save point's prompt and the tag in reach, the random number).
+extern "C" int HostFrameState(char * out, int size) {
+	if (!g_lpActMan) return 0;
+	int used = 0;
+	CMission * mission = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
+	if (mission != NULL)
+		used += snprintf(out + used, size - used, "mission %x state %x return %x spawn %lx", (unsigned)mission->missionId, mission->nextSwitcherFunction,
+		                 mission->returnSwitcherFunction, (unsigned long)g_lpActMan->GetGlobal(eGLOBAL_SPAWNPOSINDEXALSO_MAYBE));
+	CPlayer * p = (CPlayer *)g_lpActMan->GetAction(eACTID_PLAYER_MIN);
+	if (p != NULL && used < size)
+		used += snprintf(out + used, size - used, "%splayer %.3f %.3f %.3f speed %.4f %.4f angles %d %d %d move %x ground %d cans %d tag %x/%d/%d rnd %08lX",
+		                 used ? "; " : "", p->position.x, p->position.y, p->position.z, p->speedForwards, p->someSpeed, (int)p->angleX, (int)p->angleY,
+		                 (int)p->angleZ, (unsigned)p->movementState, (int)p->onGround, (int)p->cans, (unsigned)p->tagQuery.tagID, (int)p->tagQuery.found,
+		                 (int)p->tagMenuShown, (unsigned long)g_dwRandom);
+	return used;
+}
 void  __cdecl SetPlayerOverlayFlag(CmdArg * args, int flag);
 void  __cdecl ScriptFade(CmdArg * args, int flag);
 void  EndWindow(int kind);
@@ -2429,6 +2449,18 @@ void CMission::WaitNextMission() {
 	}
 }
 
+// port: the spawn position a character change stands the player at. The game reads the global the player keeps while
+// in a save point's volume, and the player sets it to -1 on leaving: with -1 here the position is the entry before the
+// table on the Xbox and 4 GB past it on x64 (a crash in CPlayerHolder). So the index is the one the menu opened with
+// (RunCmdsNoBlocking), and the mission's first position when that is no entry either.
+static DWORD s_menuSpawn = (DWORD)-1;
+static DWORD MenuSpawn(DWORD count) {
+	DWORD spawn = s_menuSpawn;
+	if (spawn >= count) spawn = g_lpActMan->GetGlobal(eGLOBAL_SPAWNPOSINDEXALSO_MAYBE);
+	if (spawn >= count) spawn = 0;
+	return spawn;
+}
+
 // Address: 0x00053D40
 // Status: matching
 // Makes the child that stands the player at the spawn position (the coordinates
@@ -2437,7 +2469,7 @@ void CMission::MakeSpawnChild() {
 	g_lpActMan->setCoveredPauseNextFrame(FALSE);
 	g_lpActMan->setEventNextFrame(TRUE);
 	childActID = (eACTID)g_lpActMan->GetFreeActionID(eACTID_MISSIONCHILD_MIN, eACTID_MISSIONCHILD_MAX);
-	DWORD spawn = g_lpActMan->GetGlobal(eGLOBAL_SPAWNPOSINDEXALSO_MAYBE);
+	DWORD spawn = MenuSpawn(layout->coordinates.count);
 	new CMissionChild1(this, childActID, eFLAGLIST_MISSION, &((Coordinates *)layout->coordinates.offset.p)[spawn].startPos, ((Coordinates *)layout->coordinates.offset.p)[spawn].startAngles);
 	g_lpActMan->SetGlobal(eGLOBAL_SPAWNPOSINDEX_BASE, spawn);
 	nextSwitcherFunction = 0x70;
@@ -2647,7 +2679,7 @@ void CMission::endTestRun_4() {
 void CMission::SpawnWhenLoaded() {
 	if (!IsReadPending() && FileQueue(eFILETYPE_CURRENT_PLAYER, 0)) {
 		childActID = (eACTID)g_lpActMan->GetFreeActionID(eACTID_MISSIONCHILD_MIN, eACTID_MISSIONCHILD_MAX);
-		DWORD spawn = g_lpActMan->GetGlobal(eGLOBAL_SPAWNPOSINDEXALSO_MAYBE);
+		DWORD spawn = MenuSpawn(layout->coordinates.count);
 		new CMissionChild2(this, childActID, eFLAGLIST_MISSION,
 			&((Coordinates *)layout->coordinates.offset.p)[spawn].startPos,
 			((Coordinates *)layout->coordinates.offset.p)[spawn].startAngles);
@@ -2661,7 +2693,7 @@ void CMission::SpawnWhenLoaded() {
 // and goes on to state 0x74.
 void CMission::SpawnPlayer() {
 	childActID = (eACTID)g_lpActMan->GetFreeActionID(eACTID_MISSIONCHILD_MIN, eACTID_MISSIONCHILD_MAX);
-	DWORD spawn = g_lpActMan->GetGlobal(eGLOBAL_SPAWNPOSINDEXALSO_MAYBE);
+	DWORD spawn = MenuSpawn(layout->coordinates.count);
 	new CMissionChild3(this, childActID, eACTFLAG_NONE,
 		&((Coordinates *)layout->coordinates.offset.p)[spawn].startPos,
 		((Coordinates *)layout->coordinates.offset.p)[spawn].startAngles);
@@ -9921,7 +9953,8 @@ void CMission::RunCmdsNoBlocking() {
 	runNonblockingCmdsWithWait();
 	if (SpawnMenuFromFlags(this, missionId)) {
 		g_SaveData.SetReturnMissionNo(idDigits34);
-		g_SaveData.SetSpawnPosIndex(g_lpActMan->GetGlobal(eGLOBAL_SPAWNPOSINDEXALSO_MAYBE));
+		s_menuSpawn = g_lpActMan->GetGlobal(eGLOBAL_SPAWNPOSINDEXALSO_MAYBE);   // port: MenuSpawn
+		g_SaveData.SetSpawnPosIndex(s_menuSpawn);
 		g_lpTagManager.updateSaveDataTagState();
 		g_activeController_MAYBE = activeController;
 		nextSwitcherFunction = 0x6E;

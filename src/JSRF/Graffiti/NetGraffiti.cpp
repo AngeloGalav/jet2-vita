@@ -51,6 +51,7 @@ extern "C" int  HostNetGraffitiKept(NetGraffitiChoice * choice);
 extern "C" int  HostNetGang(void);
 extern "C" int  HostGangOfTag(int tag);
 extern "C" int  HostGangSignature(int gang, int size);
+extern "C" int  HostGangPick(int gang, int size);
 extern "C" void HostNetGraffitiMine(int gang, const NetGraffitiChoice * choice, const void * const * pictures);
 extern "C" int  HostNetGraffitiOf(int owner, NetGraffitiChoice * choice);
 extern "C" int  HostNetGraffitiPicture(int size, unsigned __int64 hash, void * out);
@@ -225,15 +226,17 @@ void NetGraffitiReset() {
 	memset(s_painters, 0, sizeof s_painters);
 	memset(s_wanted, 0, sizeof s_wanted);
 	s_loaded = FALSE;
-	// the gang they picked (Menu/NetLobby.cpp), and the graffiti they had in it when they were last here, or the gang's
-	// own to begin with. A drawing of theirs is in a save of
-	// their own, which the online game has not: their gang's own graffiti stands for it
+	// the gang they picked (Menu/NetLobby.cpp), and the graffiti they had in it when they were last in it; one who never
+	// had any in this gang gets one of the gang's own of each size at random, so that a wall is not all one graffiti,
+	// and has those from then on (TellMine tells the server, which keeps them by gang). A drawing of theirs is in a
+	// save of their own, which the online game has not: one of the gang's stands for it
 	s_gang = HostNetGang();
 	NetGraffitiChoice kept;
 	BOOL known = HostNetGraffitiKept(&kept);
 	for (UINT size = 0; size < SIZES && s_gang != 0; size++) {
 		BOOL good = known && !(kept.custom >> size & 1) && kept.tag[size] / 28 == size && !NetGraffitiLocked(kept.tag[size]);
-		g_SaveData.SetSelectedTag(0, (eTAGTYPE)size, good ? kept.tag[size] : HostGangSignature(s_gang, size), FALSE);
+		g_SaveData.SetSelectedTag(0, (eTAGTYPE)size, good ? kept.tag[size] : HostGangPick(s_gang, size), FALSE);
+		HostLog("graffiti: gang %d, size %u: %s %d", s_gang, size, good ? "kept" : "drawn at random,", (int)g_SaveData.GetSelectedTag(0, (eTAGTYPE)size, FALSE));
 	}
 	for (UINT size = 0; size < SIZES; size++)   // (a test's selection)
 		if (HostNetTestTag(size) >= 0) {
@@ -344,7 +347,7 @@ static void TestSpray(int me) {
 		int n = 0, best = -1;   // the first from s_testNext on, or else the first of all
 		CSysTagManagerChild * found = NULL;
 		for (CSysTagManagerChild * t = g_lpTagManager.getTagList(); t != NULL; t = t->next) {
-			if (t->excludeFromTagProgress || !t->active || NetGraffitiKey(t->stageID, t->tagIndex) < 0) continue;
+			if (t->excludeFromTagProgress || !t->active || t->type == 5 || NetGraffitiKey(t->stageID, t->tagIndex) < 0) continue;
 			for (UINT i = 0; i < t->GMarkCnt && i < MARKS; i++) {
 				if (fabs(t->marks[i].cameraPosition.y - s_testHeight) > TEST_REACH) continue;
 				n++;
@@ -395,7 +398,9 @@ void NetGraffitiTick() {
 
 	UINT newest = s_seenTag;
 	for (CSysTagManagerChild * tag = g_lpTagManager.getTagList(); tag != NULL; tag = tag->next) {
-		int key = tag->excludeFromTagProgress ? -1 : NetGraffitiKey(tag->stageID, tag->tagIndex);
+		// a save point's tag (type 5) is each player's own: sprayed over by another it would be no save point until
+		// sprayed again, and gone from under a player whose menu is up
+		int key = tag->excludeFromTagProgress || tag->type == 5 ? -1 : NetGraffitiKey(tag->stageID, tag->tagIndex);
 		if (key < 0) continue;
 		BOOL fresh = tag->id > s_seenTag;   // made since the last frame: its marks are as the save data has them
 		if (tag->id > newest) newest = tag->id;

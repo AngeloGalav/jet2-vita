@@ -19,6 +19,7 @@ CPlayer asks NetGhostIs to leave a stand-in of
 this file alone (Exec0Default, Exec1Default, Exec1Event and the draw lists, PlayerHelpers.cpp): NetGhostMeet and
 NetGhostPose are its tick.
 */
+#include <math.h>
 #include <string.h>
 #include <stdlib.h>
 #include "PlayerHelpers.hpp"
@@ -26,6 +27,7 @@ NetGhostPose are its tick.
 #include "../Files/Files.hpp"
 #include "Motion.hpp"
 #include "../Mission/CMission.hpp"
+#include "../Mission/RacePathManager.hpp"
 #include "../Core/KeyframeAnimation.hpp"
 #include "PlayerStateTables.hpp"
 
@@ -45,6 +47,7 @@ struct NetGhostState {
 	short rotation[48][3];
 	float move[3];              // the body's move of a 60 Hz frame
 	int   contact;              // 0: no body to meet; else 1 + the body's kind (1 down, 2 invincible, 3 boosting)
+	unsigned stamp;             // (the host's: when it was made)
 };
 enum { GHOSTS = 28 };
 extern "C" int HostInStory(void);   // host/start.cpp
@@ -70,6 +73,21 @@ static Ghost s_ghosts[GHOSTS];
 static CPlayer * PlayerOfState(eACTID stateID) {
 	CPlayerInput * state = (CPlayerInput *)g_lpActMan->GetAction(stateID);
 	return state ? (CPlayer *)g_lpActMan->GetAction(state->childActID) : NULL;
+}
+
+extern "C" int HostNetGhostIsBot(int index);
+// The other player in this place who is nearest a point and within a distance of it (bots: of the bots alone), or -1
+static int s_place = -1;
+int NetGhostNear(const D3DVECTOR * at, float within, BOOL bots) {
+	int found = -1;
+	float least = within * within;
+	for (int i = 0; i < 28 && s_place >= 0; i++) {
+		NetGhostState other;
+		if (!HostNetGhostGet(i, &other) || other.place != s_place || (bots && !HostNetGhostIsBot(i))) continue;
+		float dx = other.position[0] - at->x, dy = other.position[1] - at->y, dz = other.position[2] - at->z, d = dx * dx + dy * dy + dz * dz;
+		if (d < least) least = d, found = i;
+	}
+	return found;
 }
 
 BOOL NetGhostIs(const CPlayer * player) {
@@ -394,6 +412,7 @@ void NetGhostsTick() {
 
 	// The players who may take a slot of the game's are taken nearest first, so that when slots are short it is the
 	// far ones who are drawn as plain models
+	s_place = me ? mine.place : -1;
 	int order[GHOSTS];
 	float distance[GHOSTS];
 	for (int i = 0; i < GHOSTS; i++) {
@@ -456,5 +475,184 @@ void NetGhostsTick() {
 			HostLog("a player is shown here as character %d", theirs.character);
 		}
 		g.player = g.input ? PlayerOfState(g.holder->stateID) : NULL;
+	}
+}
+
+// ---- the game's own racers (host/netwire.h) ----
+// A race of the online world with too few players has the game's own racers beside them: players of the game's own, made
+// as its missions make the one a versus race is run against (a record and the words of a free slot, of which
+// CPlayerSlots makes a CPlayerInput in state 4 and its CPlayer), on the route the track has for them
+// (NetDoorsRivalRoute). They are whole players: they skate, take the pickups, throw what they get and fall to a bomb
+// as the game has it. One racer's game has them, the one the server names; it tells the server of each every tick as it
+// tells of its own player, and to the other games they are players like any other.
+enum { RIVALS = 28 };   // netwire.h's RIVALS_MOST: every place the game has for a player beside its own four
+extern "C" int  HostNetGuests(void);
+extern "C" int  HostNetGuestWas(int index, NetGhostState * state, int * lap, int * section);
+extern "C" void HostNetGuestSend(int index, const NetGhostState * state, int lap, int section, unsigned time);
+extern "C" int  HostNetEventLaps(void);
+BOOL   NetDoorsOnTrack();               // Mission/NetDoors.cpp
+void * NetDoorsRivalRoute(int index);
+static const int s_rivalCharacters[8] = { 13, 16, 12, 14, 15, 9, 10, 11 };   // those the game's own races are run against first; few, since each is files to read
+static struct Rival {
+	eACTID state; CMission * mission; SomePerPlayerObjMember record; D3DVECTOR end;
+	int lap, section; BOOL taken; unsigned time;
+	Route route;                 // its own of the track's route, without the route's sections (below)
+	D3DVECTOR stood; int still;  // where it was when it last went anywhere, and the ticks since
+} s_rivals[RIVALS];
+
+static void RemoveRival(Rival & rival) {
+	CMission * mission = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
+	if (rival.state != eACTID_NOTINDEXED && rival.state != 0 && rival.mission == mission) {
+		CPlayerInput * state = (CPlayerInput *)g_lpActMan->GetAction(rival.state);
+		UINT slot = (UINT)rival.state - eACTID_SOMEPLAYERSTATE_MIN;
+		if (state != NULL) {
+			state->SetDelete(state);
+			state->SetDeleteChild(state->m_lpChild);
+		} else if (g_lpActMan->GetGlobalPointer((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER)) == &rival.record) {
+			g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), 0);   // not yet taken
+		}
+	}
+	rival.state = eACTID_NOTINDEXED;
+}
+
+CPlayer * NetRivalPlayer(int index) {
+	if (index < 0 || index >= RIVALS || s_rivals[index].state == eACTID_NOTINDEXED || s_rivals[index].state == 0) return NULL;
+	if (s_rivals[index].mission != (CMission *)g_lpActMan->GetAction(eACTID_MISSION)) return NULL;
+	return PlayerOfState(s_rivals[index].state);
+}
+
+// held: before the start, when nobody moves. elapsed: the race's clock in milliseconds. grid: this player's place on the line
+void NetRivalsTick(BOOL held, unsigned elapsed, int grid) {
+	CMission * mission = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
+	int want = mission != NULL && NetDoorsOnTrack() ? HostNetGuests() : 0;
+	for (int i = 0; i < RIVALS; i++) {
+		Rival & rival = s_rivals[i];
+		if (rival.state == 0 || rival.mission != mission) rival.state = eACTID_NOTINDEXED;   // (the mission that had it is gone, and it with it)
+		if (i >= want) {
+			if (rival.state != eACTID_NOTINDEXED) RemoveRival(rival);
+			continue;
+		}
+		int character = s_rivalCharacters[i % 8];
+		if (rival.state == eACTID_NOTINDEXED) {
+			Route * route = (Route *)NetDoorsRivalRoute(i);
+			if (route == NULL || mission->layout->coordinates.count == 0) continue;
+			if (!FileCheck(eFILETYPE_PLAYER, character)) {
+				if (!IsReadPending()) FileQueue(eFILETYPE_PLAYER, character);
+				continue;
+			}
+			UINT slot = 4;
+			for (; slot < 0x20; slot++)
+				if (g_lpActMan->ActionIDAvail((eACTID)(slot + eACTID_SOMEPLAYERSTATE_MIN))
+				    && g_lpActMan->GetGlobal((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER)) == 0) break;
+			if (slot == 0x20) continue;
+			// on the line beside the players; one that another game had before this one, where it was
+			UINT places = mission->layout->coordinates.count < 4 ? mission->layout->coordinates.count : 4;
+			const Coordinates & place = ((Coordinates *)mission->layout->coordinates.offset.p)[(UINT)(grid + 1 + i) % places];
+			memset(&rival.record, 0, sizeof rival.record);
+			rival.record.state = 4;
+			rival.record.startPosMaybe = place.startPos;
+			// (the line has four places: those after the first four stand in rows behind it)
+			float turn = place.startAngles[1] * 3.14159265f / 32768.0f, back = 14.0f * (float)((UINT)(1 + i) / places);
+			rival.record.startPosMaybe.x -= sinf(turn) * back;
+			rival.record.startPosMaybe.z -= cosf(turn) * back;
+			rival.record.startAngleX = (DWORD)place.startAngles[0];
+			rival.record.startAngleMaybe = (DWORD)place.startAngles[1];
+			rival.record.startAngleZ = (DWORD)place.startAngles[2];
+			// The route has sections that one racer at a time may be in, made for the one racer the game's own race has:
+			// of three on the same route, one stood at a section's edge for the rest of the race. Each has the route
+			// without them
+			rival.route = *route;
+			rival.route.sections = 0;
+			rival.route.sectionCount = 0;
+			rival.record.path = &rival.route;
+			rival.still = 0;
+			rival.end = place.endPos;
+			rival.time = 0;
+			NetGhostState was;
+			rival.taken = HostNetGuestWas(i, &was, &rival.lap, &rival.section);
+			if (rival.taken) {
+				rival.record.startPosMaybe.x = was.position[0];
+				rival.record.startPosMaybe.y = was.position[1];
+				rival.record.startPosMaybe.z = was.position[2];
+				rival.record.startAngleMaybe = (DWORD)was.angles[1];
+			}
+			g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_CHARID_ALSO_MAYBE), (DWORD)character);
+			g_lpActMan->SetGlobalPointer((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER), &rival.record);
+			g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_CONTROLLER_BASE), (DWORD)-1);
+			g_lpActMan->SetGlobal((eGLOBAL)(slot + eGLOBAL_ENDPOS), 0);   // (no place to skate to: the route)
+			g_lpActMan->SetGlobal((eGLOBAL)(slot + 0xCD), 0);
+			g_lpActMan->SetGlobal((eGLOBAL)(slot + 0x10D), (DWORD)(1 + i));   // a team of its own, as the one a versus race is run against
+			g_lpActMan->SetGlobal((eGLOBAL)(slot + 0x12D), 0);
+			rival.state = (eACTID)(slot + eACTID_SOMEPLAYERSTATE_MIN);
+			rival.mission = mission;
+			HostLog("rivals: one of the game's own racers is made, character %d%s", character, rival.taken ? ", where another game had it" : "");
+			continue;
+		}
+		CPlayerInput * input = (CPlayerInput *)g_lpActMan->GetAction(rival.state);
+		CPlayer * player = input != NULL ? (CPlayer *)g_lpActMan->GetAction(input->childActID) : NULL;
+		if (player == NULL || player->racePathMember == NULL) {
+			static unsigned waited;
+			if (getenv("JSRF_TEST_RIVALS") && ++waited % 300 == 0) HostLog("rivals: %d is not there yet (its state %p, its player %p)", i, (void *)input, (void *)player);
+			continue;
+		}
+		if (held) input->setSomeFieldToOne();
+		if (rival.taken) {   // as far as it had come
+			rival.taken = FALSE;
+			player->racePathMember->lap = rival.lap;
+			player->racePathMember->section = rival.section;
+		}
+		// One that has gone nowhere for five seconds of the race is stuck: on to the middle of the track's next gate
+		float mx = player->position.x - rival.stood.x, my = player->position.y - rival.stood.y, mz = player->position.z - rival.stood.z;
+		if (held || mx * mx + my * my + mz * mz > 10.0f * 10.0f) rival.stood = player->position, rival.still = 0;
+		else if (g_tick60 && ++rival.still >= 300 && mission->layout->racePathLists.count > 0) {
+			rival.still = 0;
+			RacePathSource * source = (RacePathSource *)mission->layout->racePathLists.offset.p;
+			const RaceSectionSource & gate = source->sections[(UINT)player->racePathMember->section % source->count];
+			D3DVECTOR to = { (gate.p0.x + gate.p1.x + gate.p2.x + gate.p3.x) * 0.25f, (gate.p0.y + gate.p1.y + gate.p2.y + gate.p3.y) * 0.25f,
+			                 (gate.p0.z + gate.p1.z + gate.p2.z + gate.p3.z) * 0.25f };
+			HostLog("rivals: %d is stuck at %.0f %.0f %.0f: on to the next gate", i, player->position.x, player->position.y, player->position.z);
+			for (int n = 0; n < 5; n++) {
+				player->bodyPoints[n].x += to.x - player->position.x;
+				player->bodyPoints[n].y += to.y - player->position.y;
+				player->bodyPoints[n].z += to.z - player->position.z;
+			}
+			player->position = player->lastPosition = to;
+			player->speedForwards = 0.0f;
+		}
+		int lap = player->racePathMember->lap;
+		if (!held && rival.time == 0 && lap >= HostNetEventLaps()) {
+			rival.time = elapsed ? elapsed : 1;
+			HostLog("rivals: one of the game's own racers is done, in %u ms", rival.time);
+		}
+		NetGhostState state;
+		memset(&state, 0, sizeof state);
+		state.place = s_place;
+		state.character = character;
+		state.position[0] = player->position.x;
+		state.position[1] = player->position.y;
+		state.position[2] = player->position.z;
+		for (int a = 0; a < 3; a++) state.angles[a] = (&player->angleX)[a];
+		Motion * pose = player->pose;
+		if (pose != NULL && pose->frames > 0) {
+			state.bones = pose->bones < 48 ? pose->bones : 48;
+			for (int b = 0; b < state.bones; b++) {
+				AngleTriple * rotation = pose->keys[b].arrays.rotation;
+				state.rotation[b][0] = rotation->x;
+				state.rotation[b][1] = rotation->y;
+				state.rotation[b][2] = rotation->z;
+			}
+			if (state.bones > 0) {
+				D3DVECTOR * root = pose->keys[0].arrays.translation;
+				state.root[0] = root->x;
+				state.root[1] = root->y;
+				state.root[2] = root->z;
+			}
+		}
+		static const char * told = getenv("JSRF_TEST_RIVALS");   // (a test: where each is, every few seconds)
+		static unsigned ticks[RIVALS];
+		if (told && ++ticks[i] % 600 == 0)
+			HostLog("rivals: %d at %.0f %.0f %.0f, lap %d section %d, input state %d, move %d", i, player->position.x, player->position.y, player->position.z,
+			        lap, (int)player->racePathMember->section, (int)input->state, (int)player->movementState);
+		HostNetGuestSend(i, &state, lap < 0 ? 0 : lap, player->racePathMember->section, rival.time);
 	}
 }

@@ -1,0 +1,156 @@
+/* JSRF PC port: the things of a race in the online world, which each game has for itself: the pickups (the cans, the
+items of a City Rush) and what a player throws or lays (bombs, mines). A game's own are real only to its own player;
+the others in the place are stand-ins (Player/NetGhost.cpp) who take nothing and whom nothing hurts. So each game
+tells the server what became of its own (host/netwire.h's Item), and does to its own what the others tell:
+
+- a pickup this player took is gone in the others' games for as long as in this one;
+- a mine this player laid is laid in the others' games too, where it goes off under their own player as any mine;
+- a bomb or a mine of this player's that went off at another player goes off at that player in their game, wherever
+  they are by then, and the game's own rules say what it does to them (nothing to one who is down or invincible). A
+  bot (tools/netbots.cpp) has no body to hit: a bomb goes off when it is close one, and the bot is told. */
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include "CMission.hpp"
+#include "../Actor/CProjectile.hpp"
+#include "../Event/Action.hpp"
+#include "../Player/CPlayer.hpp"
+
+enum { TAKEN = 1, BLAST, MINE };   // netwire.h's
+extern "C" void HostNetItemTaken(int list, int item);   // host/online.cpp, as the rest
+extern "C" void HostNetItemAt(int kind, const float at[3], int ghost);
+extern "C" int  HostNetItemNext(int * a, int * b, float at[3], int * mine);
+extern void HostLog(const char * format, ...);
+BOOL NetDoorsOnTrack();                                                // NetDoors.cpp
+int  NetGhostNear(const D3DVECTOR * at, float within, BOOL bots);      // Player/NetGhost.cpp
+CPlayer * NetRivalPlayer(int index);
+
+// The projectiles that are another game's, made here on its word: what becomes of them is not told again
+static CProjectile * s_theirs[32];
+static BOOL s_making;   // one of them is being made
+
+static BOOL Theirs(const CProjectile * projectile) {
+	for (CProjectile * one : s_theirs)
+		if (one == projectile) return TRUE;
+	return FALSE;
+}
+
+static void Keep(CProjectile * projectile) {
+	for (CProjectile *& one : s_theirs)
+		if (one == NULL) { one = projectile; return; }
+}
+
+// A pickup of this game's was taken (PickupList::Exec1Default): only this game's player takes any
+void NetItemTaken(PickupList * list, UINT item) {
+	CMission * mission = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
+	if (mission == NULL || mission->pickupListsAllocated == NULL || !NetDoorsOnTrack()) return;
+	for (UINT i = 0; i < mission->layout->pickupLists.count; i++)
+		if ((int)mission->pickupListsAllocated[i] > 0 && g_lpActMan->GetAction((eACTID)mission->pickupListsAllocated[i]) == list) {
+			HostNetItemTaken((int)i, (int)item);
+			HostLog("items: this player took pickup %u of list %u", item, i);
+			return;
+		}
+}
+
+// A mine was laid by this game's player (ThrowProjectile)
+void NetItemMine(const D3DVECTOR * at) {
+	if (s_making || !NetDoorsOnTrack()) return;
+	HostNetItemAt(MINE, &at->x, -1);
+}
+
+// A projectile in flight, each tick (CProjectile::Exec0Default): one of this game's goes off close a bot
+void NetItemFlies(CProjectile * projectile) {
+	if (!NetDoorsOnTrack() || Theirs(projectile) || projectile->aliveFrames < 20) return;
+	if (NetGhostNear(&projectile->position, 12.0f, TRUE) >= 0) projectile->state = 1;
+}
+
+// A projectile goes off (CProjectile::Exec0Default): one of this game's is told, with the player it went off at
+void NetItemBlast(CProjectile * projectile) {
+	if (!NetDoorsOnTrack() || Theirs(projectile)) return;
+	int ghost = NetGhostNear(&projectile->prevPosition, 24.0f, FALSE);
+	HostLog("items: a bomb of this player's goes off, at %s", ghost < 0 ? "nobody" : "another player");
+	HostNetItemAt(BLAST, &projectile->prevPosition.x, ghost);
+}
+
+void NetItemGone(CProjectile * projectile) {
+	for (CProjectile *& one : s_theirs)
+		if (one == projectile) one = NULL;
+}
+
+// JSRF_TEST_ITEMS=n (a test): the player joins any race, and in it lays a mine and throws a bomb ahead by turns, every n ticks
+extern "C" int  HostNetEvent(int * mission, float * left, int * racers, int * me);
+extern "C" void HostNetEventJoin(void);
+void ThrowProjectile(D3DVECTOR * position, D3DVECTOR * direction, int target, int kind);
+static void Test(CPlayer * me) {
+	static const char * every = getenv("JSRF_TEST_ITEMS");
+	static int tick, turn;
+	if (every == NULL) return;
+	int mission, racers, in;
+	float left;
+	int phase = HostNetEvent(&mission, &left, &racers, &in);
+	if (phase == 1 && in < 0) HostNetEventJoin();
+	if (phase != 4 || !NetDoorsOnTrack() || ++tick % atoi(every) != 0) return;
+	float angle = me->angleY * 3.14159265f / 32768.0f;
+	D3DVECTOR from = { me->position.x, me->position.y + 8.0f, me->position.z }, ahead = { sinf(angle), 0.0f, cosf(angle) };
+	HostLog("items: the test %s at %.0f %.0f %.0f", turn & 1 ? "throws a bomb" : "lays a mine", from.x, from.y, from.z);
+	ThrowProjectile(&from, &ahead, -1, turn++ & 1 ? 2 : 0);
+}
+
+// What the others did, done here: each tick of a race (NetRaceGoes)
+void NetItemsTick(CPlayer * me) {
+	Test(me);
+	int a, b, mine, kind;
+	float at[3];
+	CMission * mission = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
+	while ((kind = HostNetItemNext(&a, &b, at, &mine)) != 0) {
+		if (mission == NULL || !NetDoorsOnTrack()) continue;
+		D3DVECTOR place = { at[0], at[1], at[2] }, none = { 0.0f, 0.0f, 0.0f };
+		switch (kind) {
+		case TAKEN: {
+			if (mission->pickupListsAllocated == NULL || (UINT)a >= mission->layout->pickupLists.count || (int)mission->pickupListsAllocated[a] <= 0) break;
+			PickupList * list = (PickupList *)g_lpActMan->GetAction((eACTID)mission->pickupListsAllocated[a]);
+			if (list == NULL || (UINT)b >= list->count || !list->allocatedPickups[b].visible) break;
+			Pickup & pickup = list->allocatedPickups[b];
+			pickup.visible = FALSE;
+			pickup.hideFrames = pickup.type == 5 ? 120 : 7200;
+			HostLog("items: another player took pickup %d of list %d", b, a);
+			break;
+		}
+		case MINE:
+			s_making = TRUE;
+			Keep(new CMine(mission, eACTID_NOTINDEXED, eACTFLAG_NONE, &place, &none));
+			HostLog("items: a mine of another player's is laid at %.0f %.0f %.0f", at[0], at[1], at[2]);
+			s_making = FALSE;
+			break;
+		case BLAST: {
+			if (mine == 1) place = me->position;
+			else if (mine >= 2) {   // at one of the game's own racers that this game has
+				CPlayer * rival = NetRivalPlayer(mine - 2);
+				if (rival == NULL) break;
+				place = rival->position;
+			}
+			// a mine of theirs that is here goes off, if it has not; else the blast alone
+			CProjectile * close = NULL;
+			for (CProjectile * one : s_theirs) {
+				if (one == NULL) continue;
+				float dx = one->position.x - at[0], dy = one->position.y - at[1], dz = one->position.z - at[2];
+				if (dx * dx + dy * dy + dz * dz < 30.0f * 30.0f) close = one;
+			}
+			if (close != NULL && close->state != 0 && !mine) break;
+			if (close != NULL && close->state == 0) {
+				if (mine) close->position = close->prevPosition = place;
+				close->state = 1;
+				break;
+			}
+			s_making = TRUE;
+			CProjectile * blast = new CFallingProjectile(mission, eACTID_NOTINDEXED, eACTFLAG_NONE, &place, &none);
+			s_making = FALSE;
+			blast->state = 1;
+			Keep(blast);
+			HostLog("items: a bomb of another player's goes off%s", mine ? " at this player" : "");
+			break;
+		}
+		}
+	}
+}

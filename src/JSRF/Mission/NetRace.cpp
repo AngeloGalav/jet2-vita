@@ -3,6 +3,7 @@ track from wherever they are, as by an exit, is held on the line until all are t
 back where they were when it ends. The laps are the game's own: the track's path, which the mission made
 (NetDoors.cpp), counts them for the player (CPlayer::racePathMember). */
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +20,7 @@ extern "C" int  HostNetState(void);   // host/online.cpp, as the rest
 extern "C" int  HostNetEvent(int * mission, float * left, int * racers, int * me);
 extern "C" int  HostNetEventGrid(void);
 extern "C" int  HostNetEventLaps(void);
+extern "C" int  HostNetTrack(int mission);
 extern "C" void HostNetEventTitle(char * text, int size);
 extern "C" int  HostNetEventRacer(int index, char * name, int size, int * lap, unsigned * time);
 extern "C" void HostNetEventJoin(void);
@@ -43,9 +45,28 @@ static void TestRun(CPlayer * me) {
 	RacePath * path = g_RacePathManager.paths;
 	if (every == NULL || path == NULL || ++tick % atoi(every) != 0) return;
 	int count = (int)path->lapLength_MAYBE, next = me->racePathMember->section;
-	const D3DVECTOR & a = path->sections[next % count].position, & b = path->sections[(next + 1) % count].position;
-	float at[3] = { (a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, (a.z + b.z) * 0.5f };
-	D3DVECTOR was = me->position;
+	// through the middle of the next section's gate (the four corners the mission's file has for it: a section's own
+	// position is at the gate's foot, which may be far under the floor), from just before it to just past it on the way
+	// to the gate after
+	CMission * running = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
+	if (running == NULL || running->layout->racePathLists.count == 0) return;
+	RacePathSource * source = (RacePathSource *)running->layout->racePathLists.offset.p;
+	if ((int)source->count != count) return;
+	D3DVECTOR a, b;
+	for (int i = 0; i < 2; i++) {
+		const RaceSectionSource & gate = source->sections[(next + i) % count];
+		D3DVECTOR & middle = i ? b : a;
+		middle.x = (gate.p0.x + gate.p1.x + gate.p2.x + gate.p3.x) * 0.25f;
+		middle.y = (gate.p0.y + gate.p1.y + gate.p2.y + gate.p3.y) * 0.25f;
+		middle.z = (gate.p0.z + gate.p1.z + gate.p2.z + gate.p3.z) * 0.25f;
+	}
+	float dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, length = sqrtf(dx * dx + dy * dy + dz * dz);
+	if (length < 1.0f) return;
+	float step = 8.0f / length;
+	float at[3] = { a.x + dx * step, a.y + dy * step, a.z + dz * step };
+	D3DVECTOR was = { a.x - dx * step, a.y - dy * step, a.z - dz * step };
+	HostLog("race: the test goes through section %d of %d (lap %d), from %.0f %.0f %.0f where the player was at %.0f %.0f %.0f", next, count,
+	        me->racePathMember->lap, was.x, was.y, was.z, me->position.x, me->position.y, me->position.z);
 	HostPlayerPlace(at, (int)me->angleY);
 	me->lastPosition = was;
 }
@@ -53,9 +74,26 @@ static void TestRun(CPlayer * me) {
 // JSRF_TEST_RACER=1 (a test): the player is the game's own racer, the one the versus race over this track puts beside too
 // few players, on the route its mission has for it. With JSRF_NET_RACE=file (host/online.cpp) that makes the runs that the
 // bots of the online world race (tools/races.py)
-static void TestRacer(CMission * running, CPlayerInput * input) {
+static void TestRacer(CMission * running, CPlayerInput * input, CPlayer * me) {
 	static const char * on = getenv("JSRF_TEST_RACER");
-	if (on == NULL || input == NULL || input->state == 4 || running->layout->playerPaths.count == 0) return;
+	if (on == NULL || input == NULL || running->layout->playerPaths.count == 0) return;
+	// One who has gone nowhere for two seconds is stuck (the racer of the Bottom point of Sewage Facility misses a jump
+	// and skates at the stairs after it for ever): a hop up and towards the track's next gate
+	static D3DVECTOR held;
+	static int still;
+	float mx = me->position.x - held.x, my = me->position.y - held.y, mz = me->position.z - held.z;
+	if (mx * mx + my * my + mz * mz > 15.0f * 15.0f) held = me->position, still = 0;
+	else if (++still >= 120 && running->layout->racePathLists.count > 0) {
+		still = 0;
+		RacePathSource * source = (RacePathSource *)running->layout->racePathLists.offset.p;
+		const RaceSectionSource & gate = source->sections[me->racePathMember->section % source->count];
+		float dx = (gate.p0.x + gate.p1.x + gate.p2.x + gate.p3.x) * 0.25f - me->position.x, dz = (gate.p0.z + gate.p1.z + gate.p2.z + gate.p3.z) * 0.25f - me->position.z;
+		float length = sqrtf(dx * dx + dz * dz), step = length > 1.0f ? 12.0f / length : 0.0f;
+		float at[3] = { me->position.x + dx * step, me->position.y + 14.0f, me->position.z + dz * step };
+		HostLog("race: the racer is stuck at %.0f %.0f %.0f: a hop", me->position.x, me->position.y, me->position.z);
+		HostPlayerPlace(at, (int)me->angleY);
+	}
+	if (input->state == 4) return;
 	input->playerMember->path = running->layout->playerPaths.offset.p;
 	input->state = 4;
 	input->StartMemberState(input->playerMember);
@@ -63,11 +101,16 @@ static void TestRacer(CMission * running, CPlayerInput * input) {
 }
 
 // Each tick of play in a stage of the world (NetDoorsExit): the number of the mission to go to, or -1
+void NetItemsTick(CPlayer * me);   // NetItems.cpp
+void NetRivalsTick(BOOL held, unsigned elapsed, int grid);
 int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
+	NetItemsTick(me);
 	int track, racers, mine;
 	float left;
 	int phase = HostNetEvent(&track, &left, &racers, &mine);
 	CPlayerInput * input = Input();
+	// the game's own racers, where this game has them (Player/NetGhost.cpp): none when it is in no race
+	NetRivalsTick(phase <= COUNT, phase >= PLAY ? (unsigned)((HostGameSeconds() - s_go) * 1000.0) : 0, HostNetEventGrid());
 	static BOOL held;
 	BOOL down = input != NULL && (g_inputs[0].heldButtonMask & 0x2000) != 0;
 	if (down && !held && phase == GATHER) HostNetEventJoin();
@@ -85,12 +128,11 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 			s_back.mission = mission;
 			s_back.at[0] = me->position.x, s_back.at[1] = me->position.y, s_back.at[2] = me->position.z;
 			s_back.angle = (int)me->angleY;
-			static const char * grid = getenv("JSRF_TEST_GRID");   // (a test: the place on the line)
-			*place = (grid ? atoi(grid) : HostNetEventGrid()) % 4;
+			*place = HostNetEventGrid();
 			HostLog("race: to the track, place %d", *place);
 			return track;
 		}
-		if (s_back.away && !racing && (mission == 82 || mission == 83)) {
+		if (s_back.away && !racing && HostNetTrack((int)mission)) {
 			// (another event has begun already)
 		} else {
 			return -1;
@@ -111,7 +153,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 		if (input != NULL) input->setSomeFieldToOne();   // held on the line: the pad is not read this tick
 	} else if (phase == PLAY && s_time == 0) {
 		static int lap = -1;
-		TestRacer((CMission *)g_lpActMan->GetAction(eACTID_MISSION), input);
+		TestRacer((CMission *)g_lpActMan->GetAction(eACTID_MISSION), input, me);
 		TestRun(me);
 		if (path->lap != lap) HostLog("race: lap %d, section %d", lap = path->lap, path->section);
 		if (path->lap >= HostNetEventLaps()) s_time = (unsigned)((HostGameSeconds() - s_go) * 1000.0);
@@ -176,6 +218,7 @@ void NetRaceHud() {
 		HostNetEventRacer(mine, name, sizeof name, &lap, &time);
 		Clock(clock, s_time ? s_time : run > 0.0 ? (unsigned)(run * 1000.0) : 0);
 		if (s_time) sprintf(text, "FINISHED  %s", clock);
+		else if (HostNetEventLaps() < 2) strcpy(text, clock);   // (a race of one lap has no laps to count)
 		else sprintf(text, "LAP %d/%d  %s", lap + 1 > HostNetEventLaps() ? HostNetEventLaps() : lap + 1, HostNetEventLaps(), clock);
 		At(24.0f, y, 0.7f, YELLOW, text);
 		y += 24.0f;
@@ -194,6 +237,16 @@ void NetRaceHud() {
 		sprintf(text, "%d  %s  %s", i + 1, name, clock);
 		At(24.0f, y, 0.55f, i == mine ? YELLOW : WHITE, text);
 		y += 17.0f;
+	}
+	if (mine >= 8) {   // (the first eight, and this player wherever they stand)
+		int lap = 0;
+		unsigned time = 0;
+		if (HostNetEventRacer(mine, name, sizeof name, &lap, &time)) {
+			if (time) Clock(clock, time);
+			else clock[0] = 0;
+			sprintf(text, "%d  %s  %s", mine + 1, name, clock);
+			At(24.0f, y, 0.55f, YELLOW, text);
+		}
 	}
 	HostForceHudSide(0);
 }

@@ -9,6 +9,9 @@ A separate object: functions of PlayerLandState call forward into it, and a func
 
 // The cases of the first switch pick the hit reaction (PlayReactionVoice0 and
 // relatives) and the second the effect action created for it (CPickupEffect).
+extern void HostLog(const char * format, ...);
+BOOL NetGhostIs(const CPlayer * player);
+
 // Address: 0x00092FF0
 // Status: matching
 void CPlayer::dealDamage_MAYBE(UINT damage, int reaction, UINT idOfSomethingToCreate, int dropsBall) {
@@ -603,6 +606,7 @@ int CPlayer::damageMisc1(int kind, float unused) {
 // Address: 0x00094000
 // Status: matching
 int CPlayer::ExplosionContact(int kind, float unused) {
+	HostLog("player: a blast hits this one (%s)", NetGhostIs(this) ? "a stand-in" : "this game's own");
 	this->cameraMode = CAMMODE_DEFAULT;
 	dealDamage_MAYBE(this->stats->damageExplosion, 2, 5, 1);
 	this->angleY = this->contactAngle;
@@ -612,6 +616,7 @@ int CPlayer::ExplosionContact(int kind, float unused) {
 // Address: 0x00094050
 // Status: matching
 int CPlayer::damageExplosion(int kind, float unused) {
+	HostLog("player: a blast hits this one (%s)", NetGhostIs(this) ? "a stand-in" : "this game's own");
 	this->cameraMode = CAMMODE_DEFAULT;
 	dealDamage_MAYBE(this->stats->damageExplosion, 2, 5, 1);
 	this->angleY = this->contactAngle;

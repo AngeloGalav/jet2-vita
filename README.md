@@ -78,11 +78,11 @@ The online world is fought over by three gangs, all day, every day: **Poison Jam
 
 ### Races and parks
 
-- **Race:** type **/race** in the chat, or **/race expo** or **/race sewage** to choose the track. Everyone online has a minute to join with **J** or **D-pad down**. Two laps, then everybody goes back to where they were. **/cancel** calls off a race you started.
+- **Race:** type **/race** in the chat for a track at random, or name one: **expo**, **sewage**, **stadium**, **chuo**, **bottom**, **highway** (City Rush, one lap), **dogenzaka** (the story's race) and **dogenzakadash**, **kibogaoka**, **dino**, **highwaydash** (Jet Dashes, once from start to finish). Everyone online has a minute to join with **J** or **D-pad down**, and afterwards everybody goes back to where they were. Fewer than four racers are joined by the game's own CPU racers (a number after it, as **/race 20** or **/race chuo 20**, makes it that many racers instead), and items, bombs and mines work between everyone in the race. **/cancel** calls off a race you started.
 - **Parks:** Showa, Raden and Tsuzura Park are open from the Garage: up the stairs and across from the 99th Street exit, at the corner where the yellow fence was, and down the alley beside it.
 
 **Chat:** **T**.
 
 ## Reporting a problem
 
-Send `jsrf.log` from beside the game (`Jet2.exe`, or `Jet2` on macOS and Linux). After a crash, send the `-crashed` log from the `logs` folder and the `.dmp` beside it.
+Send `jsrf.log` from beside the game (`Jet2.exe`, or `Jet2` on macOS and Linux). After a crash, send the `-crashed` log from the `logs` folder: that one file has what the game was doing and the whole run's recording, which plays the run again.
