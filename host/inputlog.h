@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include <stdio.h>
 // Input logging and replay (host/inputlog.cpp)
 #pragma pack(push, 1)
 struct LogPad {   // the Xbox pad's state, as host/input.cpp's XPad
