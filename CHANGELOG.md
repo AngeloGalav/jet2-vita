@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.9.6 (2026-12-17)
+
+- **Draw Whole Stage is gone:** the experimental setting is removed from the launcher and the pause screen. The stage is drawn as before with it off, with the fixes to what is in sight that the game already had.
+- **Online races with many racers:** a list the game keeps of who stands in which part of a track had room for four players' worth and nothing stopped it at its end. With the game's own racers on the start line it could be written past. It has the room now, and a limit.
+- **A crash log names the culprit:** when something writes past the end of its memory, the game usually crashes later and somewhere else. The `-crashed` log now says which block was written past and what made it.
+
 ## v0.9.5 (2026-12-17)
 
 - **Fixed:** online, your own graffiti showed as the plain default ones on your screen (everyone else saw the right ones) until you picked some in the Garage. You now see your gang's from the start.

@@ -86,5 +86,32 @@ extern "C" void HostGameState(void (*put)(const char * line)) {
 		used += snprintf(line + used, sizeof line - used, " %x", id);
 		if (used > 120) put(line), used = 0;
 	}
-	if (used) put(line);
+	if (used) put(line), used = 0;
+	// An action's pointer that is none (the game's memory is all above 4 GB, and a block is on a multiple of 8): the
+	// table was written over by something else. Its bytes around the first such say by what: sixty-four actions of
+	// it, four a line, and the manager's own members in front of the table.
+	int bad = 0, first = -1;
+	for (int id = 0; id < eACTID_CNT; id++) {
+		size_t p = (size_t)g_lpActMan->m_lpActTbl[id];
+		if (p == 0 || (p >> 32 != 0 && p >> 47 == 0 && (p & 7) == 0)) continue;
+		if (first < 0) first = id;
+		bad++;
+	}
+	if (bad == 0) return;
+	snprintf(line, sizeof line, "%d actions' pointers are none of the game's, the first action %x's: the table was written over", bad, first);
+	put(line);
+	auto bytes = [&](const char * what, const unsigned char * from, int count) {
+		for (int at = 0; at < count; at += 32) {
+			used = snprintf(line, sizeof line, " %s+%04x:", what, at);
+			for (int b = at; b < at + 32 && b < count; b++)
+				used += snprintf(line + used, sizeof line - used, b % 8 ? "%02x" : " %02x", from[b]);
+			put(line);
+		}
+	};
+	bytes("manager", (const unsigned char *)g_lpActMan, (int)((const unsigned char *)g_lpActMan->m_lpActTbl - (const unsigned char *)g_lpActMan));
+	int from = first < 8 ? 0 : first - 8;
+	if (from > eACTID_CNT - 64) from = eACTID_CNT - 64;
+	snprintf(line, sizeof line, "the table from action %x:", from);
+	put(line);
+	bytes("table", (const unsigned char *)&g_lpActMan->m_lpActTbl[from], 64 * (int)sizeof g_lpActMan->m_lpActTbl[0]);
 }

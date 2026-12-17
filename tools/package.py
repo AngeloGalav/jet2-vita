@@ -62,6 +62,11 @@ def windows(hd):
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
         for f in sorted(folder.rglob('*')):
             z.write(f, f.relative_to(folder))
+    # the link's map of this Jet2.exe, kept beside the release (not in it): a crash log of this version has its
+    # frames, and its blocks' makers, as offsets into the program, and tools/symbolize.py names them from the map
+    maps = sorted(PORT.glob('build/**/jsrf.map'), key=lambda m: abs(m.stat().st_mtime - (PORT / 'Jet2.exe').stat().st_mtime))
+    if maps:
+        shutil.copy2(maps[0], DIST / f'{name}.map')
     return out
 
 

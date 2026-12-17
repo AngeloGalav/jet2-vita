@@ -226,7 +226,6 @@ static void ReadOptions() {
 		else if (!strcmp(line, "stickdead")) g_options.stickDead = std::clamp(value, 0, 60);
 		else if (!strcmp(line, "farplane")) g_options.drawDistance = value;
 		else if (!strcmp(line, "objectdistance")) g_options.objectDistance = value;
-		else if (!strcmp(line, "visibilitylist")) g_options.visibilityList = value != 0;
 		else if (!strcmp(line, "drawdistance")) percent = value;   // v0.3's: percent of the original, 0 unlimited
 		else if (!strcmp(line, "msaa")) g_options.msaa = value;
 		else if (!strcmp(line, "renderscale")) g_options.renderScale = value;
@@ -299,8 +298,8 @@ extern "C" float HostDrawDistance(void) {
 	static bool logged;
 	if (!logged) {
 		logged = true;
-		HostLog("draw distance %d, objects %d, visibility list %d, fog %d, anisotropy %d", g_options.drawDistance,
-		        g_options.objectDistance, g_options.visibilityList, !g_options.noFog, g_options.anisotropy);
+		HostLog("draw distance %d, objects %d, fog %d, anisotropy %d", g_options.drawDistance,
+		        g_options.objectDistance, !g_options.noFog, g_options.anisotropy);
 	}
 	return g_options.objectDistance / 500.0f;
 }
@@ -310,12 +309,6 @@ extern "C" float HostDrawDistance(void) {
 float HostFarScale() {
 	ReadOptions();
 	return g_options.drawDistance / 5000.0f;
-}
-
-// Whether the stage's visibility lists decide which of it is drawn (JSRF/Core/DrawDistance.hpp, DrawAll)
-extern "C" int HostVisibilityList(void) {
-	ReadOptions();
-	return g_options.visibilityList;
 }
 
 // The game's language (JSRF/Files/Language.hpp, x64/edits.py): the launcher's, else English, which the code Jet2
@@ -520,8 +513,7 @@ extern "C" void HostSoundSettingSet(int which, int value) {
 }
 
 // The graphics settings on the pause screen's settings (src/JSRF/Menu/PauseSettings.cpp), as the launcher offers them:
-// 0 update rate, 1 draw distance, 2 object draw distance, 3 the visibility list (shown as Draw Whole Stage, on
-// with the list off), 4 fog, 5 anisotropic filtering, 6 anti-aliasing,
+// 0 update rate, 1 draw distance, 2 object draw distance, 3 unused, 4 fog, 5 anisotropic filtering, 6 anti-aliasing,
 // 7 render scale, 8 vsync, 9 HDR, 10 HDR's white; and the Game page's camera: 11 freelook (the right stick's and the
 // mouse's), 12 the camera mode (what the mouse turns: Free the camera alone, Locked the skater with it), 13 the
 // mouse's sensitivity; 14 the sound's HRTF (no row now: the 3D sounds are panned, host/sound.cpp); 15 the custom music (Off, Mixed, Only: host/music.cpp); and
@@ -585,10 +577,6 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 	case 2:
 		g_options.objectDistance = Step(s_objects, g_options.objectDistance, direction);
 		SetIniValue("objectdistance", g_options.objectDistance);
-		break;
-	case 3:
-		g_options.visibilityList = !g_options.visibilityList;
-		SetIniValue("visibilitylist", g_options.visibilityList);
 		break;
 	case 4:
 		g_options.noFog = !g_options.noFog;
@@ -702,7 +690,6 @@ extern "C" void HostGraphicsText(int item, char * text, int size) {
 	case 0: snprintf(text, size, "%d Hz", HostPendingTickRate()); break;
 	case 1: snprintf(text, size, g_options.drawDistance == 5000 ? "%d (original)" : "%d", g_options.drawDistance); break;
 	case 2: snprintf(text, size, g_options.objectDistance == 500 ? "%d (original)" : "%d", g_options.objectDistance); break;
-	case 3: snprintf(text, size, g_options.visibilityList ? "Off" : "On"); break;   // Draw Whole Stage: the list off
 	case 4: snprintf(text, size, g_options.noFog ? "Off" : "On"); break;
 	case 5: snprintf(text, size, g_options.anisotropy > 1 ? "%dx" : "Off", g_options.anisotropy); break;
 	case 6:

@@ -2,6 +2,7 @@
 // sixteen bytes as the Xbox's does, which the SSE code counts on.
 #include <malloc.h>
 #include <string.h>
+#include <stdio.h>
 #include "host.h"
 
 #ifdef _WIN32
@@ -66,12 +67,15 @@ volatile long g_hostHoldingLow;
 // The heap of everything the game may be handed is above 4 GB (host/lowmem.cpp).
 extern "C" void * HostLowHeapAlloc(size_t bytes, void ** heap);
 
-// In front of every block: what HeapAlloc returned, the size asked for and a mark of ours.
+// In front of every block: what HeapAlloc returned, the size asked for and a mark of ours; for a block of the game's
+// heap, who asked for it and its place in the table of them (below).
 struct Header {
 	void * heap;   // the heap raw is of
 	void * raw;
 	size_t bytes;
 	unsigned mark;
+	unsigned place;
+	void * maker;
 };
 constexpr unsigned MARK = 0x31366C41;
 constexpr unsigned MARK_PROCESS = 0x50366C41;   // of the process's heap (see g_hostHoldingLow)
@@ -107,6 +111,91 @@ static void * GuardAlloc(size_t) { return nullptr; }
 #endif
 
 extern "C" void * HostWatchAlloc(size_t bytes);
+
+// A write past the end of a block, named. Every block of the game's heap ends with TAIL, eight bytes that nothing
+// writes, and is kept in a table with the address that asked for it. A block freed with its TAIL changed is logged
+// then, and a crash's report and F12's (host/log.cpp's Recorder) look at every block there is: the one written past
+// its end is the culprit of a crash that is somewhere else, in whatever lay behind it, and the log has its size and
+// its maker (an offset into the program, which the build's map names: tools/symbolize.py).
+#ifdef _MSC_VER
+#include <intrin.h>
+extern "C" char __ImageBase;
+#define CALLER _ReturnAddress()
+static char * Image() { return &__ImageBase; }
+static void Lock(volatile long * lock) { while (_InterlockedExchange(lock, 1)) {} }
+static void Unlock(volatile long * lock) { _InterlockedExchange(lock, 0); }
+#else
+extern "C" char * g_image;   // posix/memory.cpp
+#define CALLER __builtin_return_address(0)
+static char * Image() { return g_image; }
+static void Lock(volatile long * lock) { while (__sync_lock_test_and_set(lock, 1)) {} }
+static void Unlock(volatile long * lock) { __sync_lock_release(lock); }
+#endif
+static const unsigned char TAIL[8] = { 0x4A, 0x65, 0x74, 0x32, 0xE7, 0x1D, 0xB1, 0x0C };
+constexpr unsigned PLACES = 1u << 20;   // more blocks than these at once are not in the table, and not looked at
+static void * s_blocks[PLACES];         // a block, or (a number below PLACES) the next free place; place 0 is none
+static unsigned s_freePlace, s_usedPlaces = 1;
+static volatile long s_blocksLock;
+
+static unsigned Keep(void * p) {
+	Lock(&s_blocksLock);
+	unsigned place = s_freePlace;
+	if (place) s_freePlace = (unsigned)(size_t)s_blocks[place];
+	else if (s_usedPlaces < PLACES) place = s_usedPlaces++;
+	if (place) s_blocks[place] = p;
+	Unlock(&s_blocksLock);
+	return place;
+}
+
+static void Forget(void * p, unsigned place) {
+	if (!place || place >= PLACES) return;
+	Lock(&s_blocksLock);
+	if (s_blocks[place] == p) {
+		s_blocks[place] = (void *)(size_t)s_freePlace;
+		s_freePlace = place;
+	}
+	Unlock(&s_blocksLock);
+}
+
+static bool Whole(const void * p, size_t bytes) { return !memcmp((const char *)p + bytes, TAIL, sizeof TAIL); }
+
+static void Overrun(char * line, size_t size, const void * p, const Header * header) {
+	const unsigned char * end = (const unsigned char *)p + header->bytes;
+	snprintf(line, size, "memory: the block at %p of %llu bytes, made by image+0x%llx, was written past its end: after it "
+	         "%02x %02x %02x %02x %02x %02x %02x %02x", p, (unsigned long long)header->bytes,
+	         (unsigned long long)((char *)header->maker - Image()), end[0], end[1], end[2], end[3], end[4], end[5], end[6], end[7]);
+}
+
+// Every block of the game's heap, looked at: a line for each written past its end or with its header written over
+// (by what is in front of it), the first sixteen of them, and the count. Without the lock: this is a crash's report
+// too, and the thread that crashed may hold it.
+extern "C" void HostHeapCheck(void (*put)(const char * line)) {
+	char line[200];
+	unsigned blocks = 0, broken = 0;
+	unsigned long long total = 0;
+	for (unsigned place = 1; place < s_usedPlaces && place < PLACES; place++) {
+		void * p = s_blocks[place];
+		if ((size_t)p < PLACES) continue;
+		const Header * header = (const Header *)p - 1;
+		blocks++;
+		if (header->mark != MARK || header->place != place) {
+			if (broken++ < 16) {
+				snprintf(line, sizeof line, "memory: the block at %p has its header written over (by what is in front of it)", p);
+				put(line);
+			}
+			continue;
+		}
+		total += header->bytes;
+		if (Whole(p, header->bytes)) continue;
+		if (broken++ < 16) {
+			Overrun(line, sizeof line, p, header);
+			put(line);
+		}
+	}
+	snprintf(line, sizeof line, "memory: %u blocks of the game's heap, %llu bytes; %u written past their end or over", blocks, total, broken);
+	put(line);
+}
+
 #if defined(_WIN64) || !defined(_WIN32)
 // src/JSRF/Files/WideFiles.cpp: frees what the data-file loaders built from the block [block, block + size)
 void WideBlockFreed(void * block, size_t size);
@@ -115,7 +204,7 @@ extern "C" bool HostWatchFree(void * base);
 
 extern "C" {
 
-void * __cdecl malloc(size_t bytes) {
+static void * Allocate(size_t bytes, void * maker) {
 	if (bytes > 0x7FFF0000) return nullptr;
 	if (Guarding() && !g_hostHoldingLow) return GuardAlloc(bytes);
 	// large blocks, the files the game loads its textures from among them, are watched for writes
@@ -138,12 +227,16 @@ void * __cdecl malloc(size_t bytes) {
 		}
 	}
 	void * heap = nullptr;
-	char * raw = (char *)HostLowHeapAlloc(bytes + sizeof(Header) + 16, &heap);
+	char * raw = (char *)HostLowHeapAlloc(bytes + sizeof(Header) + 16 + sizeof TAIL, &heap);
 	if (!raw) return nullptr;
 	char * p = (char *)(((size_t)raw + sizeof(Header) + 15) & ~(size_t)15);
-	((Header *)p)[-1] = { heap, raw, bytes, MARK };
+	memcpy(p + bytes, TAIL, sizeof TAIL);
+	((Header *)p)[-1] = { heap, raw, bytes, MARK, 0, maker };
+	((Header *)p)[-1].place = Keep(p);
 	return p;
 }
+
+void * __cdecl malloc(size_t bytes) { return Allocate(bytes, CALLER); }
 
 void __cdecl free(void * p) {
 	if (!p) return;
@@ -179,18 +272,28 @@ void __cdecl free(void * p) {
 		HeapFree(GetProcessHeap(), 0, p);
 		return;
 	}
+	if (!Whole(p, header->bytes)) {
+		static int told;
+		if (told < 16) {
+			told++;
+			char line[200];
+			Overrun(line, sizeof line, p, header);
+			HostLog("%s (seen as it is freed)", line);
+		}
+	}
+	Forget(p, header->place);
 	header->mark = 0;
 	HeapFree(header->heap, 0, header->raw);
 }
 
-void * __cdecl calloc(size_t count, size_t bytes) { return malloc(count * bytes); }
+void * __cdecl calloc(size_t count, size_t bytes) { return Allocate(count * bytes, CALLER); }
 
 void * __cdecl realloc(void * p, size_t bytes) {
-	if (!p) return malloc(bytes);
+	if (!p) return Allocate(bytes, CALLER);
 #ifndef _WIN32
 	if (Foreign(p)) return __real_realloc(p, bytes);
 #endif
-	void * q = malloc(bytes);
+	void * q = Allocate(bytes, CALLER);
 	if (q) {
 		size_t old = ((Header *)p - 1)->bytes;
 		memcpy(q, p, old < bytes ? old : bytes);
@@ -203,8 +306,8 @@ size_t __cdecl _msize(void * p) { return p ? ((Header *)p - 1)->bytes : 0; }   /
 
 }
 
-void * operator new(size_t bytes) { return malloc(bytes); }
-void * operator new[](size_t bytes) { return malloc(bytes); }
+void * operator new(size_t bytes) { return Allocate(bytes, CALLER); }
+void * operator new[](size_t bytes) { return Allocate(bytes, CALLER); }
 void operator delete(void * p) noexcept { free(p); }
 void operator delete[](void * p) noexcept { free(p); }
 void operator delete(void * p, size_t) noexcept { free(p); }

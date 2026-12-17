@@ -14,7 +14,6 @@ struct HostOptions {
 	int stickDead = 20;         // both sticks' dead zone, percent of their travel (host/input.cpp)
 	int drawDistance = 5000;    // the far plane, past which nothing is drawn: 5000 as on the Xbox, up to 10000 (HostFarScale)
 	int objectDistance = 500;   // the distance objects are drawn to: 500 as on the Xbox, up to 10000 (HostDrawDistance)
-	bool visibilityList = true; // the stage's lists of what can be seen from where decide which of it is drawn
 	bool noFog = false;         // no fog
 	int anisotropy = 16;        // anisotropic filtering of every smoothed texture: 1 (off, as on the Xbox), 2, 4, 8 or 16
 	bool dlaa = false;          // anti-aliasing by DLAA (NVIDIA's DLSS at the full resolution) in place of MSAA: Windows, an RTX card

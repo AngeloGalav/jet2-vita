@@ -39,14 +39,14 @@ void HostLog(const char * format, ...);   // host/log.cpp
 // half). The display's and the graphics' rows show the game behind them, so that what they change can be seen. HDR's
 // three detail rows (its white, peak and HUD white) are left out, drawn and moved through, while HDR is off
 // (HostGraphicsHidden).
-static const int ITEMS = 29, ROWS = 24, GRAPHICS = 6, AUDIO = 5, DISPLAY = 9, QUALITY = 18, HDR_WHITE = GRAPHICS + 10, MOUSE_SENS = GRAPHICS + 13, STICK_SENS = GRAPHICS + 21, STICK_DEAD = GRAPHICS + 22;
+static const int ITEMS = 29, ROWS = 23, GRAPHICS = 6, AUDIO = 5, DISPLAY = 9, QUALITY = 18, HDR_WHITE = GRAPHICS + 10, MOUSE_SENS = GRAPHICS + 13, STICK_SENS = GRAPHICS + 21, STICK_DEAD = GRAPHICS + 22;
 static const int HDR_PEAK = GRAPHICS + 16;
 static const int s_order[ROWS] = { GRAPHICS + 11, MOUSE_SENS, STICK_SENS, STICK_DEAD, 0,
                                     2, 1, 3, GRAPHICS + 15,
                                     5, 4, GRAPHICS + 7, GRAPHICS + 0, GRAPHICS + 8, GRAPHICS + 9, HDR_WHITE, HDR_PEAK, GRAPHICS + 17,
-                                    GRAPHICS + 6, GRAPHICS + 5, GRAPHICS + 1, GRAPHICS + 2, GRAPHICS + 3, GRAPHICS + 4 };
+                                    GRAPHICS + 6, GRAPHICS + 5, GRAPHICS + 1, GRAPHICS + 2, GRAPHICS + 4 };
 static const char * s_graphicsNames[ITEMS - GRAPHICS] = {
-	"Update Rate", "Draw Distance", "Object Draw Distance", "Draw Whole Stage (Experimental)", "Fog", "Anisotropic Filtering",
+	"Update Rate", "Draw Distance", "Object Draw Distance", "" /* 3: unused */, "Fog", "Anisotropic Filtering",
 	"Anti-aliasing", "Render Scale", "VSync", "HDR", "HDR Brightness", "Freelook", "Camera Mode", "Mouse Sensitivity", "HRTF", "Custom Music",
 	"HDR Peak", "HDR HUD Brightness", "HDR Highlights", "HDR Colour", "Camera Recentering", "Stick Sensitivity", "Stick Dead Zone"
 };

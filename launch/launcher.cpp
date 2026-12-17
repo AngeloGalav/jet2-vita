@@ -259,7 +259,7 @@ struct Options {
 	// as a new player has them (and host/video.h): the desktop's size in fullscreen, 240 Hz, drawn
 	// as far as on the Xbox, 4x MSAA
 	int width = 0, height = 0;
-	bool fullscreen = true, freeLook = true, noFog = false, visibilityList = true;
+	bool fullscreen = true, freeLook = true, noFog = false;
 	int mouseLook = 1;        // the mouse turns the camera with Freelook; 0 not
 	bool dlaa = false;        // anti-aliasing by DLAA (NVIDIA's DLSS; Windows, an RTX card) in place of MSAA
 	int logic = 240, start = START_INTROS, character = 0, draw = 5000, objects = 500, anisotropy = 16;
@@ -315,7 +315,6 @@ static Options Read() {
 		else if (!strcmp(line, "logic")) o.logic = value;
 		else if (!strcmp(line, "farplane")) o.draw = value;
 		else if (!strcmp(line, "objectdistance")) o.objects = value;
-		else if (!strcmp(line, "visibilitylist")) o.visibilityList = value != 0;
 		else if (!strcmp(line, "drawdistance")) percent = value;   // v0.3's: percent of the original, 0 unlimited
 		else if (!strcmp(line, "start")) o.start = value;
 		else if (!strcmp(line, "character")) o.character = value;
@@ -368,11 +367,11 @@ static Options Read() {
 static bool Write(const Options & o) {
 	FILE * file = _wfopen((s_folder + L"jsrf.ini").c_str(), L"w");
 	if (!file) return false;
-	fprintf(file, "width=%d\nheight=%d\nfullscreen=%d\nlogic=%d\nfarplane=%d\nobjectdistance=%d\nvisibilitylist=%d\nstart=%d\n"
+	fprintf(file, "width=%d\nheight=%d\nfullscreen=%d\nlogic=%d\nfarplane=%d\nobjectdistance=%d\nstart=%d\n"
 	              "character=%d\nfreelook=%d\nnofog=%d\nanisotropy=%d\n"
 	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\nmouselook=%d\nmousesens=%d\nhrtf=%d\ncustommusic=%d\ncamerarecenter=%d\nsticksens=%d\nstickdead=%d\n"
 	              "musicvolume=%d\neffectvolume=%d\nmusicshuffle=%d\n", o.width, o.height, o.fullscreen,
-	        o.logic, o.draw, o.objects, o.visibilityList, o.start, o.character, o.freeLook, o.noFog, o.anisotropy,
+	        o.logic, o.draw, o.objects, o.start, o.character, o.freeLook, o.noFog, o.anisotropy,
 	        o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens, o.hrtf, o.customMusic, o.cameraRecenter, o.stickSens, o.stickDead,
 	        o.musicVolume, o.effectVolume, o.musicShuffle);
 	if (o.missionChapter >= 0) fprintf(file, "mission=%d,%d\n", o.missionChapter, o.missionNumber);
@@ -932,7 +931,7 @@ static const float BOX_H = H - BOX_Y - PLAY_GAP - PLAY_H - MARGIN;
 
 // What the window shows, each an index into its list (s_modes, s_logics, ...) or 0 and 1
 static struct Settings {
-	int resolution, fullscreen, logic, vsync, hdr, msaa, scale, anisotropy, draw, objects, fog, visibility,
+	int resolution, fullscreen, logic, vsync, hdr, msaa, scale, anisotropy, draw, objects, fog,
 	    camera, mouseSens, stickSens, stickDead, start, character, language, hrtf, customMusic,
 	    musicVolume, effectVolume, musicShuffle;   // the volumes in steps of 5%
 } s_set;
@@ -1049,7 +1048,6 @@ static void BuildPages() {
 		{ L"Anisotropic Filtering", &s_set.anisotropy, ANISOTROPIES, AnisotropyText },
 		{ L"Draw Distance", &s_set.draw, DRAWS, DrawTimes },
 		{ L"Object Draw Distance", &s_set.objects, OBJECTS, ObjectTimes },
-		{ L"Draw Whole Stage (Experimental)", &s_set.visibility, 2, OnOff },   // on: every region of the stage is drawn, the visibility list not used
 		{ L"Fog", &s_set.fog, 2, OnOff },
 	};
 	s_pages[PAGE_CONTROLS] = {
@@ -1737,7 +1735,6 @@ static void LoadSettings(const Options & o) {
 	for (int i = 0; i < DRAWS; i++) if (s_draws[i] == o.draw) s.draw = i;
 	for (int i = 0; i < OBJECTS; i++) if (s_objects[i] == o.objects) s.objects = i;
 	s.fog = !o.noFog;
-	s.visibility = !o.visibilityList;
 	s.camera = !o.freeLook ? 0 : o.cameraRecenter ? 1 : 2;
 	s.mouseSens = (o.mouseSens < 1 ? 1 : o.mouseSens > SENS_MOST ? SENS_MOST : o.mouseSens) - 1;
 	s.stickSens = (o.stickSens < 10 ? 10 : o.stickSens > 400 ? 400 : o.stickSens) / 5 - 2;
@@ -1785,7 +1782,6 @@ static bool Save(Options & o, int & start) {
 	o.stickSens = 10 + s.stickSens * 5;
 	o.stickDead = s.stickDead;
 	o.noFog = !s.fog;
-	o.visibilityList = s.visibility == 0;
 	o.anisotropy = s_anisotropies[s.anisotropy];
 	o.dlaa = s.msaa == DLAA;
 	if (!o.dlaa) o.msaa = s_samples[s.msaa];

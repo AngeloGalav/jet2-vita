@@ -518,7 +518,7 @@ struct Peer {
 
 bool s_session, s_offline, s_started, s_ended;
 int s_slot, s_players = 1, s_rate = 60, s_delay = 2, s_port;
-int s_freeLook = 1, s_far = 5000, s_objects = 500, s_visibility = 1, s_language = 1;
+int s_freeLook = 1, s_far = 5000, s_objects = 500, s_language = 1;
 std::vector<Peer> s_peers;          // the host's: the others; another's: the host
 std::deque<LogPad> s_pads[4];       // each player's pads, from the tick s_first on
 uint32_t s_first[4];
@@ -719,7 +719,7 @@ int Players() { return s_players; }
 int Slot() { return s_slot; }
 bool MainThread() { return s_mainThread && GetCurrentThreadId() == s_mainThread; }
 
-// JSRF_NET="slot,players,rate,delay,port,freelook,far,objects,visibility,language,secret" and JSRF_NET_PEERS=
+// JSRF_NET="slot,players,rate,delay,port,freelook,far,objects,language,secret" and JSRF_NET_PEERS=
 // "ip:port,..." (the host's: the other players in the order of their ports; another's: the host). Without peers the
 // session is played alone, the other pads untouched: a test of the game doing the same twice.
 void Boot() {
@@ -729,9 +729,9 @@ void Boot() {
 	const char * value = getenv("JSRF_NET");
 	if (!value || !*value) return;
 	char secret[32] = "";
-	int n = sscanf(value, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%16[0-9a-fA-F]", &s_slot, &s_players, &s_rate, &s_delay, &s_port,
-	               &s_freeLook, &s_far, &s_objects, &s_visibility, &s_language, secret);
-	if (n < 11 || s_players < 2 || s_players > 4 || s_slot < 0 || s_slot >= s_players || s_delay < 1 || s_delay > 240 ||
+	int n = sscanf(value, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%16[0-9a-fA-F]", &s_slot, &s_players, &s_rate, &s_delay, &s_port,
+	               &s_freeLook, &s_far, &s_objects, &s_language, secret);
+	if (n < 10 || s_players < 2 || s_players > 4 || s_slot < 0 || s_slot >= s_players || s_delay < 1 || s_delay > 240 ||
 	    (s_rate != 60 && s_rate != 120 && s_rate != 240 && s_rate != 480) || strlen(secret) != 16) {
 		Log("JSRF_NET is not a session: %s", value);
 		return;
@@ -784,7 +784,6 @@ void Options() {
 	g_options.freeLook = s_freeLook != 0;
 	g_options.drawDistance = s_far;
 	g_options.objectDistance = s_objects;
-	g_options.visibilityList = s_visibility != 0;
 	g_options.language = s_language;
 }
 

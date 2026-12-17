@@ -78,6 +78,7 @@ int HostFlowState();                                              // host/start.
 void HostWhere(int * chapter, int * mission, int * character);
 extern "C" int HostFrameState(char * out, int size);
 extern "C" void HostGameState(void (*put)(const char * line));    // src/JSRF/Event/HostGlue.cpp
+extern "C" void HostHeapCheck(void (*put)(const char * line));    // host/crt.cpp: the blocks written past their end
 static const LONG FRAMES = 1024;   // a power of 2
 static char s_frames[FRAMES][400];
 static volatile LONG s_frameNext;
@@ -102,6 +103,7 @@ template <class Put> static void Recorder(Put put) {
 	static thread_local void * s_put;
 	s_put = &put;
 	HostGameState([](const char * line) { (*(Put *)s_put)(line); });
+	HostHeapCheck([](const char * line) { (*(Put *)s_put)(line); });
 	put("the last frames (game seconds, tick, flow, chapter/mission/character, pad 1: buttons lx ly rx ry pressures; the game):");
 	Each(s_frames, FRAMES, s_frameNext, put);
 	put("the game's last events (game seconds, tick):");
@@ -417,6 +419,14 @@ static FILE * OpenLog() {
 static FILE * LogFile() {
 	static FILE * file = OpenLog();
 	return file;
+}
+
+// JSRF_CRASH=overrun (HostCrashTest): a block of the game's heap written twelve bytes past its end, and then a fault
+// somewhere else, as such a write ends: the report names the block (host/crt.cpp's HostHeapCheck)
+static void Overrun() {
+	volatile char * block = (volatile char *)malloc(100);
+	for (int i = 0; i < 112; i++) block[i] = (char)0xEE;
+	*(volatile int *)0x10 = 1;
 }
 
 // What a crash's report has past the frames: the flight recorder, and the run's recording
@@ -755,7 +765,7 @@ extern "C" void HostLogStack(const char * why) {
 	Walk(context);
 }
 
-// JSRF_CRASH=av|stack|abort|param|purecall|throw|fastfail (a test, tools/test.py --env): ends the game as that, to see what the
+// JSRF_CRASH=av|overrun|stack|abort|param|purecall|throw|fastfail (a test, tools/test.py --env): ends the game as that, to see what the
 // report of a crash has of it
 static int Recurse(int n) {
 	volatile char pad[4096];
@@ -764,6 +774,7 @@ static int Recurse(int n) {
 }
 void HostCrashTest(const char * how) {
 	HostLog("test: crashing as %s", how);
+	if (!strcmp(how, "overrun")) Overrun();
 	if (!strcmp(how, "av")) *(volatile int *)0x10 = 1;
 	else if (!strcmp(how, "stack")) Recurse(0);
 	else if (!strcmp(how, "abort")) abort();
@@ -831,6 +842,7 @@ extern "C" void HostLogStack(const char * why) { HostLog("%s", why); }
 void HostCrashTest(const char * how) {
 	HostLog("test: crashing as %s", how);
 	if (!strcmp(how, "abort")) abort();
+	if (!strcmp(how, "overrun")) Overrun();
 	*(volatile int *)0x10 = 1;
 }
 #endif

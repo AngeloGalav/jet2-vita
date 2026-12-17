@@ -166,10 +166,17 @@ EDITS = {
     # host/device.cpp's.
     # What decides by distance in play (an enemy off screen, 0x1000000; an effect sequence at rest past 300) is left.
     # The stage's visibility regions (what can be seen from where, not a distance): the stage's lists, made for the
-    # original's reach and wrong in places even at it, are drawn as they are until DrawAll(), then every region that some list shows (one that none does is never seen in
-    # the original: the Garage has a blank white wall in one, across the way to the barricades); the game's
+    # original's reach and wrong in places even at it, are drawn as they are, with what is in sight and not in them (MarkSeen); the game's
     # logic keeps to the lists (g_regionsInSight, for a stage car's collision and sound); with the camera in no region (an
     # event shot from far away shows no stage), none, as the original
+    # The box regions' hits of a frame, every region's one after another in one buffer: the original's has room for 100
+    # and nothing stops at its end (four players never came near it). An online race's start line has its player and the
+    # game's own racers, up to 28 more, in every region there at once, and a hit past the end would be written into the
+    # heap's next block. Room for 4096, and none written past that.
+    'JSRF/Stage/CSysBoxRegionManager.hpp': [('operator new(sizeof(AreaHit) * 100)', 'operator new(sizeof(AreaHit) * 4096)')],
+    'JSRF/Stage/CSysBoxRegionManager.cpp': [
+        ('\t\t\tif (i < region->count) {\n\t\t\t\tregion->hits[region->hitCount].kind', '\t\t\tif (i < region->count && this->used < 4096) {\n\t\t\t\tregion->hits[region->hitCount].kind'),
+    ],
     'JSRF/Files/StageBin.cpp': [
         ('#include <string.h>\n', '#include <string.h>\nvoid NetDoorsModel(struct StageBin * stage, struct ProgressNode * node, const void * textures);   // JSRF/Mission/NetDoors.cpp\nvoid NetDoorsHalls(struct StageBin * stage);\nvoid NetDoorsStageGone(struct StageBin * stage);\n#include "../Core/DrawDistance.hpp"\nunsigned g_regionsInSight[8];\nextern "C" void HostBackdrop(int on);\nextern "C" int HostFreeCam(void);\n'),
         # the parks' way out (JSRF/Mission/NetDoors.cpp): cut as the models are loaded, drawn after them
@@ -179,7 +186,7 @@ EDITS = {
          '\tNetDoorsHalls(this);\n\tif (g_specularEnable != FALSE) {\n\t\tg_specularEnable = FALSE;\n\t\tg_pMGameGLInterface->setSpecularEnable(FALSE);\n\t}\n}\n\n// Address: 0x0006B8F0'),
         ('\tif (this->models != NULL) {\n\t\toperator delete(this->models);',
          '\tNetDoorsStageGone(this);\n\tif (this->models != NULL) {\n\t\toperator delete(this->models);'),
-        # every region that some list shows marked: the visibility list off, or the free camera, which goes where no region
+        # every region that some list shows marked for the free camera, which goes where no region
         # is (the original then shows nothing of the stage)
         ('void CStageRegions::UpdateVisibleRegions(D3DVECTOR * position) {\n',
          'static void MarkAll(CStageRegions * regions) {\n'
@@ -201,13 +208,13 @@ EDITS = {
          '\t\t\tregions->visible[s_seen[k].seen >> 5] |= 1 << (s_seen[k].seen & 0x1F);\n'
          '}\n'
          'void CStageRegions::UpdateVisibleRegions(D3DVECTOR * position) {\n'),
-        ('\t\t\t}\n\t\t}\n\t}\n}\n\n#define REGIONS(visuals)', '\t\t\t}\n\t\t}\n\t}\n\tif (DrawAll() || HostFreeCam()) MarkAll(this);\n}\n\n#define REGIONS(visuals)'),
+        ('\t\t\t}\n\t\t}\n\t}\n}\n\n#define REGIONS(visuals)', '\t\t\t}\n\t\t}\n\t}\n\tif (HostFreeCam()) MarkAll(this);\n}\n\n#define REGIONS(visuals)'),
         ('\t\tthis->visible[b] = 0;\n', '\t\tthis->visible[b] = 0;\n\t\tg_regionsInSight[b] = 0;\n'),
         ('\t\t\t\t\tthis->visible[id >> 5] |= 1 << (id & 0x1F);\n\t\t\t\t}\n\t\t\t\treturn;\n',
          '\t\t\t\t\tthis->visible[id >> 5] |= 1 << (id & 0x1F);\n\t\t\t\t}\n'
          '\t\t\t\tfor (int b = 0; b < 8; b++) g_regionsInSight[b] = this->visible[b];\n'
          '\t\t\t\tMarkSeen(this, i);\n'
-         '\t\t\t\tif (DrawAll() || HostFreeCam()) MarkAll(this);\n'
+         '\t\t\t\tif (HostFreeCam()) MarkAll(this);\n'
          '\t\t\t\treturn;\n'),
         # the sky and the skyline, which hide nothing of a stage drawn farther than they are (host/device.cpp)
         ('\tfor (k = 0; k < 5; k++) {\n\t\tif (this->progresses[this->animGroup][k] != NULL) {\n',
