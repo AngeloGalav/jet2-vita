@@ -682,7 +682,7 @@ def link_posix(env, target, objs):
               *online_defines('-D'), *arm64_includes(target), f'-I{HOST / "posix"}', f'-I{HOST}',
               *([f'-I{BREW / "include"}', f'-I{BREW / "opt/openssl@3/include"}'] if target == DARWIN else []),
               *([f'-I{HOST / "android"}', f'-I{ANDROID_WORK / "sdl/include"}'] if target == ANDROID else [])]
-    headers = max(p.stat().st_mtime for p in [*HOST.glob('*.h'), *(HOST / 'posix').glob('*.h'), PORT / 'build.py'])
+    headers = max(p.stat().st_mtime for p in [*HOST.glob('*.h'), *(HOST / 'posix').glob('*.h'), PORT / 'build.py', PORT / 'VERSION'])   # (the version is compiled in)
     sources = [s for s in sorted(HOST.glob('*.cpp')) if s.name not in WINDOWS_ONLY] + sorted((HOST / 'posix').glob('*.cpp'))
     if target == DARWIN:   # Metal 4 (gpu_metal.mm) is macOS's renderer, in place of Vulkan
         sources = sources + sorted(HOST.glob('*.mm'))   # (gpu_vulkan.cpp loads Vulkan itself, through SDL: JSRF_RENDERER=vulkan)
