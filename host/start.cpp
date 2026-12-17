@@ -29,7 +29,8 @@ extern "C" int * HostSequenceMethod(CActBase * sequence);   // CActSequence::m_N
 enum {
 	GLOBAL_CHAPTER = 2, GLOBAL_MISSION = 3, GLOBAL_MENUMISSION = 6, GLOBAL_CHARID_P1 = 13, GLOBAL_SPAWNPOS = 77, GLOBAL_TITLEMENUSELECTION = 460,
 	SEQUENCE_LOADLOGOS = 6, SEQUENCE_WAITLOGOS = 8, SEQUENCE_PREPARETITLE = 10, SEQUENCE_HANDLETITLEMENU = 14,
-	SEQUENCE_WAITENDLOADGAMEMENU = 16, SEQUENCE_GARAGEMENU = 20, SEQUENCE_STORYMISSION = 28, TITLE_LOADGAME = 1,
+	SEQUENCE_WAITENDLOADGAMEMENU = 16, SEQUENCE_LOADTAGS = 17, SEQUENCE_WAITLOADTAGS = 18, SEQUENCE_GARAGEMENU = 20,
+	SEQUENCE_NOP = 24, SEQUENCE_STORYMISSION = 28, TITLE_LOADGAME = 1,
 	TITLE_VSMENU = 2, ACT_SAVEMENU = 0x12AF,
 };
 
@@ -76,6 +77,7 @@ static int s_startOnline, s_startMission;
 // choosing a character (mission 97), then at the first start point of this mission of chapter 9: 0 the Garage, or
 // the stage the server says has the most players in it.
 extern "C" void HostNetWorld(void);
+extern "C" int HostNetWorldGraffiti(void);
 extern "C" void HostStartOnline(int mission) {
 	s_startOnline = 1;
 	s_startMission = mission;
@@ -95,8 +97,22 @@ void HostSkipToMission() {
 	if (net::Session()) { NetFlow(); return; }
 	if (s_startOnline && g_lpActMan) {
 		CActBase * sequence = g_lpActMan->GetAction((eACTID)0);
-		if (sequence && *HostSequenceMethod(sequence) == SEQUENCE_STORYMISSION) {
+		// The online game's save data is made before the game loads the player's graffiti (LoadTags, which for a New
+		// Game reads the texture the disc has of chapter 1's): the texture is made from the graffiti the player has
+		// online instead, as a loaded game's is from its save. Made at the mission, as it was, the player's own marks
+		// were drawn in chapter 1's graffiti on their own screen, and in the right ones on everybody else's. The
+		// sequence waits at a step that does nothing while the files are busy.
+		int method = sequence ? *HostSequenceMethod(sequence) : -1;
+		if (s_startOnline == 1 && method == SEQUENCE_LOADTAGS) {
 			HostNetWorld();
+			s_startOnline = 2;
+		}
+		if (s_startOnline == 2 && (method == SEQUENCE_LOADTAGS || method == SEQUENCE_NOP)) {
+			if (HostNetWorldGraffiti()) s_startOnline = 3;
+			*HostSequenceMethod(sequence) = s_startOnline == 3 ? SEQUENCE_WAITLOADTAGS : SEQUENCE_NOP;
+		}
+		if (sequence && *HostSequenceMethod(sequence) == SEQUENCE_STORYMISSION) {
+			if (s_startOnline == 1) HostNetWorld();   // (the title did not load the graffiti on the way)
 			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHAPTER, 9);
 			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_MISSION, 97);
 			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_MENUMISSION, s_startMission);

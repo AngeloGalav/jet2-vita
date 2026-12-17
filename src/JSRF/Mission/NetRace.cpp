@@ -150,6 +150,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 		s_go = HostGameSeconds() + left;
 		s_time = 0;
 		HostNetEventRun(0, 0, 0);
+		me->cans = 0;   // every racer begins with none, whatever they had where they came from
 		if (input != NULL) input->setSomeFieldToOne();   // held on the line: the pad is not read this tick
 	} else if (phase == PLAY && s_time == 0) {
 		static int lap = -1;

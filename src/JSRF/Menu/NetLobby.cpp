@@ -36,6 +36,7 @@ unsigned HostGangColour(int gang);
 void HostCrossMenu(void);                    // host/input.cpp: the keyboard's arrows and WASD are the D-pad
 void HostStartOnline(int mission);           // host/start.cpp
 void HostNetWorld(void);
+int  HostNetWorldGraffiti(void);
 unsigned long HostFrameNumber(void);
 }
 
@@ -76,6 +77,12 @@ void HostNetWorld(void) {
 		g_SaveData.SetSoulSpawned(soul);
 		g_SaveData.SetSoulCollected(soul);
 	}
+}
+
+// The player's graffiti texture made from what they have online (host/start.cpp, in place of the title's own load of
+// chapter 1's): the read a loaded game makes, of each size's file. FALSE while the files are busy.
+int HostNetWorldGraffiti(void) {
+	return !IsReadPending() && FileQueue(eFILETYPE_MARKPRESSORTEX, 1);
 }
 
 // The title's entry to begin now (0, New Game: host/start.cpp makes it the online game), or -1: once connected

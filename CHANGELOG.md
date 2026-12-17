@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.9.5 (2026-12-17)
+
+- **Fixed:** online, your own graffiti showed as the plain default ones on your screen (everyone else saw the right ones) until you picked some in the Garage. You now see your gang's from the start.
+- **Races start with no cans:** everyone on the start line of an online race has zero spray cans, whatever they were carrying.
+- **Cleaner corner:** the gangs' scores online show only the colours, without the names; an arrow marks your own gang.
+- **No tag counter online:** finishing a tag no longer shows the single-player count (like 42/42), which meant nothing in a shared world.
+
 ## v0.9.4 (2026-12-17)
 
 - **Fixed:** changing character from the pause menu at a save point could crash the game, online and off.

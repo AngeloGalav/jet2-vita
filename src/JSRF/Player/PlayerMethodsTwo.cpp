@@ -10,6 +10,8 @@ CPlayer methods (rails, walls, items, spraying).
 #include "../../MUSASHI/MMath.hpp"
 #include "PlayerTick.hpp"
 
+BOOL NetGraffitiShared();   // port: Graffiti/NetGraffiti.cpp
+
 // The move of the ground under the player (triangleMove, triangleTurn) is that between an object's last two poses.
 // The player's code takes it as a 60 Hz frame's, which it is for an object posed on the 60 Hz frames; an object
 // posed every tick gives a tick's, made a frame's here. Which the object is shows in its poses from tick to tick:
@@ -3012,7 +3014,9 @@ void CPlayer::spray_MAYBE() {
 						this->playShortOrLongVoice();
 					} else {
 						if (camera != NULL) {
-							if (tag->tagIndex >= 3) {
+							// port: not online, where the count is of this player's game alone: the stage is every
+							// player's to spray, and how much of it is whose is the gangs' own figures (Hud/GangWar.cpp)
+							if (tag->tagIndex >= 3 && !NetGraffitiShared()) {
 								SetWindowMissionFigures(camera->textOverlayID_MAYBE, 0);
 							}
 							g_ChallengeRegionManager.SetMemberState(this->challengeRegionMember, &this->position, 4, 0);
