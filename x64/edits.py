@@ -115,7 +115,33 @@ EDITS = {
         ('					SafeRelease((void * *)&this->lock);', '					SafeRelease(&lockOut);\n					this->lock = NULL;'),
     ],
     # the entries compared are 32-bit pointers
+    # The collision manager's buffers of a frame (what each query found of the stage, the rails and the objects, and
+    # what each collider met of the others) are the original's for four players, and nothing stops at their ends. Twenty
+    # players on the start line of an online race met each other more than the thousand times the colliders' results
+    # have room for, and the rest was written over the heap's next block, the action manager: the crash of 0.9.4's
+    # races (a pointer of the action table that was half a float). Eight times the room, thirty-two for the colliders',
+    # and counts that stop at the last place (CSysColiManager.hpp's ColiCount).
+    'JSRF/Stage/CSysColiManager.hpp': [
+        ('\n\tUINT                         stageResultCnt;               // 0x38\n', '\n\tColiCount<12000> stageResultCnt;               // 0x38\n'),
+        ('\n\tUINT                         stageGrindPathResultCnt;      // 0x3C\n', '\n\tColiCount<4800> stageGrindPathResultCnt;      // 0x3C\n'),
+        ('\n\tUINT                         objectResultCnt;              // 0x40\n', '\n\tColiCount<4800> objectResultCnt;              // 0x40\n'),
+        ('\n\tUINT                         objectGrindPathResultCnt;     // 0x44\n', '\n\tColiCount<4800> objectGrindPathResultCnt;     // 0x44\n'),
+        ('\n\tUINT                         colliderResultCnt;            // 0x58\n', '\n\tColiCount<32000> colliderResultCnt;            // 0x58\n'),
+        ('\n\tUINT                         stageTraceCnt;                // 0x60\n', '\n\tColiCount<4800> stageTraceCnt;                // 0x60\n'),
+        ('\n\tUINT                         grindPathTraceCnt;            // 0x64\n', '\n\tColiCount<4800> grindPathTraceCnt;            // 0x64\n'),
+        ('\n\tUINT                         objectTraceCnt;               // 0x68\n', '\n\tColiCount<4800> objectTraceCnt;               // 0x68\n'),
+        ('\n\tUINT                         objectGrindPathTraceCnt;      // 0x6C\n', '\n\tColiCount<4800> objectGrindPathTraceCnt;      // 0x6C\n'),
+        ('struct CSysColiManager {\n', "// The count of what is in one of the manager's buffers of a frame, which stops at the buffer's last place: what is found\n// past it takes that place again, and nothing is written past the end (the port's: see x64/edits.py)\ntemplate <unsigned MOST> struct ColiCount {\n\tUINT n;\n\toperator UINT() const { return n; }\n\tColiCount & operator=(UINT value) { n = value; return *this; }\n\tvoid operator++(int) { if (n < MOST - 1) n++; }\n};\n\nstruct CSysColiManager {\n"),
+    ],
     'JSRF/Stage/CSysColiManager.cpp': [
+        ('new StageCollisionQueryResult[1500]', 'new StageCollisionQueryResult[12000]'),
+        ('new ObjectCollisionTriangle[600]', 'new ObjectCollisionTriangle[4800]'),
+        ('new ObjectGrindPathEntry[600]', 'new ObjectGrindPathEntry[4800]'),
+        ('new SegmentStageHit[600]', 'new SegmentStageHit[4800]'),
+        ('new GrindPathHit[600]', 'new GrindPathHit[4800]'),
+        ('new SegmentObjectHit[600]', 'new SegmentObjectHit[4800]'),
+        ('new ObjectGrindPathHit[600]', 'new ObjectGrindPathHit[4800]'),
+        ('new ColliderResult[1000]', 'new ColliderResult[32000]'),
         # the update rate: registration and collider offsets for classes that run every tick
         ('void CSysColiManager::registerStageCollisions(CollisionsEntry * ent) {\n',
          'void CSysColiManager::registerStageCollisions(CollisionsEntry * ent) {\n\tif (!g_tick60) return;   // registered on the 60 Hz frames, kept between them (Core/TickRate.hpp)\n'),

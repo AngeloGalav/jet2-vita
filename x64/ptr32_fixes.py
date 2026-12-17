@@ -305,7 +305,7 @@ FIXES = {
     ],
     'JSRF/Stage/CSysColiManager.cpp': [
         ('\tthis->grindPathQueryResults = new GrindPath *[600];',
-         '\tthis->grindPathQueryResults = new GrindPath * __ptr32[600];'),
+         '\tthis->grindPathQueryResults = new GrindPath * __ptr32[4800];'),   # (4800: x64/edits.py, the manager's buffers)
         ('\t\t\t\t\t\t\t\t\tGrindPath * * slot = &this->grindPathQueryResults[this->stageGrindPathResultCnt];',
          '\t\t\t\t\t\t\t\t\tGrindPath * __ptr32 * slot = &this->grindPathQueryResults[this->stageGrindPathResultCnt];'),
     ],
