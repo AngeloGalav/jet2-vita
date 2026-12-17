@@ -15,7 +15,7 @@
 namespace wire {
 
 const uint32_t MAGIC = 0x3153324A;   // "J2S1"
-const int PROTOCOL = 4;
+const int PROTOCOL = 5;
 const int DEFAULT_PORT = 52277;
 const size_t HEADER = 12, SEALED = 8 + 16, MAX_PACKET = 1200, MAX_BODY = MAX_PACKET - HEADER - SEALED;
 const size_t HELLO_SIZE = 160;       // a HELLO is padded to this, so that no answer is longer than what was asked
@@ -302,6 +302,23 @@ template <class Paint> inline Territory TerritoryOf(const Paint * paint, int sta
 			if (paint[tag].owner[m]) t.marks[paint[tag].gang[m]]++;
 	}
 	return t;
+}
+
+// ---- reputation ----
+// What a player has to show for their part in the world, a number over their name. Ten for each race they have won,
+// which the server keeps with the painter for good (ROSTER tells each player's wins); and, for as long as it holds,
+// what their gang has: a point for each hundredth of the world's marks that are the gang's, and ten for each stage
+// whose marks are all the gang's. A player in another gang the next time has that gang's.
+template <class Paint> inline int Reputation(const Paint * paint, int gang, int wins) {
+	int reputation = wins * 10;
+	if (gang < 1 || gang > GANGS) return reputation;
+	Territory world = TerritoryOf(paint, -1);
+	if (world.total) reputation += (int)(100.0 * world.marks[gang] / world.total + 0.5);
+	for (int stage = 0; stage < STAGES; stage++) {
+		Territory t = TerritoryOf(paint, stage);
+		if (t.total && t.marks[gang] == t.total) reputation += 10;
+	}
+	return reputation;
 }
 
 // ---- events ----

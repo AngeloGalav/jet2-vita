@@ -231,6 +231,7 @@ void NetGhostPose(CPlayer * player) {
 extern "C" int HostNetGhostName(int index, char * text, int size);   // host/online.cpp
 extern "C" int HostNetGhostIsBot(int index);
 extern "C" int HostNetGhostGang(int index);
+extern "C" int HostNetReputation(int index);
 extern "C" unsigned HostGangColour(int gang);
 // A skater is about 17 units tall, and a jump moves the player's position itself (the pose's root stays at 0), so a
 // height above the position follows them into the air.
@@ -252,6 +253,14 @@ static void Nameplate(int i, const D3DVECTOR & position) {
 	DWORD a = (DWORD)(alpha * 255.0f);
 	drawText(x + 1.0f, y + 1.0f, 1.1f, (a * 0xA0 / 255) << 24, NAME_SCALE, NAME_SCALE, name);   // its shadow
 	drawText(x, y, 1.1f, a << 24 | HostGangColour(HostNetGhostGang(i)), NAME_SCALE, NAME_SCALE, name);
+	// their reputation over the name: the number alone (a bot and one of the game's own racers have none)
+	int reputation = HostNetReputation(i);
+	if (reputation < 0) return;
+	char number[16];
+	sprintf(number, "%d", reputation);
+	x = screen[0] - TextStringWidth(NAME_SCALE, number) * 0.5f, y -= 13.0f;
+	drawText(x + 1.0f, y + 1.0f, 1.1f, (a * 0xA0 / 255) << 24, NAME_SCALE, NAME_SCALE, number);
+	drawText(x, y, 1.1f, a << 24 | 0xFFFFFF, NAME_SCALE, NAME_SCALE, number);
 }
 
 void NetGhostNameplate(CPlayer * player) {

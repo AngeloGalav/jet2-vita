@@ -344,6 +344,7 @@ static Options Read() {
 			(line[0] == 'p' ? o.pad : o.keys) = text;
 		}
 		else if (!strcmp(line, "dlaa")) o.dlaa = value != 0;
+		else if (!strcmp(line, "renderer") || !strcmp(line, "visibilitylist")) {}   // settings there are no more: not kept
 		else {
 			if (whole.empty() || whole.back() != '\n') whole += '\n';
 			o.others.push_back(whole);

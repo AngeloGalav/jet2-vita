@@ -198,7 +198,7 @@ void Heard(int slot, const GhostState & state, double now) {
 }
 
 // ---- the roster: who is here ----
-struct Roster { uint32_t revision; int parts, got; std::map<int, std::pair<int, std::string>> slots; std::set<int> bots; std::map<int, int> gangs; };
+struct Roster { uint32_t revision; int parts, got; std::map<int, std::pair<int, std::string>> slots; std::set<int> bots; std::map<int, int> gangs, wins; };
 Roster s_roster, s_rosterNext;
 
 // ---- chat ----
@@ -694,13 +694,14 @@ void Receive(double now) {
 			if (s_rosterNext.revision != revision) s_rosterNext = Roster{ revision, parts, 0, {} };
 			if (s_rosterNext.got >> part & 1) break;
 			for (; n > 0; n--) {
-				int slot = r.u8(), painter = r.u16(), gang = r.u8();
+				int slot = r.u8(), painter = r.u16(), gang = r.u8(), wins = r.u16();
 				std::string name = r.str();
 				if (!r.ok) break;
 				if (slot >= 1 && slot <= MOST_PLAYERS && PlainText(name, NAME_MAX)) {
 						s_rosterNext.slots[slot] = { painter & 0x7FFF, name };   // (the top bit says a bot)
 						if (painter & 0x8000) s_rosterNext.bots.insert(slot);
 						s_rosterNext.gangs[slot] = gang > GANGS ? 0 : gang;
+						s_rosterNext.wins[slot] = wins;
 					}
 			}
 			s_rosterNext.got |= 1 << part;
@@ -1109,6 +1110,25 @@ int HostNetGhostGang(int index) {
 	if (index < 0 || index >= 28 || !s_remotes[index].slot) return 0;
 	auto found = s_roster.gangs.find(s_remotes[index].slot);
 	return found == s_roster.gangs.end() ? 0 : found->second;
+}
+
+// A player's reputation (netwire.h): this game's own (index -1), or another's by their place among the ghosts. -1 for
+// one who has none: a bot, one of the game's own racers, nobody. What the gangs hold is counted five times a second.
+int HostNetReputation(int index) {
+	if (!Connected()) return -1;
+	int slot = index < 0 ? s_slot : index < 28 ? s_remotes[index].slot : 0;
+	auto found = s_roster.slots.find(slot);
+	if (!slot || found == s_roster.slots.end() || found->second.first == 0 || s_roster.bots.count(slot)) return -1;
+	static double at;
+	static int held[GANGS + 1];
+	double now = Now();
+	if (at == 0 || now - at >= 0.2) {
+		at = now;
+		for (int g = 1; g <= GANGS; g++) held[g] = Reputation(s_paint, g, 0);
+	}
+	auto gang = s_roster.gangs.find(slot);
+	auto wins = s_roster.wins.find(slot);
+	return (wins == s_roster.wins.end() ? 0 : wins->second * 10) + held[gang == s_roster.gangs.end() ? 0 : gang->second];
 }
 
 // ---- the gangs and how much of the world is theirs (src/JSRF/Hud/GangWar.cpp) ----

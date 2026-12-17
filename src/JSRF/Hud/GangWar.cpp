@@ -1,7 +1,7 @@
 /* JSRF PC port: what the online game shows of the gangs' war over the world (host/netwire.h has the gangs, whose
 graffiti is whose and how many marks there are; Graffiti/NetGraffiti.cpp is the war itself).
 
-NetGangHud, in play: at the right, under the health gauge and the cans, each gang by its colour, how much of the world it holds and how much of the stage this
+NetGangHud, in play: at the right, under the health gauge and the cans, this player's reputation (netwire.h) and under it each gang by its colour, how much of the world it holds and how much of the stage this
 player is in, this player's own gang lit. NetGangMenu, in the Garage's graffiti menu: on the board's 28 cells their
 gang's are in its colour and the other gangs' dark, which are not theirs to pick, and whose the one under the cursor is. */
 
@@ -17,6 +17,7 @@ enum { GANGS = 3 };
 extern "C" int  HostInStory(void);              // host/start.cpp
 extern "C" int  HostNetGraffitiId(void);        // host/online.cpp, as the rest
 extern "C" int  HostNetGang(void);
+extern "C" int  HostNetReputation(int index);
 extern "C" int  HostNetGangShare(int stage, float share[4]);
 extern "C" int  HostGangOfTag(int tag);
 extern "C" const char * HostGangName(int gang, int sentence);
@@ -55,10 +56,17 @@ void NetGangHud() {
 	BOOL held = stage >= 0 && HostNetGangShare(stage, here);
 	int mine = HostNetGang();
 	HostForceHudSide(1);
-	TextEndingAt(HUD_WORLD, HUD_TOP, 0xFFFFFFFF, "WORLD");
-	TextEndingAt(HUD_STAGE, HUD_TOP, 0xFFFFFFFF, "STAGE");
+	float top = HUD_TOP;
+	int reputation = HostNetReputation(-1);
+	if (reputation >= 0) {   // over the gangs' rows
+		sprintf(text, "Reputation: %d", reputation);
+		TextEndingAt(HUD_STAGE, top, 0xFFFFFFFF, text);
+		top += HUD_ROW;
+	}
+	TextEndingAt(HUD_WORLD, top, 0xFFFFFFFF, "WORLD");
+	TextEndingAt(HUD_STAGE, top, 0xFFFFFFFF, "STAGE");
 	for (int gang = 1; gang <= GANGS; gang++) {
-		float y = HUD_TOP + HUD_ROW * gang;
+		float y = top + HUD_ROW * gang;
 		DWORD colour = (gang == mine || mine == 0 ? 0xFF000000 : 0xB0000000) | HostGangColour(gang);
 		if (gang == mine) TextEndingAt(HUD_NAME, y, colour, ">");   // (no names: the colours say whose)
 		sprintf(text, "%.1f%%", world[gang] * 100.0f);

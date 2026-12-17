@@ -2,9 +2,11 @@
 
 ## v0.9.6 (2026-12-17)
 
+- **Fixed:** online races crashed the game of the player whose game ran the CPU racers, a few seconds after the start, when about twenty or more skaters were on the line. The game kept what the skaters bumped into in a list made for four players, and the rest was written over other memory. All such lists now have room for a full race, and stop at their end.
+- **Reputation:** every player online has a reputation, the number over their name; yours is shown over the gangs' scores as **Reputation: 98**. Winning a race is +10 for good (a race against at least one other racer, CPU racers included). Your gang's share of the world adds its percentage (38% of the world is +38), and every stage your gang holds completely adds +10. What the gang loses, you lose.
 - **Draw Whole Stage is gone:** the experimental setting is removed from the launcher and the pause screen. The stage is drawn as before with it off, with the fixes to what is in sight that the game already had.
-- **Online races with many racers:** a list the game keeps of who stands in which part of a track had room for four players' worth and nothing stopped it at its end. With the game's own racers on the start line it could be written past. It has the room now, and a limit.
 - **A crash log names the culprit:** when something writes past the end of its memory, the game usually crashes later and somewhere else. The `-crashed` log now says which block was written past and what made it.
+- **Tidier settings file:** the launcher no longer keeps lines for settings that are gone (`renderer`, `visibilitylist`) in `jsrf.ini`.
 
 ## v0.9.5 (2026-12-17)
 
