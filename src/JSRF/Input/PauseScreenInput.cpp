@@ -12,6 +12,7 @@ BOOL PauseSettingsInput();
 void PauseSettingsShow();
 // port: Return to Title (Menu/PauseSettings.cpp); the words are CUncoveredPauseMenu.cpp's
 #include <stdio.h>
+extern "C" int HostNetState(void);   // host/online.cpp
 BOOL PauseTitleOffered();
 extern char ** g_uncoveredMenuTexts[5];
 extern void HostGameEvent(const char * format, ...);   // host/log.cpp
@@ -75,6 +76,12 @@ void CPauseScreen::SelectItem() {
 		break;
 	case 0:
 		int selection = this->pages[0].selection;
+		// port: nothing is saved in the online world, whose save data is not the player's own (Menu/NetLobby.cpp's
+		// HostNetWorld): what they have there the server keeps
+		if (this->items[0][selection].page == 2 && HostNetState() == 3) {
+			playSound(eSFXFILE_SYS, 2, NULL);
+			break;
+		}
 		this->page = this->items[0][selection].page;
 		switch (this->page) {
 		case 1:

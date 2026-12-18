@@ -836,7 +836,8 @@ HOOKS = {
         ('	this->character = someCharIdMapping[g_lpActMan->GetGlobal(eGLOBAL_CHARID_P1)];',
          '	UINT charId = g_lpActMan->GetGlobal(eGLOBAL_CHARID_P1);\n'
          '	extern BOOL NetCharacterMine(int character);\n'
-         '	if (charId < 24 && !NetCharacterMine((int)charId)) charId = ePLAYERCHARID_YOYO;   // (online: one they have)\n'
+         '	extern int NetCharacterStart(void);\n'
+         '	if (charId < 24 && !NetCharacterMine((int)charId)) charId = (UINT)NetCharacterStart();   // (online: one they have, their gang\'s own)\n'
          '	this->character = charId < 24 ? someCharIdMapping[charId] : (ePLAYERCHARID)0x29;'),
         # the cash of the online world (Hud/GangWar.cpp): a character that is not the player's is bought, not taken,
         # and what the one in the middle costs is under its name

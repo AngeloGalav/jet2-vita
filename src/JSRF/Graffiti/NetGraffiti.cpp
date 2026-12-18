@@ -214,6 +214,10 @@ BOOL NetGraffitiPaint(int key, UINT mark, BOOL large, UINT * textureKey, UINT * 
 	return TRUE;
 }
 
+// Whether a mark is nobody's in the online world, and so bare: the paint the story's missions put on the walls for
+// its rival gangs is not shown there (Tag::DrawPaint)
+BOOL NetGraffitiBare(int key, UINT mark) { return Online() && key >= 0 && mark < MARKS && s_applied[key][mark] == 0; }
+
 // Whether marks other players sprayed are here to be sprayed over (Tag::Exec0Default)
 BOOL NetGraffitiShared() { return Online(); }
 

@@ -234,7 +234,7 @@ inline uint64_t PictureHash(const uint8_t * bytes, size_t size) {
 }
 
 // ---- the gangs ----
-// The world is fought over by three gangs, and a player picks one each time they come online. A mark is the gang's its
+// The world is fought over by three gangs, and a player picks one the first time they come online, for good. A mark is the gang's its
 // painter sprayed it for, for good, whatever gang they are in later, until it is sprayed over. Any graffiti is any
 // gang's to spray (a player has those they bought: the cash, below); each gang has one of each size for its own, which
 // its players have from the start (SignatureTag).
@@ -332,8 +332,8 @@ template <class Paint> inline int Reputation(const Paint * paint, int gang, int 
 
 // ---- cash ----
 // What a player has in the world, kept by the server with the painter: cash, and what they bought with it. Everyone
-// begins with nothing (CASH_START) and Yoyo, and has of the gang they are in its own graffiti of each size (SignatureTag) and
-// the disc's first of each size. The other characters and every other graffiti of the board are bought (ITEM_BUY),
+// begins with nothing (CASH_START), and has of the gang they are in its own character (GangCharacter) and its own
+// graffiti of each size (SignatureTag). The other characters and every other graffiti of the board are bought (ITEM_BUY),
 // dearer the later the story gives them; a graffiti bought is theirs in whatever gang they are. Cash comes of the war (a tag
 // made all one's gang's pays the one who finished it a dollar for each of its marks) and of events: the winner of one
 // has CASH_WIN and CASH_RIVAL more for each other player in it (the game's own racers are not players), CASH_WIN_MOST at
@@ -353,20 +353,25 @@ struct Account { uint32_t cash, characters; uint8_t tags[(BOARD_TAGS + 7) / 8]; 
 // whom those who run the game for time play: the Love Shockers and the Immortals are cheap, so that the best is not
 // for the rich alone, and Gum is the dearest of all
 inline int CharacterPrice(int character) {
-	static const uint16_t price[CHARACTERS] = { 300, 200, 3500, 400, 400, 600, 0, 1200, 500, 500, 700, 300, 1000, 1000,
+	static const uint16_t price[CHARACTERS] = { 300, 200, 3500, 400, 400, 600, 300, 1200, 500, 500, 700, 300, 1000, 1000,
 	                                            300, 1000, 1000, 1500, 3000, 1200, 700, 600, 2500, 2000 };
 	return character >= 0 && character < CHARACTERS ? price[character] : 0;
 }
-inline bool OwnsCharacter(const Account & a, int character) {
-	return character == YOYO || (character >= 0 && character < CHARACTERS && (a.characters >> character & 1));
+// The character a gang's players have from the start, who is the gang's own (Yoyo for one in no gang)
+inline int GangCharacter(int gang) {
+	static const int own[GANGS + 1] = { YOYO, 12, 14, 13 };
+	return gang >= 1 && gang <= GANGS ? own[gang] : YOYO;
+}
+inline bool OwnsCharacter(const Account & a, int character, int gang) {
+	return character == GangCharacter(gang) || (character >= 0 && character < CHARACTERS && (a.characters >> character & 1));
 }
 
-// A graffiti of the board, for a player of a gang: free when it is the first of its size or the gang's own; else by its
-// size and how far down the board it is
+// A graffiti of the board, for a player of a gang: free when it is the gang's own; else by its size and how far down
+// the board it is
 inline bool FreeTag(int tag, int gang) {
-	return tag < 0 || tag >= BOARD_TAGS || tag % 28 == 0 || (gang >= 1 && gang <= GANGS && SignatureTag(gang, tag / 28) == tag);
+	return tag < 0 || tag >= BOARD_TAGS || (gang >= 1 && gang <= GANGS && SignatureTag(gang, tag / 28) == tag);
 }
-inline int TagPrice(int tag) { return tag < 0 || tag >= BOARD_TAGS || tag % 28 == 0 ? 0 : 25 * (1 + tag / 28) + 5 * (tag % 28); }
+inline int TagPrice(int tag) { return tag < 0 || tag >= BOARD_TAGS ? 0 : 25 * (1 + tag / 28) + 5 * (tag % 28); }
 inline bool OwnsTag(const Account & a, int tag, int gang) { return FreeTag(tag, gang) || (a.tags[tag >> 3] >> (tag & 7) & 1); }
 
 // ---- events ----

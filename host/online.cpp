@@ -1321,7 +1321,8 @@ int HostNetEventBet(int * stake, int * bets, int * mine) {
 // This player's cash, -1 when it is not known; whether a character or a graffiti of the board is theirs (until the
 // server has said what they have: Yoyo alone, and every graffiti), what one costs, and buying one, which the server does if they can pay
 int HostNetCash(void) { return Connected() && s_accountKnown ? (int)s_account.cash : -1; }
-int HostNetOwnsCharacter(int character) { return !Connected() || OwnsCharacter(s_account, character); }   // (Yoyo alone until it is known)
+int HostNetOwnsCharacter(int character) { return !Connected() || OwnsCharacter(s_account, character, s_gang); }   // (their gang's alone until it is known)
+int HostNetGangCharacter(void) { return GangCharacter(s_gang); }
 int HostNetOwnsTag(int tag) { return !Connected() || !s_accountKnown || OwnsTag(s_account, tag, s_gang); }
 int HostNetCharacterPrice(int character) { return CharacterPrice(character); }
 int HostNetTagPrice(int tag) { return TagPrice(tag); }

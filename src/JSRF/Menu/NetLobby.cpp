@@ -46,7 +46,11 @@ enum { GANGS = 3 };
 static BOOL s_joined;     // the gang is picked, and the game may begin
 static int  s_cursor;     // the gang under the cursor; 0: not asked yet
 static int  s_direction;  // up (-1) or down (1) held
-static BOOL Picking() { return s_open && !s_joined && HostNetState() == 3; }
+// (a gang is picked once: a player who has one in this world is in it for good)
+static BOOL Picking() {
+	if (s_open && !s_joined && HostNetState() == 3 && HostNetGang() != 0) s_joined = TRUE;
+	return s_open && !s_joined && HostNetState() == 3;
+}
 
 BOOL NetLobbyAvailable() { return HostNetOnlineAvailable() != 0; }
 BOOL NetLobbyOpen() { return s_open; }
@@ -200,7 +204,7 @@ void NetLobbyOverlay() {
 	if (Picking() && s_cursor != 0) {
 		float world[4];
 		HostNetGangShare(-1, world);
-		Text(210.0f, 170.0f, 0xFFFFFFFF, 0.6f, "Pick your gang");
+		Text(150.0f, 170.0f, 0xFFFFFFFF, 0.6f, "Pick your gang: it is for good");
 		for (int gang = 1; gang <= GANGS; gang++) {
 			float y = 206.0f + 32.0f * (gang - 1);
 			DWORD colour = (gang == s_cursor ? 0xFF000000 : 0x70000000) | HostGangColour(gang);

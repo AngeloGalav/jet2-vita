@@ -13,6 +13,7 @@ by its constructor), so it is in PauseScreen.cpp. See that file.
 #include "../Event/CFadeManager.hpp"
 #include "PadHost.hpp"
 #include "../Sound/TrtSoundXbox.hpp"
+extern "C" int HostNetState(void);   // host/online.cpp
 
 extern "C" void HostCycleResolution(int direction);
 extern "C" void HostToggleFullscreen();
@@ -173,6 +174,11 @@ void CRoboyMenuFull::SelectItem() {
 	case 1:
 		switch (this->pages[1].selection) {
 		case 0:
+			// port: nothing is saved in the online world (Input/PauseScreenInput.cpp)
+			if (HostNetState() == 3) {
+				playSound(eSFXFILE_SYS, 2, NULL);
+				break;
+			}
 			if (g_XboxSaveManager.CheckHeadersSigned(headers)) {
 				this->SetPageChild(this->page, FALSE);
 				this->page = 12;

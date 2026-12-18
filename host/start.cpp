@@ -83,6 +83,7 @@ extern "C" void HostNetJoinGang(int gang);
 // the stage the server says has the most players in it.
 extern "C" void HostNetWorld(void);
 extern "C" int HostNetWorldGraffiti(void);
+extern "C" int HostNetGangCharacter(void);   // host/online.cpp
 extern "C" void HostStartOnline(int mission) {
 	s_startOnline = 1;
 	s_startMission = mission;
@@ -122,10 +123,11 @@ void HostSkipToMission() {
 			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_MISSION, 97);
 			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_MENUMISSION, s_startMission);
 			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_SPAWNPOS, 0);
-			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHARID_P1, 0xFFFFFFFF);
+			// (the choice of a character begins on their gang's own, which every player has: host/netwire.h)
+			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHARID_P1, (unsigned)HostNetGangCharacter());
 			if (s_startStraight) {   // (JSRF_START=online: not by way of the choice of a character)
 				g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_MISSION, s_startMission);
-				g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHARID_P1, 6);
+				g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHARID_P1, (unsigned)HostNetGangCharacter());
 			}
 			HostLog("starting the online game in mission %d", s_startMission);
 			s_startOnline = 0;

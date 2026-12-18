@@ -169,6 +169,11 @@ BOOL NetCharacterTake(int character) {
 	return FALSE;
 }
 
+// The character the select begins on online, when the one it would begin on is not this player's: their gang's own.
+// -1: not online
+extern "C" int HostNetGangCharacter(void);
+int NetCharacterStart(void) { return HostNetState() == 3 ? HostNetGangCharacter() : -1; }
+
 BOOL NetCharacterMine(int character) { return HostNetState() != 3 || HostNetOwnsCharacter(character); }
 
 // Under the name of the character in the middle: what they cost

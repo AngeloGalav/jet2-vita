@@ -3,12 +3,15 @@
 ## v0.9.6 (2026-12-17)
 
 - **Cash:** everyone online starts with $0. Winning an event pays $100, plus $20 for every other player in it (CPU racers do not count), up to $300. Second place pays half of that when three or more players are in, and third about a quarter when four or more are. Everyone else who finishes a race against other players gets $20, and so does everyone in a Tagger's Tag but the first one out. Finishing a tag for your gang pays $1 per can it takes (the same tag pays you again after 30 minutes). `/cash` says what you have.
-- **Characters and graffiti are bought:** everyone starts as Yoyo with their gang's own graffiti. Every other character ($200 to $3500) is bought in the character select, every other graffiti ($30 to $260) in the Garage's graffiti menu. What you buy is yours in any gang.
+- **Characters and graffiti are bought:** everyone starts as their gang's own character (Poison Jam, Immortals or Noise Tank) with their gang's own graffiti. Every other character ($200 to $3500) is bought in the character select, every other graffiti ($25 to $260) in the Garage's graffiti menu. What you buy is yours in any gang.
 - **Bets:** while an event is gathering, `/bet 200` bets on yourself and `/bet` matches the open bet. The best-placed bettor takes the pot.
 - **Tagger's Tag:** `/tag` starts one in a random stage, `/tag dogenzaka` in that one. It plays as in VS mode: spray the tag on another player's back until it is full and they are out; the last one in wins. Nobody can leave the stage while they are in; whoever is tagged out goes straight back to the world and keeps their place, prize and bet.
 - **Events use the VS mode's own HUD,** and City Rush is three laps on the six VS tracks, as in VS mode.
 - **Reputation:** the number over every player's name. +10 for winning an event against another player, plus your gang's share of the world (38% is +38), plus 10 for every stage your gang holds completely.
 - **Players are solid, as in VS mode:** every other skater, bots included, can be bumped into, and a boost dash knocks them down.
+- **Your gang is for good:** you pick it once, the first time you come online. Everyone picks again with this version.
+- **Blank walls:** a wall nobody has sprayed online is bare, without the story's rival graffiti on it. The world's graffiti starts empty with this version.
+- **No saving online:** Save does nothing in the online world, so it cannot overwrite your story saves. Your cash, characters, graffiti and gang are kept by the server.
 - **Cans are shared:** a can someone picks up is gone for everyone until it comes back.
 - **During an event** the world's graffiti cannot be sprayed and the gang war, cash and reputation are hidden.
 - **Lock-on with free look** locks on to what you are looking at.

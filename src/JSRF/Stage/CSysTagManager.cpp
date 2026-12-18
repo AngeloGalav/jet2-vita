@@ -17,6 +17,7 @@ Tag, the graffiti tags of a stage, and the functions that spawn them.
 int  NetGraffitiKey(UINT stageID, UINT tagIndex);
 BOOL NetGraffitiPaint(int key, UINT mark, BOOL large, UINT * textureKey, UINT * part);
 BOOL NetGraffitiShared();
+BOOL NetGraffitiBare(int key, UINT mark);
 
 // Address: 0x0003E690
 // Status: matching
@@ -753,7 +754,9 @@ void Tag::DrawPaint(UINT phase) {
 				float level;
 				UINT state = (tag->frontTagState >> i * 3) & 7;
 				otherKey[i] = 0;
-				if (state == 7) {
+				// port: online a wall nobody of the world sprayed is bare, whatever the story's mission painted on it
+				BOOL bare = this->mssnDatData1->type < 5 && NetGraffitiBare(key, i);
+				if (state == 7 || (bare && state != 0)) {
 					this->mssnDatData2->pos[i][1] = 0.0f;
 					this->mssnDatData2->pos2[i][1] = 1.75f;
 				} else if (this->mssnDatData1->type < 5 && NetGraffitiPaint(key, i, this->mssnDatData1->type == 4, &otherKey[i], &otherPart[i])) {
@@ -766,7 +769,7 @@ void Tag::DrawPaint(UINT phase) {
 					this->mssnDatData2->pos2[i][1] = level;
 				}
 				state = (tag->backTagState >> i * 3) & 7;
-				if (state == 7) {
+				if (state == 7 || (this->mssnDatData1->type < 5 && NetGraffitiShared())) {
 					this->mssnDatData2->pos[i][0] = 0.0f;
 					this->mssnDatData2->pos2[i][0] = 1.75f;
 				} else {
