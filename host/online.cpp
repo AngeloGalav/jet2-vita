@@ -1335,6 +1335,12 @@ int HostNetTagTarget(int ghost) {
 	return 0;
 }
 
+// Whether this player is in a Tagger's Tag that is on, from its countdown: nobody leaves its stage
+int HostNetTagHolds(void) { return Connected() && s_event.kind == EVENT_TAG && s_event.me >= 0 && s_event.phase >= EVENT_COUNT; }
+
+// Whether this player is in an event that is on: from the way there to its results
+int HostNetInEvent(void) { return Connected() && s_event.me >= 0 && s_event.phase >= EVENT_TRAVEL; }
+
 // What that player's back has left, in thousandths, as the server has it; -1: they are in no game of it with this one
 int HostNetTagLeft(int ghost) {
 	if (HostNetTagTarget(ghost) == 0) return -1;

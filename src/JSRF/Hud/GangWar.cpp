@@ -48,10 +48,13 @@ static void TextEndingAt(float x, float y, DWORD colour, char * text) {
 	drawText(x, y, 1.1f, colour, HUD_SCALE, HUD_SCALE, text);
 }
 
+extern "C" int HostNetInEvent(void);   // host/online.cpp
+
 void NetGangHud() {
 	if (HostNetGraffitiId() == 0 || !HostInStory()) return;
 	if (g_lpActMan->GetAction(eACTID_SOMEPLAYERSTATE_MIN) == NULL) return;   // a player in play
 	if (g_lpActMan->GetAction((eACTID)0x1167) != NULL) return;               // the pause screen
+	if (HostNetInEvent()) return;                                            // an event has its own to show
 	// the reputation and the cash: one line in the very corner, over the health gauge (whose top is at 40)
 	char line[64];
 	int reputation = HostNetReputation(-1), cash = HostNetCash();
@@ -99,12 +102,8 @@ void NetGangMenu(CGraffitiMenu * menu, BOOL board) {
 	if (HostNetGraffitiId() == 0 || menu->tagType < 0 || menu->tagType >= 5) return;
 	char text[64];
 	int mine = HostNetGang();
-	if (!board) {
-		if (mine == 0) return;
-		sprintf(text, "You are with %s.", HostGangName(mine, TRUE));
-		drawTextEx(48.0f, 352.0f, 1.0f, 0xFF000000 | HostGangColour(mine), 0.8f, 0.8f, text);
-		return;
-	}
+	(void)mine;
+	if (!board) return;
 	for (int stage = 0; stage < 2; stage++) {
 		if (g_texIndexPerStage[stage] != -1) {
 			g_texIndexPerStage[stage] = -1;
@@ -123,8 +122,8 @@ void NetGangMenu(CGraffitiMenu * menu, BOOL board) {
 	g_quadBatch->SetScale(5.0f, 0);
 	int under = (menu->tagType * 4 + menu->row) * 7 + menu->column, cash = HostNetCash();
 	if (menu->row < 0 || menu->row > 3 || menu->column < 0 || menu->column > 6) return;
-	if (!NetGraffitiLocked(under)) sprintf(text, "Yours   (you have $$%d)", cash);
-	else if (cash >= HostNetTagPrice(under)) sprintf(text, "$$%d: confirm to buy   (you have $$%d)", HostNetTagPrice(under), cash);
+	if (!NetGraffitiLocked(under)) return;   // (theirs: nothing to say)
+	if (cash >= HostNetTagPrice(under)) sprintf(text, "$$%d: confirm to buy   (you have $$%d)", HostNetTagPrice(under), cash);
 	else sprintf(text, "$$%d   (you have $$%d)", HostNetTagPrice(under), cash);
 	drawTextEx(48.0f, 400.0f, 1.0f, NetGraffitiLocked(under) ? 0xFFFFE040 : 0xFFFFFFFF, 0.7f, 0.7f, text);
 }

@@ -751,13 +751,14 @@ static CPlayer * Me() {
 // Where this game's player goes now: the mission's three digits and the place in it, or -1 (CMission::startBlockingCall,
 // each tick of play)
 int NetRaceGoes(UINT mission, CPlayer * me, int * place);   // NetRace.cpp
+extern "C" int HostNetTagHolds(void);   // host/online.cpp
 int NetDoorsExit(UINT missionId, int * place) {
 	if (missionId >> 16 != CHAPTER || !Online()) return -1;
 	CPlayer * me = Me();
 	if (me == NULL) return -1;
 	UINT mission = NumberOf(missionId);
 	int goes = NetRaceGoes(mission, me, place);
-	for (int i = 0; i < DOORS && goes < 0; i++) {
+	for (int i = 0; i < DOORS && goes < 0 && !HostNetTagHolds(); i++) {   // (nobody leaves a Tagger's Tag)
 		const NetDoor & door = s_doors[i];
 		if (door.mission != mission) continue;
 		float turn = door.facing * 3.14159265f / 32768.0f, s = sinf(turn), c = cosf(turn);

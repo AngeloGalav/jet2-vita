@@ -105,7 +105,9 @@ const int RIVAL_FILL = 4, RIVALS_MOST = 28;
 // 4: a Tagger's Tag (below): the player sprayed the tag on the back of another, victim: at[0] frames of paint, of the
 // at[1] that back takes in all. The server keeps what each back has left, and tells everyone with the event.
 // 5: the player buys something with their cash (below): a is what kind of thing, b which.
-enum { ITEM_TAKEN = 1, ITEM_BLAST, ITEM_MINE, ITEM_TAGGED, ITEM_BUY };
+// 6: the player rammed another, victim, with a boost dash: who is knocked down in their own game, as the versus
+// game's is (the rammer's game pushes its player out of the other before the two overlap in the victim's).
+enum { ITEM_TAKEN = 1, ITEM_BLAST, ITEM_MINE, ITEM_TAGGED, ITEM_BUY, ITEM_RAM };
 struct Item { uint8_t kind, a, b, victim; float at[3]; };
 inline void PutItem(Writer & w, const Item & e) { w.u8(e.kind); w.u8(e.a); w.u8(e.b); w.u8(e.victim); w.bytes(e.at, sizeof e.at); }
 inline bool GetItem(Reader & r, Item & e) {
@@ -113,7 +115,7 @@ inline bool GetItem(Reader & r, Item & e) {
 	r.bytes(e.at, sizeof e.at);
 	for (float v : e.at)
 		if (!(v > -1e6f && v < 1e6f)) return false;
-	return r.ok && e.kind >= ITEM_TAKEN && e.kind <= ITEM_BUY && e.victim <= MOST_PLAYERS;
+	return r.ok && e.kind >= ITEM_TAKEN && e.kind <= ITEM_RAM && e.victim <= MOST_PLAYERS;
 }
 
 // When a state was made, on the clock of the game that hears it: its stamp and the least that any of its player's took
@@ -255,10 +257,12 @@ inline int GangOfTag(int tag) {
 	return tag >= 0 && tag < SIZES * 28 ? gangs[tag / 28][tag % 28] - '0' : 0;
 }
 
-// The gang's own graffiti of each size, as it has in the story
+// The gang's own graffiti of each size, as it has in the story: the pictures of its row of the disc's graffiti
+// textures of the chapters it is met in (Media/Mark/PRESS: Poison Jam's of chapter 1, the Immortals' of 4, the Noise
+// Tanks' of 8), each found among the board's (Media/Mark/TEX), where it is the same picture
 inline int SignatureTag(int gang, int size) {
 	static const uint8_t signature[GANGS + 1][SIZES] = {
-		{ 0x00, 0x1C, 0x38, 0x54, 0x70 }, { 0x18, 0x34, 0x4D, 0x5A, 0x7C }, { 0x0D, 0x20, 0x41, 0x58, 0x75 }, { 0x13, 0x2F, 0x4A, 0x59, 0x77 },
+		{ 0x00, 0x1C, 0x38, 0x54, 0x70 }, { 0x18, 0x34, 0x4D, 0x5A, 0x7C }, { 0x0D, 0x21, 0x41, 0x58, 0x75 }, { 0x13, 0x2F, 0x4A, 0x59, 0x77 },
 	};
 	return signature[gang][size];
 }
@@ -332,11 +336,11 @@ template <class Paint> inline int Reputation(const Paint * paint, int gang, int 
 // the disc's first of each size. The other characters and every other graffiti of the board are bought (ITEM_BUY),
 // dearer the later the story gives them; a graffiti bought is theirs in whatever gang they are. Cash comes of the war (a tag
 // made all one's gang's pays the one who finished it a dollar for each of its marks) and of events: CASH_WIN for
-// winning one (little: the game's own racers are no match for a player), and the bets, which is where racing pays.
+// winning one, and the bets.
 // A bet (/bet 200, while an event gathers): the first names the stake, anyone else in the event may match it, and the
 // one of them who ends before the others who bet has it all, whoever won the event.
 const int YOYO = 6, CHARACTERS = 24, BOARD_TAGS = SIZES * 28;
-const uint32_t CASH_START = 0, CASH_WIN = 20, CASH_MOST = 100000000;
+const uint32_t CASH_START = 0, CASH_WIN = 100, CASH_MOST = 100000000;
 enum { BUY_CHARACTER, BUY_TAG };
 struct Account { uint32_t cash, characters; uint8_t tags[(BOARD_TAGS + 7) / 8]; };
 
@@ -374,16 +378,16 @@ enum EventPhase : uint8_t {
 };
 // A race: its track's mission in chapter 9 (src/JSRF/Mission/NetDoors.cpp, which has the file each is made of), the word
 // /race takes for it, its name, its laps and how many places its line has. Every race the disc has a path for: the six
-// of the versus game's City Rush (two laps), the story's race down Dogenzaka Hill and the Test Runs' Jet Dashes, which
+// of the versus game's City Rush (three laps, as its own missions say), the story's race down Dogenzaka Hill and the Test Runs' Jet Dashes, which
 // are run once from one end to the other.
 struct Arena { int mission; const char * key, * name; int laps, grid, rivals; };   // rivals: how many of the game's own racers the track has routes for
 const Arena RACES[] = {
-	{ 82, "expo", "the Rokkaku Expo track", 1, 4, 3 },
-	{ 83, "sewage", "the Sewage Facility track", 1, 4, 3 },
-	{ 87, "stadium", "Rokkaku Expo Stadium", 1, 4, 3 },
-	{ 88, "chuo", "Chuo Street", 1, 4, 3 },
-	{ 89, "bottom", "the Bottom point of Sewage Facility", 1, 4, 3 },
-	{ 91, "highway", "Highway Zero", 1, 4, 3 },
+	{ 82, "expo", "the Rokkaku Expo track", 3, 4, 3 },
+	{ 83, "sewage", "the Sewage Facility track", 3, 4, 3 },
+	{ 87, "stadium", "Rokkaku Expo Stadium", 3, 4, 3 },
+	{ 88, "chuo", "Chuo Street", 3, 4, 3 },
+	{ 89, "bottom", "the Bottom point of Sewage Facility", 3, 4, 3 },
+	{ 91, "highway", "Highway Zero", 3, 4, 3 },
 	{ 92, "dogenzaka", "Dogenzaka Hill", 1, 4, 3 },
 	{ 93, "dogenzakadash", "Dogenzaka Hill (Jet Dash)", 1, 2, 0 },
 	{ 98, "kibogaoka", "Kibogaoka Hill (Jet Dash)", 1, 1, 0 },
@@ -403,7 +407,7 @@ inline int RaceOfMission(int mission) {   // by the mission's number in chapter 
 // left. Of a racer then: lap is how many they put out, section what their back has left in thousandths, RACER_OUT
 // that they are out.
 enum { EVENT_RACE, EVENT_TAG };
-const int TAG_MINUTES = 3;
+const int TAG_MINUTES = 10;
 enum { RACER_THERE = 1, RACER_DONE = 2, RACER_OUT = 4, RACER_BET = 8 };   // (BET: they are in the event's bet)
 struct Racer { uint8_t slot, flags, lap; uint16_t section; uint32_t time; };   // in the order they stand; time: milliseconds, once done
 

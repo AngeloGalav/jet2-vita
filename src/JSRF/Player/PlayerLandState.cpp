@@ -305,6 +305,7 @@ moved:
 
 // Address: 0x00091380
 // Status: matching
+BOOL NetItemRammed(CPlayer * player);   // port: Mission/NetItems.cpp
 int CPlayer::FindPriorityContact(int * animation, int * speed) {
 	if (MoveStateInSomeRange()) {
 		return 0;
@@ -314,6 +315,11 @@ int CPlayer::FindPriorityContact(int * animation, int * speed) {
 	}
 	this->contactController = -1;
 	this->contactTeam = -1;
+	if (NetItemRammed(this)) {   // port: an online player's boost dash, told by their game (Mission/NetItems.cpp)
+		*animation = 0;
+		*(float *)P64(speed) = 1.6203704f;
+		return 10;
+	}
 	for (UINT i = 0; i < 8; i++) {
 		for (ColliderResult * c = this->sphereQuery.results; c != NULL; c = c->next) {
 			UINT kind = g_contactTypeOrder[i];

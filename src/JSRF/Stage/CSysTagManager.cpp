@@ -367,13 +367,17 @@ void CSysTagManager::resetSomeList() {
 
 // Address: 0x0003E9C0
 // Status: matching
+extern "C" int HostNetInEvent(void);   // port: host/online.cpp
+
 void CSysTagManager::calledDuringExec() {
 	for (TagQuery * query = this->queryRoot; query != NULL; query = query->next) {
 		// port: in a Tagger's Tag of the online world (Player/NetGhost.cpp) the tag on a player's back (team 7 there) is
 		// the one a player is at, whatever tag of the stage they stand in as well. The first found was, which in the
 		// versus game's arenas is a back; in a stage of the story a wall's came first and hid it.
-		BOOL hit = FALSE;
+		// And nobody in an event of that world sprays the stage's own meanwhile.
+		BOOL hit = FALSE, event = HostNetInEvent();
 		for (CSysTagManagerChild * tag = this->tagRoot; tag != NULL; tag = tag->next) {
+			if (event && !(tag->team == 7 && tag->excludeFromTagProgress)) continue;
 			if (tag->ownerActID != query->ownerActID) {
 				if (tag->matrixEffect_MAYBE != 0 && tag->active == 0) {
 					if (tag->secondVolume != NULL && someVecsDirectionCheck(&query->position, (D3DVECTOR *)tag->secondVolume)) {
@@ -540,6 +544,8 @@ void Tag::Exec0Default() {
 					other->active = 0;
 				}
 			}
+			// port: a player in an event of the online world has none of the stage's tags to spray, nor their markers
+			if (HostNetInEvent() && (other = g_lpTagManager.FindTag(this->managerTagId)) != NULL) other->active = 0;
 		}
 		for (i = 0; i < tag->GMarkCnt; i++) {
 			if (((tag->frontTagState >> i * 3) & 7) != 7) {
@@ -558,7 +564,7 @@ void Tag::Exec0Default() {
 				other->matrixEffect_MAYBE = 1;
 			}
 		}
-		if (tag->matrixEffect_MAYBE != 0 && tag->active == 0 && tag->transformedMatrix != NULL) {
+		if (tag->matrixEffect_MAYBE != 0 && tag->active == 0 && tag->transformedMatrix != NULL && !HostNetInEvent()) {
 			CEffectManager * act = (CEffectManager *)g_lpActMan->GetAction(eACTID_EFFECTMANAGER);
 			if (act != NULL) {
 				D3DVECTOR position;

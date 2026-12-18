@@ -70,7 +70,12 @@ static void NetFlow() {
 
 // Each frame: the logos become New Game from the title, and the mission it is about to create becomes the one asked for;
 // or, without a mission, the logos are taken as shown (waiting for them to end hides the loading mark, then the title).
-static int s_startOnline, s_startMission;
+static int s_startOnline, s_startMission, s_startStraight;
+extern "C" void HostNetConnect(void);
+extern "C" int  HostNetLobby(char * text, int size);
+extern "C" int  HostNetFollow(int * mission);
+extern "C" int  HostNetGang(void);
+extern "C" void HostNetJoinGang(int gang);
 
 // The New Game the title is about to begin is an online game's (src/JSRF/Menu/NetLobby.cpp): every player of one is in
 // the same game, the story over with everything open (HostNetWorld there), and begins it as a loaded game begins,
@@ -118,6 +123,10 @@ void HostSkipToMission() {
 			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_MENUMISSION, s_startMission);
 			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_SPAWNPOS, 0);
 			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHARID_P1, 0xFFFFFFFF);
+			if (s_startStraight) {   // (JSRF_START=online: not by way of the choice of a character)
+				g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_MISSION, s_startMission);
+				g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHARID_P1, 6);
+			}
 			HostLog("starting the online game in mission %d", s_startMission);
 			s_startOnline = 0;
 		}
@@ -143,6 +152,35 @@ void HostSkipToMission() {
 			g_lpActMan->SetGlobal((eGLOBAL)0x1A4, item);
 		}
 		HostLog("test: leaving for the garage's menu");
+	}
+	// JSRF_START=online (a test): past the logos, the title and its menus straight into the online world, as Online
+	// does with the gang last chosen there (or the first) and the character last played
+	if (value && !strcmp(value, "online")) {
+		static int stage, joined;
+		CActBase * to = g_lpActMan ? g_lpActMan->GetAction((eACTID)0) : NULL;
+		if (!to) return;
+		int & at = *HostSequenceMethod(to);
+		if (stage == 0 && at == SEQUENCE_LOADLOGOS) {
+			HostNetConnect();
+			at = SEQUENCE_NOP;
+			stage = 1;
+		} else if (stage == 1) {
+			char text[160];
+			int mission = 0;
+			if (HostNetLobby(text, sizeof text) == 3 && !joined) {
+				HostNetJoinGang(HostNetGang() ? HostNetGang() : 1);
+				joined = 1;
+			}
+			if (joined && HostNetFollow(&mission)) {
+				HostStartOnline(mission);
+				s_startStraight = 1;
+				g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_TITLEMENUSELECTION, 0);
+				at = SEQUENCE_HANDLETITLEMENU;
+				stage = 2;
+				HostLog("test: straight into the online world");
+			}
+		}
+		return;
 	}
 	if (!value || step == 2 || !g_lpActMan) return;
 	CActBase * sequence = g_lpActMan->GetAction((eACTID)0);

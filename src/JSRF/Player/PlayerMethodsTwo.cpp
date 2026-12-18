@@ -11,6 +11,8 @@ CPlayer methods (rails, walls, items, spraying).
 #include "PlayerTick.hpp"
 
 BOOL NetGraffitiShared();   // port: Graffiti/NetGraffiti.cpp
+extern "C" int HostFreeLook(void);   // port: host/window.cpp
+void NetGhostRammed(int controller);   // port: Player/NetGhost.cpp
 
 // The move of the ground under the player (triangleMove, triangleTurn) is that between an object's last two poses.
 // The player's code takes it as a 60 Hz frame's, which it is for an object posed on the 60 Hz frames; an object
@@ -1747,6 +1749,14 @@ void CPlayer::QueueLockOn() {
 			dir.x = camera->fpCameraPos.x - camera->trackingCameraPos.x;
 			dir.y = camera->fpCameraPos.y - camera->trackingCameraPos.y;
 			dir.z = camera->fpCameraPos.z - camera->trackingCameraPos.z;
+			// port: with free look the eye is where the player turned it, not where the game's camera would have it,
+			// and what one locks on to is what one looks at: the view as it is drawn (its eye and its target)
+			if (HostFreeLook()) {
+				this->lockOnQuery.position.x = camera->cameraPosition[0], this->lockOnQuery.position.y = camera->cameraPosition[1], this->lockOnQuery.position.z = camera->cameraPosition[2];
+				dir.x = camera->cameraTarget[0] - camera->cameraPosition[0];
+				dir.y = camera->cameraTarget[1] - camera->cameraPosition[1];
+				dir.z = camera->cameraTarget[2] - camera->cameraPosition[2];
+			}
 			vNormalized(&dir, &dir);
 			this->lockOnQuery.direction = dir;
 			this->lockOnQuery.angle = camera->finalFov;
@@ -3166,6 +3176,7 @@ int CPlayer::TakeStageContact(int * animation, float * speed, float scale) {
 				break;
 			case 3:
 				result = 9;
+				NetGhostRammed(best->otherController_MAYBE);   // port: an online player's game is told (Player/NetGhost.cpp)
 				break;
 			}
 			break;

@@ -67,7 +67,6 @@ struct Ghost {
 	NetGhostState   state;
 	BOOL            plain;       // drawn as a plain model (NetGhostPlainModels), the character's files being read
 	Motion *        plainPose;   // the pose of the plain model, made once for its character
-	BOOL            apart;       // it has been clear of this game's player since it came: until then neither meets the other
 	BOOL            tag;         // made with a tag on its back, for a Tagger's Tag (below)
 	BOOL            tagSet;      // the tag is as that game has it
 	float           tagSeen, tagOwed;   // what it had left a tick ago, and what this player sprayed off it and has yet to say
@@ -127,6 +126,23 @@ BOOL NetGhostNoLift(const CPlayer * player) {
 	return FALSE;
 }
 
+// This game's player rammed the other player of that controller number with a boost dash (CPlayer::TakeStageContact):
+// their game is told, where they go down
+extern "C" void HostNetItemAt(int kind, const float at[3], int ghost);
+extern "C" double HostGameSeconds(void);
+void NetGhostRammed(int controller) {
+	for (int i = 0; i < GHOSTS; i++) {
+		Ghost & g = s_ghosts[i];
+		if (g.player == NULL || (int)(g.player->controllerIndex & 0xFF) != (controller & 0xFF)) continue;
+		static double told[GHOSTS];
+		if (HostGameSeconds() - told[i] < 1.0) return;
+		told[i] = HostGameSeconds();
+		HostNetItemAt(6, &g.player->position.x, i);
+		HostLog("this player rammed the player of stand-in %d", i);
+		return;
+	}
+}
+
 // The stand-in's first half of a tick, in place of CPlayer::Exec0Default: its body among the collisions and its point
 // among those a player locks on to, where it was last put
 void NetGhostMeet(CPlayer * player) {
@@ -136,12 +152,6 @@ void NetGhostMeet(CPlayer * player) {
 		CPlayer * me = PlayerOfState(eACTID_SOMEPLAYERSTATE_MIN);
 		RegisteredPoint * point = g_pointRegistry.FindPoint(player->ownLockOnPoint);
 		BOOL body = me != NULL && g.state.contact >= 1 && g.state.contact <= 4;
-		if (me != NULL && !g.apart) {
-			// two who came in at the same spot skate out of each other first
-			float dx = me->position.x - player->position.x, dy = me->position.y - player->position.y, dz = me->position.z - player->position.z;
-			if (dx * dx + dz * dz > 12.0f * 12.0f || dy > 20.0f || dy < -20.0f) g.apart = TRUE;
-			else body = FALSE;
-		}
 		if (point != NULL) {
 			point->team = -1;   // of no team: a boost locks on to it, which it does not to a point of the player's own
 			point->position = player->position;
@@ -520,7 +530,7 @@ void NetGhostsTick() {
 		if (g.holder && here && !bot && g.character != theirs.character && ++g.changing < 600) theirs.character = g.character;
 		// (one who is in a Tagger's Tag with this player, or no more, is made again: with a tag on their back, or without)
 		int target = here && !bot ? HostNetTagTarget(i) : 0;
-		if (g.holder && (!here || bot || g.character != theirs.character || g.tag != (target != 0))) Remove(g);
+		if (g.holder && (!here || g.character != theirs.character || g.tag != (target != 0))) Remove(g);
 		if (g.plain && (!here || g.character != theirs.character)) ClearPlain(g);
 		if (!here) continue;
 		g.state = theirs;
@@ -533,8 +543,8 @@ void NetGhostsTick() {
 			// not before the roster says who they are, and so whether they are a bot
 			char name[32];
 			if (!HostNetGhostName(i, name, sizeof name)) continue;
-			if (bot || g.waiting > 0) {   // a bot, or no slot was free: a plain model, and another try a little later
-				if (!bot) g.waiting--;
+			if (g.waiting > 0) {   // no slot was free: a plain model, and another try a little later
+				g.waiting--;
 				if (!g.plain) {
 					g.plain = TRUE;
 					g.character = theirs.character;
@@ -548,7 +558,6 @@ void NetGhostsTick() {
 			g.holder = new CPlayerHolder(theirs.character, &position, theirs.angles, 0);
 			g.character = theirs.character;
 			g.changing = 0;
-			g.apart = FALSE;
 			if (g.holder->stateID == eACTID_NOTINDEXED) {   // no slot free
 				delete g.holder;
 				g.holder = NULL;

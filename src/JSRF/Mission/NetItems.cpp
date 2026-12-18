@@ -17,7 +17,7 @@ tells the server what became of its own (host/netwire.h's Item), and does to its
 #include "../Event/Action.hpp"
 #include "../Player/CPlayer.hpp"
 
-enum { TAKEN = 1, BLAST, MINE };   // netwire.h's
+enum { TAKEN = 1, BLAST, MINE, RAM = 6 };   // netwire.h's
 extern "C" void HostNetItemTaken(int list, int item);   // host/online.cpp, as the rest
 extern "C" void HostNetItemAt(int kind, const float at[3], int ghost);
 extern "C" int  HostNetItemNext(int * a, int * b, float at[3], int * mine);
@@ -98,6 +98,16 @@ static void Test(CPlayer * me) {
 	ThrowProjectile(&from, &ahead, -1, turn++ & 1 ? 2 : 0);
 }
 
+// Another player's game said its boost dash hit this game's player. The player's own search for what touched them
+// (CPlayer::FindPriorityContact) is told so once, and answers as it does for a boosting player met in a versus game:
+// whatever state the player is in then does with it what it does there (down on the ground, off a rail, out of the air).
+static BOOL s_rammed;
+BOOL NetItemRammed(CPlayer * player) {
+	if (!s_rammed || player != (CPlayer *)g_lpActMan->GetAction(eACTID_PLAYER_MIN)) return FALSE;
+	s_rammed = FALSE;
+	return TRUE;
+}
+
 // What the others did, done here: each tick of a race (NetRaceGoes)
 void NetItemsTick(CPlayer * me) {
 	Test(me);
@@ -105,6 +115,13 @@ void NetItemsTick(CPlayer * me) {
 	float at[3];
 	CMission * mission = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
 	while ((kind = HostNetItemNext(&a, &b, at, &mine)) != 0) {
+		if (kind == RAM) {   // another player's boost dash hit this one: NetItemRammed, below
+			if (mine == 1) {
+				s_rammed = TRUE;
+				HostLog("items: this player was rammed");
+			}
+			continue;
+		}
 		if (mission == NULL || !NetDoorsInWorld() || (kind != TAKEN && !NetDoorsOnTrack())) continue;
 		D3DVECTOR place = { at[0], at[1], at[2] }, none = { 0.0f, 0.0f, 0.0f };
 		switch (kind) {

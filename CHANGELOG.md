@@ -2,15 +2,20 @@
 
 ## v0.9.6 (2026-12-17)
 
-- **Fixed:** online races crashed the game of the player whose game ran the CPU racers, a few seconds after the start, when about twenty or more skaters were on the line. The game kept what the skaters bumped into in a list made for four players, and the rest was written over other memory. All such lists now have room for a full race, and stop at their end.
-- **Cash:** everyone online has cash, starting with none. Finishing a tag for your gang pays $1 for each can it takes (the same tag pays you again after 30 minutes), and winning an event pays $20.
-- **Characters and graffiti are bought:** everyone starts as Yoyo with their gang's own graffiti of each size. Every other character ($200 to $3500, mostly the later in the story the dearer) and every other graffiti ($100 to $570) is bought with cash, in the character select and in the Garage's graffiti menu: the confirm button on one you do not have buys it. Graffiti is no longer tied to a gang: what you bought is yours in any gang.
-- **Bets:** while an event is gathering, `/bet 200` bets on yourself and `/bet` matches a bet that is open. Whoever does best of those who bet takes the pot, whether or not they won the event. A bet nobody matched, or that nobody won, is returned. `/cash` says what you have.
-- **Tagger's Tag:** `/tag` starts one in the stage you are in (`/tag 5` for five minutes; three otherwise), and whoever joins comes there. Everyone has a tag on their back, as in the VS game: get behind another player and spray it full for a point. A tagged player cannot be tagged again for five seconds. The most tags wins.
-- **Reputation:** every player online has a reputation, the number over their name; yours is in the top right corner with your cash. Winning a race or a Tagger's Tag against at least one other player is +10 for good. Your gang's share of the world adds its percentage (38% of the world is +38), and every stage your gang holds completely adds +10. What the gang loses, you lose.
-- **Draw Whole Stage is gone:** the experimental setting is removed from the launcher and the pause screen. The stage is drawn as before with it off, with the fixes to what is in sight that the game already had.
-- **A crash log names the culprit:** when something writes past the end of its memory, the game usually crashes later and somewhere else. The `-crashed` log now says which block was written past and what made it.
-- **Tidier settings file:** the launcher no longer keeps lines for settings that are gone (`renderer`, `visibilitylist`) in `jsrf.ini`.
+- **Cash:** everyone online starts with $0. Winning an event pays $100. Finishing a tag for your gang pays $1 per can it takes (the same tag pays you again after 30 minutes). `/cash` says what you have.
+- **Characters and graffiti are bought:** everyone starts as Yoyo with their gang's own graffiti. Every other character ($200 to $3500) is bought in the character select, every other graffiti ($100 to $570) in the Garage's graffiti menu. What you buy is yours in any gang.
+- **Bets:** while an event is gathering, `/bet 200` bets on yourself and `/bet` matches the open bet. The best-placed bettor takes the pot.
+- **Tagger's Tag:** `/tag` starts one in a random stage, `/tag dogenzaka` in that one. It plays as in VS mode: spray the tag on another player's back until it is full and they are out; the last one in wins. Nobody can leave the stage until it is over.
+- **Events use the VS mode's own HUD,** and City Rush is three laps on the six VS tracks, as in VS mode.
+- **Reputation:** the number over every player's name. +10 for winning an event against another player, plus your gang's share of the world (38% is +38), plus 10 for every stage your gang holds completely.
+- **Players are solid, as in VS mode:** every other skater, bots included, can be bumped into, and a boost dash knocks them down.
+- **Cans are shared:** a can someone picks up is gone for everyone until it comes back.
+- **During an event** the world's graffiti cannot be sprayed and the gang war, cash and reputation are hidden.
+- **Lock-on with free look** locks on to what you are looking at.
+- **Nobody spawns inside another player.**
+- **Fixed:** a crash a few seconds into an online race with about twenty or more skaters.
+- **Removed:** the experimental Draw Whole Stage setting.
+- **Crash logs** now name what wrote past its memory.
 
 ## v0.9.5 (2026-12-17)
 

@@ -26,6 +26,8 @@ extern "C" int  HostNetEventGrid(void);
 extern "C" int  HostNetEventKind(void);        // 0 a race, 1 a Tagger's Tag
 extern "C" int  HostNetTagMine(int * outs, int * left, int * out);
 extern "C" int  HostNetTagRacer(int index, int * left, int * out);
+extern "C" int  HostNetGraffitiId(void);
+int  NetGhostNear(const D3DVECTOR * at, float within, BOOL bots);   // Player/NetGhost.cpp
 void NetHudBar(float x, float y, float width, float height, float part, DWORD colour);   // Hud/GangWar.cpp
 extern "C" int  HostNetEventBet(int * stake, int * bets, int * mine);
 extern "C" int  HostNetEventLaps(void);
@@ -114,7 +116,8 @@ static void TestRacer(CMission * running, CPlayerInput * input, CPlayer * me) {
 
 // A Tagger's Tag, each tick of it in its stage: nobody is held; everyone has cans to begin with, and one who was tagged
 // is told so by the count the server keeps (the game's own of a hit: the voice, the flash, and no harm)
-static void TagTick(CPlayer * me, int phase, float left, UINT mission, int at) {
+static BOOL s_tagHere;   // this player is in the stage of the Tagger's Tag they are in
+static void TagTick(CPlayer * me, int phase, float left, UINT mission, int at, int index, int racers) {
 	int outs = 0, mine = 1000, out = 0;
 	HostNetTagMine(&outs, &mine, &out);
 	double now = HostGameSeconds();
@@ -124,6 +127,22 @@ static void TagTick(CPlayer * me, int phase, float left, UINT mission, int at) {
 		s_tag.left = 1000;
 		s_tag.outAt = s_tag.hitAt = s_tag.voiceAt = 0.0;
 		if (me->cans < 10) me->cans = 10;
+		// everyone who came to the stage for it comes in at its door: each goes to their own place on a ring about it
+		// as they arrive, so that nobody stands in another. And so does one who stands in another as the countdown begins.
+		static BOOL spread;
+		BOOL arrived = !s_tagHere && s_back.away;
+		s_tagHere = TRUE;
+		if (phase < COUNT) spread = FALSE;
+		if (arrived || (phase == COUNT && !spread)) {
+			if (phase == COUNT) spread = TRUE;
+			if (arrived || NetGhostNear(&me->position, 6.0f, FALSE) >= 0) {
+				int turn = index * 65536 / (racers > 2 ? racers : 2);
+				float radius = 5.0f + 1.5f * (float)racers, angle = (float)turn * 3.14159265f / 32768.0f;
+				float to[3] = { me->position.x + sinf(angle) * radius, me->position.y + 2.0f, me->position.z + cosf(angle) * radius };
+				HostPlayerPlace(to, turn);
+				HostLog("tag: this player steps %0.f apart from the others", radius);
+			}
+		}
 		return;
 	}
 	if (phase != PLAY && phase != RESULTS) return;   // (the last one out is told so with the results)
@@ -170,7 +189,52 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 		s_back.placing = FALSE;
 		HostPlayerPlace(s_back.at, s_back.angle);
 	}
+	// Nobody comes into a stage inside another player: one who finds someone where they came in, in the first
+	// seconds there and before they skated off, goes to the nearest free place on a ring about it (each begins
+	// looking at their own side of it, so that two who come in at once part). A track has its start line.
+	{
+		static UINT in = (UINT)-1;
+		static double since;
+		static D3DVECTOR from;
+		static int moves;
+		if (mission != in) in = mission, since = HostGameSeconds(), from = me->position, moves = 0;
+		float dx = me->position.x - from.x, dz = me->position.z - from.z;
+		if (!HostNetTrack((int)mission) && moves < 3 && HostGameSeconds() - since < 3.0 && dx * dx + dz * dz < 36.0f &&
+		    NetGhostNear(&me->position, 6.0f, FALSE) >= 0) {
+			for (int n = 0; n < 24; n++) {
+				int turn = ((HostNetGraffitiId() * 3 + n) % 8) * 8192;
+				float radius = 9.0f + 7.0f * (float)(n / 8), angle = (float)turn * 3.14159265f / 32768.0f;
+				D3DVECTOR to = { from.x + sinf(angle) * radius, from.y + 2.0f, from.z + cosf(angle) * radius };
+				if (NetGhostNear(&to, 6.0f, FALSE) >= 0) continue;
+				HostPlayerPlace(&to.x, (int)me->angleY);
+				from = to;
+				moves++;
+				HostLog("this player came in where another stands, and goes %.0f aside", radius);
+				break;
+			}
+		}
+	}
 	BOOL racing = mine >= 0 && phase >= TRAVEL;
+	if (!racing) s_tagHere = FALSE;
+	// The mode the game is in is its mission's first flag word (the HUD's parts and the markers: CMission::SetGameFlags).
+	// An event is played in the versus game's mode of its kind, with the word of that game's own missions (City Rush
+	// 20xx, Tagger's Tag 28xx); the world in its stage's, with the markers of what a player locks on to (0x40000),
+	// which the Garage's has and the streets' have not: the other players are there to boost at.
+	{
+		CMission * running = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
+		static UINT of = (UINT)-1, own;
+		if (running != NULL && running->layout != NULL) {
+			if (running->missionId != of) of = running->missionId, own = running->layout->missionFlags[0];
+			BOOL here = (int)mission == track || (track == 0 && (mission == 94 || mission == 95 || mission == 97));
+			BOOL playing = racing && phase >= COUNT && here;
+			UINT want = !playing ? own | 0x40000 : HostNetEventKind() == 1 ? 0x8D640200 : 0x8DE70600;
+			if (running->layout->missionFlags[0] != want) {
+				running->layout->missionFlags[0] = want;
+				if (g_lpActMan->GetGlobal(eGLOBAL_MISSIONFLAGS1) != 0) running->SetGameFlags();
+				HostLog("mode: the mission's flags are %08x", want);
+			}
+		}
+	}
 	BOOL tag = phase != NONE && HostNetEventKind() == 1;
 	// (the Garage is one place, whichever of its missions the game is in: Player/NetGhost.cpp)
 	int at = (tag || (s_back.away && s_back.to == 0)) && (mission == 94 || mission == 95 || mission == 97) ? 0 : (int)mission;
@@ -190,7 +254,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 			return track;
 		}
 		if (racing && at == track) {
-			TagTick(me, phase, left, mission, at);
+			TagTick(me, phase, left, mission, at, mine, racers);
 			return -1;
 		}
 	}
@@ -237,6 +301,12 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 		if (path->lap != lap) HostLog("race: lap %d, section %d", lap = path->lap, path->section);
 		if (path->lap >= HostNetEventLaps()) s_time = (unsigned)((HostGameSeconds() - s_go) * 1000.0);
 		HostNetEventRun(path->lap, path->section, s_time);
+	}
+	if (phase >= COUNT) {   // what the versus game's HUD shows: the place (the server's), the lap, and of how many
+		CMission * running = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
+		if (running != NULL) running->pauseOptions.pauseGameType = HostNetEventLaps();
+		me->rank = mine + 1;
+		me->lap = path->lap < HostNetEventLaps() ? path->lap : HostNetEventLaps() - 1;
 	}
 	return -1;
 }
@@ -309,11 +379,13 @@ void NetRaceHud() {
 		HostForceHudSide(-1);
 		float y = 70.0f;
 		int seconds = (int)left + 1;
-		if (phase == PLAY) sprintf(text, "TAGGER'S TAG  %d:%02d", seconds / 60, seconds % 60);
-		else strcpy(text, "TAGGER'S TAG RESULTS");
-		At(24.0f, y, 0.7f, YELLOW, text);
+		(void)seconds;   // (the versus game shows no clock: the game is over when one is left, or after TAG_MINUTES)
+		if (phase == RESULTS) {
+			strcpy(text, "TAGGER'S TAG RESULTS");
+			At(24.0f, y, 0.7f, YELLOW, text);
+		}
 		y += 24.0f;
-		for (int i = 0; i < racers; i++) {
+		for (int i = 0; i < racers && phase == RESULTS; i++) {
 			int tags = 0;
 			unsigned time = 0;
 			if (i >= 8 && i != mine) continue;   // (the first eight, and this player wherever they stand)
@@ -324,10 +396,6 @@ void NetRaceHud() {
 			else sprintf(text, "%d  %s", i + 1, name);
 			At(24.0f, y, 0.55f, i == mine ? YELLOW : out ? 0xFF909090 : WHITE, text);
 			y += 17.0f;
-			if (!out) {
-				NetHudBar(40.0f, y, 150.0f, 7.0f, part / 1000.0f, part <= 300 ? 0xFFFF5040 : i == mine ? 0xFFFFD020 : 0xFFE0E0E0);
-				y += 13.0f;
-			}
 		}
 		HostForceHudSide(0);
 		return;
@@ -340,8 +408,7 @@ void NetRaceHud() {
 		HostNetEventRacer(mine, name, sizeof name, &lap, &time);
 		Clock(clock, s_time ? s_time : run > 0.0 ? (unsigned)(run * 1000.0) : 0);
 		if (s_time) sprintf(text, "FINISHED  %s", clock);
-		else if (HostNetEventLaps() < 2) strcpy(text, clock);   // (a race of one lap has no laps to count)
-		else sprintf(text, "LAP %d/%d  %s", lap + 1 > HostNetEventLaps() ? HostNetEventLaps() : lap + 1, HostNetEventLaps(), clock);
+		else strcpy(text, clock);
 		At(24.0f, y, 0.7f, YELLOW, text);
 		y += 24.0f;
 	} else {
@@ -349,7 +416,7 @@ void NetRaceHud() {
 		At(24.0f, y, 0.7f, YELLOW, text);
 		y += 24.0f;
 	}
-	for (int i = 0; i < racers && i < 8; i++) {
+	for (int i = 0; i < racers && i < 8 && phase == RESULTS; i++) {
 		int lap = 0;
 		unsigned time = 0;
 		if (!HostNetEventRacer(i, name, sizeof name, &lap, &time)) break;
@@ -360,7 +427,7 @@ void NetRaceHud() {
 		At(24.0f, y, 0.55f, i == mine ? YELLOW : WHITE, text);
 		y += 17.0f;
 	}
-	if (mine >= 8) {   // (the first eight, and this player wherever they stand)
+	if (mine >= 8 && phase == RESULTS) {   // (the first eight, and this player wherever they stand)
 		int lap = 0;
 		unsigned time = 0;
 		if (HostNetEventRacer(mine, name, sizeof name, &lap, &time)) {

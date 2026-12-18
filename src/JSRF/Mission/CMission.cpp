@@ -132,6 +132,7 @@ extern "C" void HostMissionEnded(void * mission);
 void NetDoorsMission(MissionBin * bin, UINT missionId);
 void NetDoorsStage(struct StageBin * stage, UINT missionId);
 int  NetDoorsExit(UINT missionId, int * place);
+extern "C" int HostNetTagHolds(void);   // host/online.cpp
 extern void HostLog(const char * format, ...);
 extern void HostGameEvent(const char * format, ...);   // host/log.cpp: the flight recorder's ring of the game's flow
 
@@ -2748,6 +2749,37 @@ void CMission::runListenerCmds(Cmd * listeners, UINT count) {
 			if (region != NULL && region->hitCount != 0) {
 				for (UINT j = 0; j < region->hitCount; j++) {
 					if (region->hits[j].controllerIndex == (UINT)cmd->args[0].i) {
+						// port: nobody leaves the stage of a Tagger's Tag of the online world they are in. One who skates
+						// out through an exit is turned back as the game turns a player back at a way that is shut (its
+						// teleporters: CPlayerInput::Exec0Default): set down facing in again and skated there, the camera
+						// held where it was.
+						if (HostNetTagHolds()) {
+							CPlayerInput * input = (CPlayerInput *)g_lpActMan->GetAction((eACTID)(cmd->args[0].i + eACTID_SOMEPLAYERSTATE_MIN));
+							CPlayer * player = input != NULL ? (CPlayer *)P64(g_lpActMan->GetAction(input->childActID)) : NULL;
+							if (player != NULL && player->teleported == 0 && input->state == 0) {
+								float x = player->position.x - player->lastPosition.x, z = player->position.z - player->lastPosition.z;
+								float length = sqrtf(x * x + z * z);
+								if (length > 0.001f) {
+									x /= length, z /= length;
+									input->autoskateTarget.x = player->position.x - x * 30.0f;
+									input->autoskateTarget.y = player->position.y;
+									input->autoskateTarget.z = player->position.z - z * 30.0f;
+									input->playerMember->startPosMaybe.x = player->position.x - x * 3.0f;
+									input->playerMember->startPosMaybe.y = player->position.y;
+									input->playerMember->startPosMaybe.z = player->position.z - z * 3.0f;
+									input->playerMember->startAngleX = 0;
+									input->playerMember->startAngleMaybe = xyToAngle(-x, -z);
+									input->playerMember->startAngleZ = 0;
+									PlayerCamera * camera = (PlayerCamera *)g_lpActMan->GetAction(input->cameraActID);
+									player->ResetAtStart(input->playerMember, input->willPlayVictoryDance);
+									player->teleported = 1;
+									if (camera != NULL) memcpy(&player->teleportCameraPosition, &camera->cameraPosition, sizeof(D3DVECTOR));
+									input->state = 5;
+									HostLog("tag: turned back at an exit");
+								}
+							}
+							break;
+						}
 						WriteListenerFlags(cmd);
 						break;
 					}
@@ -3653,6 +3685,7 @@ void CMission::setNextSwitchFuncFromCmdID(int opcode) {
 // or menu selection (0x67, exit type 257: 256 has no case). The first three
 // also take the next mission and the spawn position from the exit.
 void CMission::handleMssnExit(UINT exitIndex) {
+	if (HostNetTagHolds()) return;   // port: nobody leaves the stage of a Tagger's Tag of the online world they are in
 	MissionExit * exit = &((MissionExit *)layout->missionExits.offset.p)[exitIndex];
 	switch (exit->opcode) {
 	case 251:
