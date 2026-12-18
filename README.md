@@ -1,10 +1,10 @@
-# Jet Set Radio Future for PC
+# Jet2: Jet Set Radio Future
+
+![Online in 99th Street](docs/jet2.jpg)
 
 ### Not an emulator. Not a recompilation. A source port.
 
 Jet2 is a Jet Set Radio Future source port for Windows, macOS, Linux and Android, based on [Jet2Decomp](https://github.com/2Jet2Set/Jet2Decomp).
-
-![Online in 99th Street](docs/99th-street.jpg)
 
 **[⬇ Download the latest release](https://github.com/2Jet2Set/Jet2/releases)** · bring your own ISO · press Play
 
