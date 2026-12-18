@@ -262,10 +262,11 @@ inline int GangOfTag(int tag) {
 
 // The gang's own graffiti of each size, as it has in the story: the pictures of its row of the disc's graffiti
 // textures of the chapters it is met in (Media/Mark/PRESS: Poison Jam's of chapter 1, the Immortals' of 4, the Noise
-// Tanks' of 8), each found among the board's (Media/Mark/TEX), where it is the same picture
+// Tanks' of 8), each found among the board's (Media/Mark/TEX), where it is the same picture. But the Immortals' second
+// size, which the disc has as the board's next picture, a face that is none of theirs: theirs is the gold horn before it
 inline int SignatureTag(int gang, int size) {
 	static const uint8_t signature[GANGS + 1][SIZES] = {
-		{ 0x00, 0x1C, 0x38, 0x54, 0x70 }, { 0x18, 0x34, 0x4D, 0x5A, 0x7C }, { 0x0D, 0x21, 0x41, 0x58, 0x75 }, { 0x13, 0x2F, 0x4A, 0x59, 0x77 },
+		{ 0x00, 0x1C, 0x38, 0x54, 0x70 }, { 0x18, 0x34, 0x4D, 0x5A, 0x7C }, { 0x0D, 0x20, 0x41, 0x58, 0x75 }, { 0x13, 0x2F, 0x4A, 0x59, 0x77 },
 	};
 	return signature[gang][size];
 }

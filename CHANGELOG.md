@@ -11,6 +11,8 @@
 - **Players are solid, as in VS mode:** every other skater, bots included, can be bumped into, and a boost dash knocks them down.
 - **A new world:** the online world starts from zero with this version: no graffiti, no gangs, no players.
 - **Characters:** Online now asks which of your characters to play, up to three, with **+ New character** under them. Each has its own gang, cash, reputation and unlocks.
+- **What your gang starts as:** the Immortals corner and accelerate best but are the easiest to tag out; Poison Jam are the hardest to tag out in a Tagger's Tag; the Noise Tanks have the most health and lose the least speed uphill. Anyone can buy the others' skaters.
+- **The Immortals' small graffiti** is their gold horn, not the orange face the disc gave them.
 - **Your gang is for good:** a character picks its gang once, when it is made, and goes straight into the world as that gang's own skater. The skater select comes once you have bought another.
 - **Blank walls:** a wall nobody has sprayed online is bare, without the story's rival graffiti on it. 
 - **No saving online:** Save does nothing in the online world, so it cannot overwrite your story saves. Your cash, characters, graffiti and gang are kept by the server.

@@ -273,9 +273,16 @@ void NetLobbyOverlay() {
 	if (Picking() && s_cursor != 0) {
 		float world[4];
 		HostNetGangShare(-1, world);
-		Text(150.0f, 170.0f, 0xFFFFFFFF, 0.6f, "Pick your gang: it is for good");
+		// (what its own skater, whom its players begin as, is good at: the numbers of Media/Player's files)
+		static const char * const best[GANGS + 1] = { "",
+			"Hardest to tag out. Tough, good uphill, slow to turn.",
+			"Best cornering and acceleration. Fragile, easy to tag out.",
+			"Most health, best uphill, quick off the line. Wide turns, 20 cans.",
+		};
+		Text(210.0f, 170.0f, 0xFFFFFFFF, 0.6f, "Join a Gang (permanent)");
+		Text(70.0f, 288.0f, 0xFF000000 | HostGangColour(s_cursor), 0.5f, best[s_cursor]);
 		for (int gang = 1; gang <= GANGS; gang++) {
-			float y = 206.0f + 32.0f * (gang - 1);
+			float y = 198.0f + 28.0f * (gang - 1);
 			DWORD colour = (gang == s_cursor ? 0xFF000000 : 0x70000000) | HostGangColour(gang);
 			if (gang == s_cursor) Text(70.0f, y, colour, 0.8f, ">");
 			Text(96.0f, y, colour, 0.8f, HostGangName(gang, FALSE));
