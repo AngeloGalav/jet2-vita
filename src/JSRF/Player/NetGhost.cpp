@@ -22,6 +22,7 @@ NetGhostPose are its tick.
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include "PlayerHelpers.hpp"
 #include "PlayerTick.hpp"
 #include "../Files/Files.hpp"
