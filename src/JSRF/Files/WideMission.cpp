@@ -90,6 +90,10 @@ static bool OpcodeHasStrings(int opcode) {
 	return false;
 }
 
+// The strings are the text in each language, Japanese first: the game's five, then Italian, which a European disc's
+// missions have, then one that no disc uses. Italian is played as the game's fifth language (host/window.cpp
+// HostLanguage), so its text is given where the game reads Spanish's.
+extern "C" int HostLanguageChosen(void);   // host/window.cpp
 static void BuildArgs(CmdArg * out, int opcode, const UINT * args, const BYTE * base) {
 	bool strings = OpcodeHasStrings(opcode);
 	for (int j = 0; j < 16; j++) {
@@ -98,6 +102,9 @@ static void BuildArgs(CmdArg * out, int opcode, const UINT * args, const BYTE * 
 		} else {
 			out[j].i = (int)args[j];
 		}
+	}
+	if (strings && HostLanguageChosen() == 5) {
+		out[4].s = out[5].s;
 	}
 }
 

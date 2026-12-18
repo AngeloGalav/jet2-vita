@@ -262,9 +262,12 @@ struct Mission { int chapter, mission; std::wstring name; };
 static std::vector<Mission> s_missions;
 // The game's languages (jsrf.ini language=), and the file of each a disc has when it has that language
 static const struct { const wchar_t * name; const wchar_t * file; } s_languages[] = {
-	{ L"Japanese", L"List_jpn.bin" }, { L"English", L"List_eng.bin" }, { L"French (partial)", L"List_frn.bin" },
-	{ L"German (partial)", L"List_ger.bin" }, { L"Spanish (partial)", L"List_spa.bin" } };   // partial: the menus of these three are the USA code's placeholders
+	{ L"Japanese", L"List_jpn.bin" }, { L"English", L"List_eng.bin" }, { L"French", L"List_frn.bin" },
+	{ L"German", L"List_ger.bin" }, { L"Spanish", L"List_spa.bin" }, { L"Italian", L"List_ita.bin" } };
 static std::vector<int> s_languagesHere;   // those of the unpacked disc, as the list shows them
+// A European disc has all six, whole. Another has no Italian, and of French, German and Spanish only some pictures:
+// the menus are the USA code's placeholders and the missions' texts are empty, so the list says "(partial)".
+static bool s_european;
 static const wchar_t * s_characters[] = { L"Beat", L"Corn", L"Gum", L"Combo", L"Rhyth", L"Soda", L"Yoyo" };
 
 // the game logic update rates offered, a second; the Xbox's is 60, and the game runs at the same speed at every one
@@ -687,6 +690,7 @@ static void FindMissions() {
 	std::wstring media = (GetEnvironmentVariableW(L"JSRF_DATA", data, MAX_PATH) ? std::wstring(data) + L"\\" : s_folder + L"game\\") + L"Media\\";
 	for (int i = 0; i < (int)std::size(s_languages); i++)
 		if (GetFileAttributesW((media + L"Mark\\" + s_languages[i].file).c_str()) != INVALID_FILE_ATTRIBUTES) s_languagesHere.push_back(i);
+	s_european = std::find(s_languagesHere.begin(), s_languagesHere.end(), 5) != s_languagesHere.end();
 	if (s_languagesHere.empty()) s_languagesHere.push_back(1);
 	WIN32_FIND_DATAW found;
 	HANDLE find = FindFirstFileW((media + L"Mission\\mssn????.bin").c_str(), &found);
@@ -1048,7 +1052,10 @@ static std::wstring DrawTimes(int i) { return Times(s_draws, i); }
 static std::wstring ObjectTimes(int i) { return Times(s_objects, i); }
 static std::wstring StartText(int i) { return i < STARTS ? s_starts[i].name : s_missions[i - STARTS].name; }
 static std::wstring CharacterText(int i) { return s_characters[i]; }
-static std::wstring LanguageText(int i) { return s_languages[s_languagesHere[i]].name; }
+static std::wstring LanguageText(int i) {
+	int language = s_languagesHere[i];
+	return std::wstring(s_languages[language].name) + (language >= 2 && !s_european ? L" (partial)" : L"");
+}
 
 // The pages' rows, as the disc has them
 static void BuildPages() {

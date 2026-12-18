@@ -40,6 +40,26 @@ std::wstring HostDataFolder() { return DataFolder(); }
 
 std::wstring HostCustomMusicFile(int n);   // host/music.cpp
 
+// Italian is played as the game's fifth language, Spanish (host/window.cpp HostLanguage): the game asks for Spanish's
+// files and is given Italian's, which a European disc has beside them. A file is known by its path after the drive,
+// whichever the drive: the game's cache on Z: keeps a file of the disc by the same path.
+extern "C" int HostLanguageChosen(void);   // host/window.cpp
+static std::string ItalianFile(const char * rest) {
+	static const char * const files[][2] = {
+		{ "Media\\Mark\\List_spa.bin", "Media\\Mark\\List_ita.bin" }, { "Media\\Mark\\List_spa.dat", "Media\\Mark\\List_ita.dat" },
+		{ "Media\\Mark\\tex_spa.dat", "Media\\Mark\\tex_ita.dat" }, { "Media\\Ending\\tex_Spa.dat", "Media\\Ending\\tex_Ita.dat" },
+		{ "Media\\Disp\\SprNorm4.bin", "Media\\Disp\\SprNorm5.bin" }, { "Media\\Disp\\SprNorm4.dat", "Media\\Disp\\SprNorm5.dat" },
+		{ "Media\\Garage\\Garage40.bin", "Media\\Garage\\Garage50.bin" }, { "Media\\Garage\\Garage40.dat", "Media\\Garage\\Garage50.dat" },
+		{ "Media\\Garage\\Garage41.bin", "Media\\Garage\\Garage51.bin" }, { "Media\\Garage\\Garage41.dat", "Media\\Garage\\Garage51.dat" },
+		{ "Media\\Title\\TitleS.bin", "Media\\Title\\TitleI.bin" }, { "Media\\Title\\TitleS.dat", "Media\\Title\\TitleI.dat" },
+		{ "Media\\Title\\LogoS.dat", "Media\\Title\\LogoI.dat" },
+	};
+	if (HostLanguageChosen() == 5)
+		for (const auto & file : files)
+			if (!_stricmp(rest, file[0])) return file[1];
+	return rest;
+}
+
 static std::wstring Translate(const char * name) {
 	// port: a custom song, D:\$custom\N.adx, is the cache file of song N (host/music.cpp)
 	if (!_strnicmp(name, "D:\\$custom\\", 11)) return HostCustomMusicFile(atoi(name + 11));
@@ -61,7 +81,7 @@ static std::wstring Translate(const char * name) {
 		}
 		const char * rest = name + 2;
 		while (*rest == '\\' || *rest == '/') rest++;
-		return base + Widen(rest);
+		return base + Widen(ItalianFile(rest).c_str());
 	}
 	return Widen(name);
 }
@@ -236,8 +256,8 @@ int __cdecl HostSignatureCompare(const void * a, const void * b, size_t bytes) {
 // line, its text id, style, second box flag and wait, then the frames of each page, then the text, a "$r" at the end
 // of every page, the languages in turn. Read as five, everything after the counts is a table off, and the subtitles
 // of the first event with words crashed the game (a word of text taken for a text box). A section that is right read
-// as six, and not as five, has its Italian taken out where it is (the text of the five comes before Italian's and is
-// read by its "$r"s), so it is what Jet2 reads. The rest of the file does not move.
+// as six, and not as five, is made one of five where it is, which is what Jet2 reads: the first four languages and
+// Spanish, or Italian in Spanish's place when Italian is the language chosen. The rest of the file does not move.
 static bool DialogueFits(const unsigned char * s, size_t size, int languages, size_t * textAt) {
 	if (size < (size_t)(4 + languages) * 4) return false;
 	const unsigned * w = (const unsigned *)s;
@@ -264,32 +284,76 @@ void __cdecl HostEventDialogue(void * section, unsigned size) {
 	unsigned char * s = (unsigned char *)section;
 	size_t text5, text6;
 	if (DialogueFits(s, size, 5, &text5) || !DialogueFits(s, size, 6, &text6)) return;
+	const int kept[5] = { 0, 1, 2, 3, HostLanguageChosen() == 5 ? 5 : 4 };
 	const unsigned * w = (const unsigned *)s;
 	const unsigned * count = w + 4;
-	size_t lines[6], first[6], all = 0;   // lines of each language, and its first line among all six's
+	size_t lines[6], first[6], pages[6], all = 0;   // lines of each language, its first line among all six's, its pages
 	for (int i = 0; i < 6; i++) first[i] = all, all += lines[i] = count[i];
+	const unsigned * pageCounts = w + 10;
+	for (int i = 0; i < 6; i++) {
+		pages[i] = 0;
+		for (size_t j = 0; j < lines[i]; j++) pages[i] += pageCounts[first[i] + j];
+	}
 	std::vector<unsigned> out(w, w + 4);
 	auto append = [&out](const unsigned * from, size_t n) { out.insert(out.end(), from, from + n); };
-	append(count, 5);
+	for (int i : kept) out.push_back(count[i]);
 	const unsigned * table = w + 10;
 	for (int t = 0; t < 5; t++, table += all)   // the five tables of a value for each line
-		for (int i = 0; i < 5; i++) append(table + first[i], lines[i]);
-	const unsigned * pageCounts = w + 10;
-	for (int i = 0; i < 5; i++)   // the frames of each page, line by line
+		for (int i : kept) append(table + first[i], lines[i]);
+	for (int i : kept)   // the frames of each page, line by line
 		for (size_t j = 0; j < lines[i]; j++) {
 			size_t skip = 0;
 			for (size_t k = 0; k < first[i] + j; k++) skip += pageCounts[k];
 			append(table + skip, pageCounts[first[i] + j]);
 		}
-	size_t at = out.size() * 4;
-	memcpy(s, out.data(), at);
-	memmove(s + at, s + text6, size - text6);
-	memset(s + at + (size - text6), 0, text6 - at);
+	// the text: a language's is its pages one after another, a "$r" at the end of each
+	std::vector<unsigned char> text;
+	size_t at = text6;
+	for (int i = 0; i < 6; i++) {
+		size_t from = at;
+		for (size_t page = 0; page < pages[i]; page++) {
+			while (!(s[at] == '$' && s[at + 1] == 'r')) at++;
+			at += 2;
+		}
+		if (i < 4 || i == kept[4]) text.insert(text.end(), s + from, s + at);
+	}
+	text.insert(text.end(), s + at, s + size);   // what follows the last page
+	size_t made = out.size() * 4;
+	memcpy(s, out.data(), made);
+	memcpy(s + made, text.data(), text.size());
+	memset(s + made + text.size(), 0, size - made - text.size());
 	static bool said;
 	if (!said) {
 		said = true;
-		HostLog("event dialogue in six languages (a European disc): read as Jet2's five");
+		HostLog("event dialogue in six languages (a European disc): read as Jet2's five%s", kept[4] == 5 ? ", Italian the fifth" : "");
 	}
+}
+
+// A talk's file (D:\Media\Event\TalkEvent\TE000.bin, FileManager::readTalkEvent, x64/edits.py HOOKS). The game's own
+// have Japanese and English and no line of French, German or Spanish, whose tables the talk then read at null: the
+// first talk of a new game in one of those three crashed. The European discs have the same talks by the same numbers
+// with every language in them as PTE000.bin, beside the others: that file's name where the disc has it.
+extern "C" const char * HostTalkEventFile(const char * name) {
+	static char own[64];
+	char path[160];
+	snprintf(path, sizeof path, "D:\\Media\\Event\\TalkEvent\\P%s", name);
+	if (strlen(name) + 2 > sizeof own || !HostDiscFileExists(path)) return name;
+	snprintf(own, sizeof own, "P%s", name);
+	return own;
+}
+
+// The language a talk's file is read in. A European one has six languages as an event's dialogue has, and is made the
+// five's the same way. English where the file has no line of the language asked for.
+extern "C" int HostTalkEventLanguage(void * file, unsigned size, int language) {
+	HostEventDialogue(file, size);
+	const unsigned * count = (const unsigned *)file + 4;
+	if (size < 9 * 4 || language < 0 || language > 4 || count[language] || !count[1]) return language;
+	static bool said;
+	if (!said) {
+		said = true;
+		HostLog("a talk without the language chosen (%d): in English", language);
+	}
+	return 1;
 }
 
 DWORD __stdcall XGetVideoStandard() { return 1; }

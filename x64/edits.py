@@ -52,7 +52,8 @@ EDITS = {
                                 # the language chosen in the launcher (host/window.cpp HostLanguage), English when none is:
                                 # the USA's code takes English whatever the console's language
                                 ('extern const int g_videoModeByStandard[4]; // by video standard: 2 for PAL, else 0',
-                                 'extern const int g_videoModeByStandard[4]; // by video standard: 2 for PAL, else 0\nextern "C" int HostLanguage(void);'),
+                                 'extern const int g_videoModeByStandard[4]; // by video standard: 2 for PAL, else 0\nextern "C" int HostLanguage(void);\n'
+                                 '#include "Europe.hpp"   // the texts of the language chosen, with a European disc'),
                                 ('	Language() : id(eLANGUAGE_EN), reserved_MAYBE(0) {',
                                  '	Language() : id((eLANGUAGE)HostLanguage()), reserved_MAYBE(0) {')],
     # A 32-bit pointer to a base cast straight to the class that has the base further on than its start
@@ -107,6 +108,8 @@ EDITS = {
     'JSRF/Files/FileTypeReaders.cpp': [
         ('BOOL FileManager::BeginReadFromPath(char * filePath, void ** buf) {',
          'BOOL FileManager::BeginReadFromPath(char * filePath, void * __ptr32 * buf) {'),
+        # the size of a file read from the cache too, which a talk's file is read by (HostTalkEventLanguage)
+        ('					readSize = GetFileSize(file, NULL);\n', '					readSize = this->fileSize = GetFileSize(file, NULL);\n'),
     ],
     # the lock event is made into a native pointer, then kept in the member
     'MUSASHI/CAlertableThread.cpp': [
@@ -445,6 +448,17 @@ EDITS = {
          '\textern BOOL g_draw60;\n\tif (g_draw60 && ++this->pickerBlink > 0x24) {'),
     ],
     'JSRF/Menu/VersusModeSelect.cpp': [
+        # the labels of the language chosen, from a European disc's executable (src/JSRF/Files/Europe.cpp): these
+        # tables are the function's statics, so they are handed over where they are used
+        ('kindLabels[this->kind + g_Language.Get() * 2]', 'EuropeFlat(EUROPE_kindLabels, kindLabels)[this->kind + g_Language.Get() * 2]'),
+        ('choiceLabels[g_Language.Get() * 5 + this->choice]', 'EuropeFlat(EUROPE_choiceLabels, choiceLabels)[g_Language.Get() * 5 + this->choice]'),
+        ('stageLabels[g_Language.Get() * 9 + this->stage]', 'EuropeFlat(EUROPE_stageLabels, stageLabels)[g_Language.Get() * 9 + this->stage]'),
+        ('playerCountLabels[g_Language.Get() * 2 + 1]', 'EuropeFlat(EUROPE_playerCountLabels, playerCountLabels)[g_Language.Get() * 2 + 1]'),
+        ('backLabels[g_Language.Get()]', 'EuropeFlat(EUROPE_backLabels, backLabels)[g_Language.Get()]'),
+        ('\tstatic VsModeLabel noticeLines[9] = {', '\tstatic VsModeLabel noticeLinesUsa[9] = {'),
+        ('\t\tfor (int i = 0; noticeLines[i].language != -1; i++) {',
+         '\t\tVsModeLabel * noticeLines = (VsModeLabel *)EuropeLabels(EUROPE_noticeLines, noticeLinesUsa);\n'
+         '\t\tfor (int i = 0; noticeLines[i].language != -1; i++) {'),
         ('\t\tthis->frame += 0.5f;',
          '\t\t{ extern float g_drawStep; this->frame += 0.5f * g_drawStep; }'),
         ('\t\tif (this->fadingOut != 0) {\n\t\t\tif (this->fadeAlpha > 8) {',
@@ -674,6 +688,33 @@ HOOKS = {
         ('				if (entry->size != 0) parseEventDatDialogue_LTCG(info, (UINT *)(entry + 1), this->eventState.language);',
          '				if (entry->size != 0) HostEventDialogue(entry + 1, entry->size);\n'
          '				if (entry->size != 0) parseEventDatDialogue_LTCG(info, (UINT *)(entry + 1), this->eventState.language);'),
+    ],
+    # The menus' texts of the language chosen, from a European disc's executable (src/JSRF/Files/Europe.cpp): the
+    # tables that are globals are given theirs before the game starts, and a function's statics where it uses them.
+    'JSRF/Jet2.cpp': [
+        ('#include "Event/Action.hpp"\n', '#include "Event/Action.hpp"\n#include "Files/Europe.hpp"\n'),
+        ('\tg_lpActMan = new CActMan(NULL, 0);', '\tEuropeTexts();\n\tg_lpActMan = new CActMan(NULL, 0);'),
+    ],
+    'JSRF/Menu/CharacterGridMenu.cpp': [
+        ('g_choiceMenuTexts[g_Language.Get() * 3 + this->choice]',
+         'EuropeFlat(EUROPE_g_choiceMenuTexts, g_choiceMenuTexts)[g_Language.Get() * 3 + this->choice]'),
+        ('\tstatic MenuLabel g_padPromptLabels[23] = {', '\tstatic MenuLabel g_padPromptLabelsUsa[23] = {'),
+        ('\tfor (int i = 0; g_padPromptLabels[i].language != -1; i++) {',
+         '\tMenuLabel * g_padPromptLabels = (MenuLabel *)EuropeLabels(EUROPE_g_padPromptLabels, g_padPromptLabelsUsa);\n'
+         '\tfor (int i = 0; g_padPromptLabels[i].language != -1; i++) {'),
+    ],
+    # A talk's file has Japanese and English alone, and a talk in French, German or Spanish read tables that are not
+    # there (the first talk of a new game crashed). The European discs' PTE files have every language, six as their
+    # events' dialogue: those are read where the disc has them, as five, and a file without the language chosen is
+    # read in English (host/files.cpp HostTalkEventFile, HostTalkEventLanguage).
+    'JSRF/Files/TalkEventFiles.cpp': [
+        ('#include "Language.hpp"\n',
+         '#include "Language.hpp"\nextern "C" const char * HostTalkEventFile(const char * name);   // host/files.cpp\n'
+         'extern "C" int HostTalkEventLanguage(void * file, unsigned size, int language);\n'),
+        ('		strcat(path, filename);\n		if (this->BeginReadFromPath(path, &this->eventBin)) {',
+         '		strcat(path, HostTalkEventFile(filename));\n		if (this->BeginReadFromPath(path, &this->eventBin)) {'),
+        ('			parseTalkEvent_LTCG((UINT *)this->eventBin, *link, (eLANGUAGE)this->eventState.language);',
+         '			parseTalkEvent_LTCG((UINT *)this->eventBin, *link, (eLANGUAGE)HostTalkEventLanguage(this->eventBin, this->fileSize, this->eventState.language));'),
     ],
     # Suspend stops the thread where it is, which can be inside the heap (host/threads.cpp HostSuspendThread)
     'MUSASHI/CAlertableThread.hpp': [

@@ -280,7 +280,7 @@ static void ReadOptions() {
 	g_options.anisotropy = std::clamp(g_options.anisotropy, 1, 16);
 	g_options.msaa = g_options.msaa >= 8 ? 8 : g_options.msaa >= 4 ? 4 : g_options.msaa >= 2 ? 2 : 1;
 	g_options.renderScale = std::clamp(g_options.renderScale, 50, 400);
-	if (g_options.language > 4) g_options.language = -1;
+	if (g_options.language > 5) g_options.language = -1;
 	g_options.paperWhite = std::clamp(g_options.paperWhite, 50, 500);
 	if (g_options.hdrPeak != 0) g_options.hdrPeak = std::clamp(g_options.hdrPeak, 400, 10000);
 	if (g_options.hdrUiWhite != 0) g_options.hdrUiWhite = std::clamp(g_options.hdrUiWhite, 80, 500);
@@ -321,11 +321,27 @@ float HostFarScale() {
 	return g_options.drawDistance / 5000.0f;
 }
 
-// The game's language (JSRF/Files/Language.hpp, x64/edits.py): the launcher's, else English, which the code Jet2
-// decompiled (the USA's) always takes. 0 Japanese, 1 English, 2 French, 3 German, 4 Spanish.
-extern "C" int HostLanguage(void) {
+// The language chosen in the launcher, else English, which the code Jet2 decompiled (the USA's) always takes:
+// 0 Japanese, 1 English, 2 French, 3 German, 4 Spanish, 5 Italian. Italian is a European disc's: with another disc it
+// is English.
+extern "C" int HostDiscFileExists(const char * name);   // host/files.cpp
+extern "C" int HostLanguageChosen(void) {
 	ReadOptions();
-	return g_options.language < 0 ? 1 : g_options.language;
+	static int language = -1;
+	if (language < 0) {
+		language = g_options.language < 0 ? 1 : g_options.language;
+		if (language == 5 && !HostDiscFileExists("D:\\Media\\Mark\\List_ita.bin")) language = 1;
+	}
+	return language;
+}
+
+// The game's language (JSRF/Files/Language.hpp, x64/edits.py). The game has five, Japanese to Spanish. Italian is
+// played as its fifth: the game is told Spanish, and everything Spanish that it then reads is Italian's, the files
+// (host/files.cpp, ItalianFile), the dialogue of the events and the talks (HostEventDialogue), the missions' texts
+// (src/JSRF/Files/WideMission.cpp) and the menus' (src/JSRF/Files/Europe.cpp).
+extern "C" int HostLanguage(void) {
+	int language = HostLanguageChosen();
+	return language > 4 ? 4 : language;
 }
 
 // The tick rate of the game's logic, for JSRF/Core/TickRate.cpp.
