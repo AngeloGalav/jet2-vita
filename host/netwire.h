@@ -342,10 +342,12 @@ struct Account { uint32_t cash, characters; uint8_t tags[(BOARD_TAGS + 7) / 8]; 
 
 // Beat, Corn, Gum, Combo, Rhyth, Soda, Yoyo, NT-3000, Garam, Boogie, Cube, Love Shockers, Poison Jam, Noise Tank,
 // Immortals, Doom Riders, Rapid 99, Pots, Gouji, Roboy, Clutch, Jazz, A.KU.MU, Zero Beat: the GGs as they join in the
-// story, then the rival gangs, then those the story has last or the versus game alone
+// story, then the rival gangs, then those the story has last or the versus game alone. But the three who corner best,
+// whom those who run the game for time play: the Love Shockers and the Immortals are cheap, so that the best is not
+// for the rich alone, and Gum is the dearest of all
 inline int CharacterPrice(int character) {
-	static const uint16_t price[CHARACTERS] = { 300, 200, 200, 400, 400, 600, 0, 1200, 500, 500, 700, 1000, 1000, 1000,
-	                                            1000, 1000, 1000, 1500, 3000, 1200, 700, 600, 2500, 2000 };
+	static const uint16_t price[CHARACTERS] = { 300, 200, 3500, 400, 400, 600, 0, 1200, 500, 500, 700, 300, 1000, 1000,
+	                                            300, 1000, 1000, 1500, 3000, 1200, 700, 600, 2500, 2000 };
 	return character >= 0 && character < CHARACTERS ? price[character] : 0;
 }
 inline bool OwnsCharacter(const Account & a, int character) {
