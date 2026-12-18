@@ -143,8 +143,10 @@ void NetGhostRammed(int controller) {
 	}
 }
 
-// The stand-in's first half of a tick, in place of CPlayer::Exec0Default: its body among the collisions and its point
-// among those a player locks on to, where it was last put
+extern "C" int HostNetInEvent(void);   // host/online.cpp
+
+// The stand-in's first half of a tick, in place of CPlayer::Exec0Default: its body among the collisions and, in an
+// event, its point among those a player locks on to, where it was last put. Out of an event nobody is locked on to
 void NetGhostMeet(CPlayer * player) {
 	for (int i = 0; i < GHOSTS; i++) {
 		Ghost & g = s_ghosts[i];
@@ -156,7 +158,7 @@ void NetGhostMeet(CPlayer * player) {
 			point->team = -1;   // of no team: a boost locks on to it, which it does not to a point of the player's own
 			point->position = player->position;
 			point->position.y += 12.0f;
-			point->enabled = body;
+			point->enabled = body && HostNetInEvent();
 		}
 		if (!body) return;
 		UINT id = ((me->team << 8 | (player->controllerIndex & 0xFF)) << 16) | (UINT)(g.state.contact - 1) << 8;
@@ -254,7 +256,9 @@ static const float NAME_HEIGHT = 20.0f;                   // above the stand-in'
 static const float NAME_NEAR = 350.0f, NAME_FAR = 700.0f;  // full to NAME_NEAR away, gone at NAME_FAR
 static const float NAME_SCALE = 0.5f;
 
+extern "C" int HostNamesHidden(void);   // host/input.cpp: H
 static void Nameplate(int i, const D3DVECTOR & position) {
+	if (HostNamesHidden()) return;
 	char name[32];
 	if (!HostNetGhostName(i, name, sizeof name)) return;
 	D3DVECTOR head = position, view;

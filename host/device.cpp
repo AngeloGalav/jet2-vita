@@ -3629,6 +3629,11 @@ extern "C" float HostHudBar(void) {
 	return HudOut();
 }
 
+// The HUD hidden (H, host/input.cpp): how far aside of the picture its parts and the port's own are drawn, out of any
+// window; 0 in a menu, which is not hidden
+extern "C" int HostHudHidden(void);
+extern "C" float HostHudAway(void) { return !s_menu && HostHudHidden() ? 8000.0f : 0; }
+
 // And whatever is on the screen, for what the port itself draws at a side of the window (the chat, the prompt to skip an
 // event scene)
 extern "C" float HostWindowBar(void) {

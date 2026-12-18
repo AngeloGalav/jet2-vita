@@ -523,6 +523,20 @@ static void MusicSkipInput(const pads::State & p) {
 	held = down;
 }
 
+// The HUD: each press of H on the keyboard hides more, and the fourth shows it all again: the names over the online
+// world's players (NetGhostNameplate, src/JSRF/Player/NetGhost.cpp), the HUD but not the names (HostHudAway,
+// host/device.cpp), both. Not while a line of chat is typed.
+static int s_hudMode = -1;
+static void HudInput() {
+	static bool held;
+	if (s_hudMode < 0) s_hudMode = getenv("JSRF_HUD") ? atoi(getenv("JSRF_HUD")) & 3 : 0;   // (a test: as after that many presses)
+	bool down = HostWindowFront() && !HostNetTyping() && Key('H');
+	if (down && !held) s_hudMode = (s_hudMode + 1) % 4;
+	held = down;
+}
+extern "C" int HostHudHidden(void) { return s_hudMode >= 2; }
+extern "C" int HostNamesHidden(void) { return s_hudMode == 1 || s_hudMode == 3; }
+
 // Free camera: the Xbox pad's white button (F9, or the first pad's left bumper, unless the launcher's Controls page gives
 // it others), which the game asks for nowhere but where any button will do, turns it on and off. While on, the sticks and
 // triggers fly the view (src/JSRF/Event/PlayerCameraModes.cpp) and the player gets no input. A press is taken by the
@@ -655,6 +669,7 @@ static XPad LocalPad(DWORD port) {
 	}
 	if (port == 0 && !InputReplaying()) {
 		MusicSkipInput(p);
+		HudInput();
 		Keyboard(pad);
 		Mouse(pad);
 		Scripted(pad);

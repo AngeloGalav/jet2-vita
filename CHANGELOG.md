@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.9.8 (2026-12-18)
+
+- **Hide the HUD:** H hides the names over other players, a second press hides the HUD instead, a third hides both, and a fourth brings it all back.
+- **Online:** other players are no longer locked on to outside an event, so the crosshair stays off them in the world.
+
+## v0.9.7 (2026-12-18)
+
+- **Widescreen HUD:** on any wide screen, 16:10 to 32:9, the HUD sits at the edges of the screen instead of where a 4:3 picture would end. This covers the boost gauge, cans, score, tricks, race place and lap, and the online chat, cash and gang lines.
+- **Race places past 4th** are drawn properly (12th, 23rd), where they showed scrambled icons.
+- **Keyboard keys in menus:** while you play on the keyboard, every menu shows a line with your own keys for select, back and move. The Online menu shows your keys instead of pad buttons.
+- **Resolutions:** the list is the common sizes of 4:3, 3:2, 16:10, 16:9, 21:9 and 32:9 that fit your screen, each marked with its shape, and your desktop's own size last.
+- **macOS:** the download is now **Jet2.app** (open it instead of launcher), and macOS treats it as a game, for Game Mode in full screen. Your game files, settings and saves stay in the folder beside it.
+- **macOS:** on a MacBook with a notch, the desktop resolution is the screen under the notch, so full screen is no longer squashed.
+- **macOS:** MetalFX is in the launcher's anti-aliasing list.
+- **macOS:** with VSync off the game no longer slows down and stutters when the window cannot be shown as fast as the game runs.
+- **Online races:** the two Jet Dash tracks are gone; they were parts of Highway and Dogenzaka. Nine tracks are left.
+- **Online races:** CPU racers no longer boost off the start line.
+- **Online events** start 30 seconds after they are called, not 60.
+- **Bets:** the game says `/bet AMOUNT`, since any amount you have can be bet.
+- **Online** no longer shows the server's address when it cannot connect.
+- **The X of the combo counter** is sharp.
+
 ## v0.9.6 (2026-12-17)
 
 - **Cash:** everyone online starts with $0. Winning an event pays $100, plus $20 for every other player in it (CPU racers do not count), up to $300. Second place pays half of that when three or more players are in, and third about a quarter when four or more are. Everyone else who finishes a race against other players gets $20, and so does everyone in a Tagger's Tag but the first one out. Finishing a tag for your gang pays $1 per can it takes (the same tag pays you again after 30 minutes). `/cash` says what you have.

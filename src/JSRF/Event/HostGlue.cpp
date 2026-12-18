@@ -23,8 +23,10 @@ extern "C" int HostCurrentDrawAction(void ** vtable) {
 #include "../Hud/HudEdge.hpp"
 extern "C" float HostHudBar(void);   // host/device.cpp
 extern "C" float HostWindowBar(void);
-float HudWindowDx(int side) { return (float)side * HostWindowBar(); }
+extern "C" float HostHudAway(void);   // host/device.cpp: the HUD hidden
+float HudWindowDx(int side) { return (float)side * (HostHudAway() > 0.0f ? HostHudAway() : HostWindowBar()); }
 float HudDx(int side) {
+	if (HostHudAway() > 0.0f) return (float)side * HostHudAway();
 	float bar = HostHudBar();
 	if (bar <= 0.0f || !g_lpActMan) return 0.0f;
 	int cameras = 0;
