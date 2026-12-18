@@ -8,9 +8,9 @@ Jet2 is a Jet Set Radio Future source port for Windows, macOS, Linux and Android
 
 **[⬇ Download the latest release](https://github.com/2Jet2Set/Jet2/releases)** · bring your own ISO · press Play
 
-https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
+https://github.com/user-attachments/assets/05224739-4bc6-4676-8ae0-cd2356d2ade7
 
-*The original at 60 fps (left), Jet2 at 240 fps (right), 1/4 speed.*
+*The original at 60 Hz (left), Jet2 at 480 Hz (right), 1/4 speed.*
 
 
 ## Features
