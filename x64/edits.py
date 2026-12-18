@@ -404,6 +404,8 @@ EDITS = {
          '\tif (state == 3 || state == 0xC || state == 0x12 || state == 0x10 || state == 0x11 || state == 4) {'),
         ('\t\t\tif (!g_SaveData.GetSoulCollectedByType((eTAGTYPE)menu->tagType, menu->tagIndex)) {\n',
          '\t\t\textern BOOL NetGraffitiLocked(int tag);\n'
+         '\t\t\textern void NetGraffitiBuy(int tag);\n'
+         '\t\t\tif (NetGraffitiLocked(menu->tagType * 28 + menu->tagIndex)) NetGraffitiBuy(menu->tagType * 28 + menu->tagIndex);\n'
          '\t\t\tif (!g_SaveData.GetSoulCollectedByType((eTAGTYPE)menu->tagType, menu->tagIndex) || NetGraffitiLocked(menu->tagType * 28 + menu->tagIndex)) {\n'),
     ],
     'JSRF/Graffiti/GraffitiListModels.cpp': [
@@ -833,7 +835,19 @@ HOOKS = {
     'JSRF/Menu/CCharacterSelectOverlay.cpp': [
         ('	this->character = someCharIdMapping[g_lpActMan->GetGlobal(eGLOBAL_CHARID_P1)];',
          '	UINT charId = g_lpActMan->GetGlobal(eGLOBAL_CHARID_P1);\n'
+         '	extern BOOL NetCharacterMine(int character);\n'
+         '	if (charId < 24 && !NetCharacterMine((int)charId)) charId = ePLAYERCHARID_YOYO;   // (online: one they have)\n'
          '	this->character = charId < 24 ? someCharIdMapping[charId] : (ePLAYERCHARID)0x29;'),
+        # the cash of the online world (Hud/GangWar.cpp): a character that is not the player's is bought, not taken,
+        # and what the one in the middle costs is under its name
+        ('void CCharacterSelectOverlay::ConfirmCharacter() {\n	if (g_lpActMan->GetGlobal((eGLOBAL)0x1AD) == 0) {\n',
+         'BOOL NetCharacterTake(int character);\nvoid NetCharacterPrice(int character);\n'
+         'void CCharacterSelectOverlay::ConfirmCharacter() {\n	if (!NetCharacterTake(someCharIdArray[this->cells[this->cursor].id])) return;\n'
+         '	if (g_lpActMan->GetGlobal((eGLOBAL)0x1AD) == 0) {\n'),
+        ('		drawText(320.0f - width, 416.0f, 1.1f, 0xFF000064, 0.8f, 0.8f, charNames[g_Language.Get()][someCharIdArray[this->cells[this->cursor].id]]);\n',
+         '		drawText(320.0f - width, 416.0f, 1.1f, 0xFF000064, 0.8f, 0.8f, charNames[g_Language.Get()][someCharIdArray[this->cells[this->cursor].id]]);\n'
+         '		extern void NetCharacterPrice(int character);\n'
+         '		NetCharacterPrice(someCharIdArray[this->cells[this->cursor].id]);\n'),
     ],
     # The versus stages' effects (effect file 5) are read with the player effects of entry 25 of g_effectPaths, which has
     # 25: on the Xbox the word after the table, g_effectPathPtcl00_MAYBE's one path. Here the two are wherever the

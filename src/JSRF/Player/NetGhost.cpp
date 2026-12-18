@@ -67,6 +67,9 @@ struct Ghost {
 	BOOL            plain;       // drawn as a plain model (NetGhostPlainModels), the character's files being read
 	Motion *        plainPose;   // the pose of the plain model, made once for its character
 	BOOL            apart;       // it has been clear of this game's player since it came: until then neither meets the other
+	BOOL            tag;         // made with a tag on its back, for a Tagger's Tag (below)
+	BOOL            tagSet;      // the tag is as that game has it
+	int             tagTold;     // ticks since this player sprayed it full and said so
 };
 static Ghost s_ghosts[GHOSTS];
 
@@ -333,6 +336,70 @@ void NetGhostPlainModels(CPlayer * player) {
 
 // Whether the stand-in is still the game's. The game makes its state from the slot's record on its next frame and
 // empties the slot; a mission that ends takes its players with it, and the next may make its own in their place.
+// ---- a Tagger's Tag (host/netwire.h) ----
+// The players of one have a tag on their back, as the versus game's have: the stand-in of each who is in it with this
+// player is made with one (CPlayerSlots hands a slot's global to its player, who registers the tag, CPlayer::Init), of
+// another team than this player's, so that it is theirs to spray (CPlayer::UpdateSpray: a frame of paint for each frame
+// the can is held in the box behind the back). It is put on the back each tick while that player can be tagged; sprayed
+// full, the server is told, which counts it and says that the player is safe for a while: the tag is off until then, and
+// new after. The one tagged is told by their own count (Mission/NetRace.cpp).
+#include "../Stage/CSysTagManager.hpp"
+#include "../Stage/CSysBoxRegionManager.hpp"
+extern "C" int  HostNetTagTarget(int ghost);   // host/online.cpp
+extern "C" void HostNetTagged(int ghost);
+extern "C" int  HostPlayerPlace(const float * at, int angleY);   // Player/CPlayer.cpp
+static const float TAG_PAINT = 45.0f;   // the frames of spray a back takes (the versus game's take a character's five seconds or so)
+
+static void TagTick(int i, Ghost & g, int target) {
+	if (!g.tag || g.player == NULL) return;
+	UINT slot = (UINT)g.holder->stateID - eACTID_SOMEPLAYERSTATE_MIN;
+	g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_CONTROLLER_BASE + 0x80 + slot), 0);   // (the slot's next player has none)
+	CSysTagManagerChild * tag = g.player->hasBackTag ? g_lpTagManager.FindTag(g.player->backTagId) : NULL;
+	if (tag == NULL) return;
+	if (!g.tagSet) {
+		g.tagSet = TRUE;
+		tag->team = 7;
+		tag->stamina = tag->maxStamina = TAG_PAINT;
+	}
+	static const char * test = getenv("JSRF_TEST_TAG");   // (a test: every back is sprayed full after so many ticks)
+	static int ticks;
+	if (test && target == 1 && g.tagTold == 0 && ++ticks >= atoi(test)) ticks = 0, tag->stamina = 0.0f;
+	static const char * spray = getenv("JSRF_TEST_TAGSPRAY");   // (a test: this player is put behind each back and sprays it)
+	if (spray && target == 1 && g.tagTold == 0) {
+		CPlayer * me = PlayerOfState(eACTID_SOMEPLAYERSTATE_MIN);
+		float turn = g.state.angles[1] * 3.14159265f / 32768.0f, back = (float)atof(spray);
+		float at[3] = { g.state.position[0] - sinf(turn) * back, g.state.position[1], g.state.position[2] - cosf(turn) * back };
+		if (me != NULL) {
+			HostPlayerPlace(at, g.state.angles[1]);
+			me->autoskateSpraying_MAYBE = 1;
+			if (me->frameCounter % 60 == 0) {
+				HostLog("tag test: the back has %.0f of %.0f frames of paint left, cans %d", tag->stamina, tag->maxStamina, me->cans);
+				HostLog("tag test: tag %x active %d team %d; mine: query %x, team %d, can %d, in %d; box %.0f %.0f %.0f to %.0f %.0f %.0f, me %.0f %.0f %.0f, ghost %.0f %.0f %.0f",
+					tag->id, tag->active, tag->team, me->tagQuery.tagID, me->team, me->hasSprayCan, someVecsDirectionCheck(&me->position, tag->volume.points),
+					tag->volume.points[0].x, tag->volume.points[0].y, tag->volume.points[0].z, tag->volume.points[3].x, tag->volume.points[3].y, tag->volume.points[3].z,
+					me->position.x, me->position.y, me->position.z, g.state.position[0], g.state.position[1], g.state.position[2]);
+			}
+		}
+	}
+	if (target == 1 && g.tagTold == 0) {
+		g.player->PlaceBackTag();
+		if (tag->stamina <= 0.0f) {
+			HostNetTagged(i);
+			g.tagTold = 1;
+		}
+		return;
+	}
+	// off: they are safe, or the server has yet to say so (which it does not when another's spray came first, or this
+	// one's word was lost: the tag is new again a while after)
+	if (g_lpTagManager.IsTagActive(g.player->backTagId)) g_lpTagManager.SetTagActive(g.player->backTagId, FALSE);
+	if (target == 2 || (g.tagTold != 0 && ++g.tagTold > 180)) {
+		g.tagTold = 0;
+		tag->stamina = tag->maxStamina;
+		tag->frontTagState = (DWORD)-1;
+		tag->rivalOwners = (DWORD)-1;
+	}
+}
+
 static BOOL Alive(Ghost & g) {
 	UINT slot = (UINT)g.holder->stateID - eACTID_SOMEPLAYERSTATE_MIN;
 	CActBase * state = g_lpActMan->GetAction(g.holder->stateID);
@@ -366,6 +433,8 @@ static void Remove(Ghost & g) {
 	g.holder = NULL;
 	g.player = NULL;
 	g.input = NULL;
+	g.tag = g.tagSet = FALSE;
+	g.tagTold = 0;
 	if (g.pose != NULL) operator delete(g.pose);
 	g.pose = NULL;
 }
@@ -444,7 +513,9 @@ void NetGhostsTick() {
 		BOOL bot = here && HostNetGhostIsBot(i);
 		// another character at most every few seconds: each change reads files and makes a player
 		if (g.holder && here && !bot && g.character != theirs.character && ++g.changing < 600) theirs.character = g.character;
-		if (g.holder && (!here || bot || g.character != theirs.character)) Remove(g);
+		// (one who is in a Tagger's Tag with this player, or no more, is made again: with a tag on their back, or without)
+		int target = here && !bot ? HostNetTagTarget(i) : 0;
+		if (g.holder && (!here || bot || g.character != theirs.character || g.tag != (target != 0))) Remove(g);
 		if (g.plain && (!here || g.character != theirs.character)) ClearPlain(g);
 		if (!here) continue;
 		g.state = theirs;
@@ -481,9 +552,12 @@ void NetGhostsTick() {
 				continue;
 			}
 			ClearPlain(g);
-			HostLog("a player is shown here as character %d", theirs.character);
+			g.tag = target != 0;
+			g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_CONTROLLER_BASE + 0x80 + ((UINT)g.holder->stateID - eACTID_SOMEPLAYERSTATE_MIN)), g.tag);
+			HostLog("a player is shown here as character %d%s", theirs.character, g.tag ? ", with a tag on their back" : "");
 		}
 		g.player = g.input ? PlayerOfState(g.holder->stateID) : NULL;
+		TagTick(i, g, target);
 	}
 }
 

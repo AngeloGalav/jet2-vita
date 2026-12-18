@@ -83,6 +83,8 @@ std::deque<std::pair<uint16_t, Item>> s_itemsOut;   // what this player did with
 std::deque<Item> s_itemsIn;                         // what the others did, for the game to do
 uint32_t s_itemsHave;
 uint16_t s_itemNumber;
+Account s_account;          // this player's cash and what they bought, as UPDATE last said
+bool s_accountKnown;
 std::string s_worldName, s_motd, s_ownName;
 bool s_followed;
 uint32_t s_serverTime;         // the server's clock as UPDATE last said
@@ -210,7 +212,9 @@ uint32_t s_linesHave;
 uint16_t s_lineNumber, s_lineTaken;
 std::deque<std::pair<uint16_t, std::string>> s_said;   // this player's lines the server has not taken yet
 
-void ChatShow(const std::string & line) {
+void ChatShow(const std::string & text) {
+	std::string line;   // (a dollar sign, which the server's lines may have, is "$$" to the game's text: '$' begins a code)
+	for (char c : text) line += c == '$' ? "$$" : std::string(1, c);
 	s_chat.push_back({ Now(), line });
 	while (s_chat.size() > 8) s_chat.pop_front();
 }
@@ -258,7 +262,7 @@ Picture * FindPicture(int size, uint64_t hash) {
 }
 
 // ---- the event (netwire.h), as the server says it stands ----
-struct { int phase, id, race, me; double until, heard; std::string by; std::vector<Racer> racers; int host; std::vector<int> guests; } s_event;
+struct { int phase, id, race, me; double until, heard; std::string by; std::vector<Racer> racers; int host; std::vector<int> guests; int kind, mission; uint32_t stake; int bets; } s_event;
 // The game's own racers that this game has for the race (netwire.h): what it tells of each
 struct GuestOut { bool is; GhostState state; int lap, section; uint32_t time; };
 GuestOut s_guestOut[RIVALS_MOST];
@@ -318,6 +322,7 @@ void WorldReset() {
 	s_paintRevision = 0;
 	s_sprays.clear();
 	s_itemsOut.clear(), s_itemsIn.clear(), s_itemsHave = 0;
+	s_account = {}, s_accountKnown = false;
 	s_sprayNumber = s_sprayTaken = 0;
 	s_chosen.clear();
 	for (size_t i = 0; i < s_pictures.size();)
@@ -631,6 +636,13 @@ void Receive(double now) {
 			while (!s_said.empty() && (int16_t)(s_said.front().first - said) <= 0) s_said.pop_front();
 			uint16_t itemed = r.u16();
 			while (r.ok && !s_itemsOut.empty() && (int16_t)(s_itemsOut.front().first - itemed) <= 0) s_itemsOut.pop_front();
+			Account account;
+			account.cash = r.u32(), account.characters = r.u32();
+			r.bytes(account.tags, sizeof account.tags);
+			if (r.ok) {
+				if (!s_accountKnown || account.cash != s_account.cash) Log("this player has $%u", account.cash);
+				s_account = account, s_accountKnown = true;
+			}
 			break;
 		}
 		case ITEMS:
@@ -675,7 +687,7 @@ void Receive(double now) {
 				if (!r.ok) break;
 				if (number <= s_linesHave) continue;
 				s_linesHave = number;
-				if (!PlainText(text, 200) || (kind == 0 && !PlainText(name, NAME_MAX))) continue;
+				if (!PlainText(text, 200, kind != 0) || (kind == 0 && !PlainText(name, NAME_MAX))) continue;
 				ChatShow(kind == 0 ? name + ": " + text : text);
 			}
 			break;
@@ -683,7 +695,7 @@ void Receive(double now) {
 			std::string text = r.str();
 			static std::string last;
 			static double lastAt;
-			if (PlainText(text, 240) && !(text == last && now - lastAt < 1)) ChatShow(text);
+			if (PlainText(text, 240, true) && !(text == last && now - lastAt < 1)) ChatShow(text);
 			last = text, lastAt = now;
 			break;
 		}
@@ -722,7 +734,9 @@ void Receive(double now) {
 			}
 			break;
 		case EVENT: {
-			int phase = r.u8(), id = r.u16(), race = r.u8();
+			int phase = r.u8(), id = r.u16(), race = r.u8(), kind = r.u8(), mission = r.u8();
+			uint32_t stake = r.u32();
+			int bets = r.u8();
 			double until = now + r.u32() / 1000.0;
 			std::string by = r.str();
 			std::vector<Racer> racers;
@@ -736,13 +750,13 @@ void Receive(double now) {
 			int host = r.u8();
 			std::vector<int> guests;
 			for (int n = r.u8(); n > 0 && r.ok; n--) guests.push_back(r.u8());
-			if (!r.ok || phase > EVENT_RESULTS || race >= (int)(sizeof RACES / sizeof *RACES)) break;
+			if (!r.ok || phase > EVENT_RESULTS || race >= (int)(sizeof RACES / sizeof *RACES) || kind > EVENT_TAG || mission > 99) break;
 			// (the earliest end heard of a phase is the one that was the least on its way)
 			if (phase == s_event.phase && id == s_event.id && phase != EVENT_PLAY) until = std::min(until, s_event.until);
 			if (phase != s_event.phase) Log("the event is in phase %d, this player %s", phase, me < 0 ? "not in it" : "in it");
 			if (id != s_event.id) s_eventLap = s_eventSection = 0, s_eventTime = 0;
 			if (host != s_event.host && host == s_slot) Log("this game has the game's own racers of the race, %d of them", (int)guests.size());
-			s_event = { phase, id, race, me, until, now, PlainText(by, NAME_MAX) ? by : "Someone", racers, host, guests };
+			s_event = { phase, id, race, me, until, now, PlainText(by, NAME_MAX) ? by : "Someone", racers, host, guests, kind, mission, stake, bets };
 			break;
 		}
 		case PIECEASK: SendPieces(r); break;
@@ -1269,7 +1283,7 @@ int HostNetCode(char * text, int size) {
 // it and which of them this player is (as they stand; -1: not in it)
 int HostNetEvent(int * mission, float * left, int * racers, int * me) {
 	if (!Connected()) return 0;
-	*mission = RACES[s_event.race].mission;
+	*mission = s_event.mission;
 	*left = (float)std::max(0.0, s_event.until - Now());
 	*racers = (int)s_event.racers.size();
 	*me = s_event.me;
@@ -1282,13 +1296,66 @@ int HostNetEventGrid(void) {
 	static const char * grid = getenv("JSRF_TEST_GRID");   // (a test: the place on the line)
 	int n = 0;
 	for (const Racer & racer : s_event.racers) n += racer.slot < s_slot;
-	return (grid ? atoi(grid) : n) % RACES[s_event.race].grid;
+	return s_event.kind == EVENT_TAG ? 0 : (grid ? atoi(grid) : n) % RACES[s_event.race].grid;
+}
+
+// The bet on the event (netwire.h): its stake, how many are in it, and whether this player is. 0: there is none
+int HostNetEventBet(int * stake, int * bets, int * mine) {
+	if (!Connected() || s_event.phase == EVENT_NONE || !s_event.bets) return 0;
+	*stake = (int)s_event.stake, *bets = s_event.bets;
+	*mine = s_event.me >= 0 && (s_event.racers[s_event.me].flags & RACER_BET) != 0;
+	return 1;
+}
+
+// ---- cash (netwire.h; Hud/GangWar.cpp) ----
+// This player's cash, -1 when it is not known; whether a character or a graffiti of the board is theirs (until the
+// server has said what they have: Yoyo alone, and every graffiti), what one costs, and buying one, which the server does if they can pay
+int HostNetCash(void) { return Connected() && s_accountKnown ? (int)s_account.cash : -1; }
+int HostNetOwnsCharacter(int character) { return !Connected() || OwnsCharacter(s_account, character); }   // (Yoyo alone until it is known)
+int HostNetOwnsTag(int tag) { return !Connected() || !s_accountKnown || OwnsTag(s_account, tag, s_gang); }
+int HostNetCharacterPrice(int character) { return CharacterPrice(character); }
+int HostNetTagPrice(int tag) { return TagPrice(tag); }
+void HostNetBuy(int kind, int which) {
+	if (!Connected() || which < 0 || which > 255) return;
+	s_itemsOut.push_back({ ++s_itemNumber, Item{ ITEM_BUY, (uint8_t)kind, (uint8_t)which, 0, { 0, 0, 0 } } });
+	Log("this player buys %s %d", kind == BUY_CHARACTER ? "character" : "graffiti", which);
+}
+
+// ---- a Tagger's Tag (netwire.h; Mission/NetRace.cpp, Player/NetGhost.cpp) ----
+int HostNetEventKind(void) { return Connected() && s_event.phase != EVENT_NONE ? s_event.kind : 0; }
+
+// Whether another player, by their place among the ghosts, has a tag on their back for this one to spray: 0 no (no
+// game of it, or one of them is not in it), 1 yes, 2 not now (it has not begun, or they were tagged a moment ago)
+int HostNetTagTarget(int ghost) {
+	if (!Connected() || s_event.kind != EVENT_TAG || s_event.phase < EVENT_COUNT || s_event.phase > EVENT_PLAY || s_event.me < 0) return 0;
+	if (ghost < 0 || ghost >= 28 || !s_remotes[ghost].slot) return 0;
+	for (const Racer & racer : s_event.racers)
+		if (racer.slot == s_remotes[ghost].slot) return s_event.phase == EVENT_PLAY && !(racer.flags & RACER_SAFE) ? 1 : 2;
+	return 0;
+}
+
+// This player sprayed that one's tag full
+void HostNetTagged(int ghost) {
+	if (HostNetTagTarget(ghost) != 1) return;
+	s_itemsOut.push_back({ ++s_itemNumber, Item{ ITEM_TAGGED, 0, 0, (uint8_t)s_remotes[ghost].slot, { 0, 0, 0 } } });
+	Log("this player tagged the player of slot %d", s_remotes[ghost].slot);
+}
+
+// This player's own in it: the tags they made, how often they were tagged, and whether they cannot be now. 0: not in one
+int HostNetTagMine(int * tags, int * tagged, int * safe) {
+	if (!Connected() || s_event.kind != EVENT_TAG || s_event.phase == EVENT_NONE || s_event.me < 0) return 0;
+	const Racer & mine = s_event.racers[s_event.me];
+	*tags = mine.lap, *tagged = mine.section, *safe = (mine.flags & RACER_SAFE) != 0;
+	return 1;
 }
 
 int HostNetEventLaps(void) { return RACES[s_event.race].laps; }
 // Whether a mission of chapter 9 is a race's track, which only a race leads to
 int HostNetTrack(int mission) { return RaceOfMission(mission) >= 0; }
-void HostNetEventTitle(char * text, int size) { snprintf(text, size, "%s started a City Rush at %s", s_event.by.c_str(), RACES[s_event.race].name); }
+void HostNetEventTitle(char * text, int size) {
+	if (s_event.kind == EVENT_TAG) snprintf(text, size, "%s started a Tagger's Tag", s_event.by.c_str());
+	else snprintf(text, size, "%s started a City Rush at %s", s_event.by.c_str(), RACES[s_event.race].name);
+}
 
 int HostNetEventRacer(int index, char * name, int size, int * lap, unsigned * time) {
 	if (index < 0 || index >= (int)s_event.racers.size()) return 0;
@@ -1315,10 +1382,11 @@ void HostNetEventRun(int lap, int section, unsigned time) {
 
 // JSRF_NET_SAY="20:/race" (a test): said at that time of the game's clock
 static void TestSay(void) {
-	static const char * say = getenv("JSRF_NET_SAY");
+	static const char * say = getenv("JSRF_NET_SAY");   // (several: "20:/race;24:/bet 50")
 	if (!say || !strchr(say, ':') || HostGameSeconds() < atof(say)) return;
-	s_said.push_back({ ++s_lineNumber, strchr(say, ':') + 1 });
-	say = nullptr;
+	const char * text = strchr(say, ':') + 1, * end = strchr(text, ';');
+	s_said.push_back({ ++s_lineNumber, end ? std::string(text, end) : std::string(text) });
+	say = end ? end + 1 : nullptr;
 }
 
 // The window's keys: in the Online menu the name's; online, T or Enter opens a line of chat, Enter sends it, Esc drops

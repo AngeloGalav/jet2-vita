@@ -1,9 +1,10 @@
 /* JSRF PC port: what the online game shows of the gangs' war over the world (host/netwire.h has the gangs, whose
 graffiti is whose and how many marks there are; Graffiti/NetGraffiti.cpp is the war itself).
 
-NetGangHud, in play: at the right, under the health gauge and the cans, this player's reputation (netwire.h) and under it each gang by its colour, how much of the world it holds and how much of the stage this
-player is in, this player's own gang lit. NetGangMenu, in the Garage's graffiti menu: on the board's 28 cells their
-gang's are in its colour and the other gangs' dark, which are not theirs to pick, and whose the one under the cursor is. */
+NetGangHud, in play: in the corner over the health gauge this player's reputation and cash (netwire.h) on one line; at the right, under the gauge and the cans, each gang by its colour, how much of the world it holds and how much of the stage this
+player is in, this player's own gang lit. NetGangMenu, in the Garage's graffiti menu: on the board's 28 cells
+those they have not bought are dark, and what the one under the cursor costs. NetGraffitiBuy and NetCharacterTake are
+the buying: the confirm button on a graffiti or a character that is not theirs buys it, if they have the cash. */
 
 #include <stdio.h>
 #include "CTextBox.hpp"
@@ -18,6 +19,13 @@ extern "C" int  HostInStory(void);              // host/start.cpp
 extern "C" int  HostNetGraffitiId(void);        // host/online.cpp, as the rest
 extern "C" int  HostNetGang(void);
 extern "C" int  HostNetReputation(int index);
+extern "C" int  HostNetCash(void);
+extern "C" int  HostNetOwnsCharacter(int character);
+extern "C" int  HostNetOwnsTag(int tag);
+extern "C" int  HostNetCharacterPrice(int character);
+extern "C" int  HostNetTagPrice(int tag);
+extern "C" void HostNetBuy(int kind, int which);   // 0 a character, 1 a graffiti
+extern "C" int  HostNetState(void);
 extern "C" int  HostNetGangShare(int stage, float share[4]);
 extern "C" int  HostGangOfTag(int tag);
 extern "C" const char * HostGangName(int gang, int sentence);
@@ -27,6 +35,7 @@ float TextStringWidth(float scaleFactor, char * text);
 int NetGraffitiKey(UINT stageID, UINT tagIndex);
 BOOL NetGraffitiLocked(int tag);
 BOOL NetDoorsOnTrack();   // Mission/NetDoors.cpp
+double HostGameSeconds();   // host/device.cpp
 
 // Under the health gauge and the cans, which have the corner itself (the gauge's foot is at 60, the cans' at 106)
 static const float HUD_SCALE = 0.45f, HUD_TOP = 114.0f, HUD_ROW = 15.0f;
@@ -43,6 +52,15 @@ void NetGangHud() {
 	if (HostNetGraffitiId() == 0 || !HostInStory()) return;
 	if (g_lpActMan->GetAction(eACTID_SOMEPLAYERSTATE_MIN) == NULL) return;   // a player in play
 	if (g_lpActMan->GetAction((eACTID)0x1167) != NULL) return;               // the pause screen
+	// the reputation and the cash: one line in the very corner, over the health gauge (whose top is at 40)
+	char line[64];
+	int reputation = HostNetReputation(-1), cash = HostNetCash();
+	if (reputation >= 0 && cash >= 0) {
+		sprintf(line, "Reputation: %d   $$%d", reputation, cash);
+		HostForceHudSide(1);
+		TextEndingAt(HUD_STAGE, 22.0f, 0xFFFFFFFF, line);
+		HostForceHudSide(0);
+	}
 	if (NetDoorsOnTrack()) return;                                           // a race has its own to show
 	// the stage is the one its tags are of; a stage with none (the Garage) has nothing to hold
 	int stage = -1;
@@ -57,12 +75,6 @@ void NetGangHud() {
 	int mine = HostNetGang();
 	HostForceHudSide(1);
 	float top = HUD_TOP;
-	int reputation = HostNetReputation(-1);
-	if (reputation >= 0) {   // over the gangs' rows
-		sprintf(text, "Reputation: %d", reputation);
-		TextEndingAt(HUD_STAGE, top, 0xFFFFFFFF, text);
-		top += HUD_ROW;
-	}
 	TextEndingAt(HUD_WORLD, top, 0xFFFFFFFF, "WORLD");
 	TextEndingAt(HUD_STAGE, top, 0xFFFFFFFF, "STAGE");
 	for (int gang = 1; gang <= GANGS; gang++) {
@@ -101,16 +113,53 @@ void NetGangMenu(CGraffitiMenu * menu, BOOL board) {
 	}
 	g_quadBatch->SetScale(1.51f, 0);
 	for (int cell = 0; cell < 28; cell++) {
-		int tag = menu->tagType * 28 + cell, gang = HostGangOfTag(tag);
-		if (gang == 0) continue;
+		int tag = menu->tagType * 28 + cell;
+		if (!NetGraffitiLocked(tag)) continue;
 		float x = CELL_X + CELL_STEP * (cell % 7), y = CELL_Y + CELL_STEP * (cell / 7);
-		DWORD colour = NetGraffitiLocked(tag) ? 0xD0101010 : 0xA0000000 | HostGangColour(gang);
+		DWORD colour = 0xD0101010;
 		ScreenVertex box[2] = { { x, y, colour, 0.0f, 0.0f, 0.0f }, { x + CELL_SIZE, y + CELL_SIZE, colour, 0.0f, 1.0f, 1.0f } };
 		g_quadBatch->DrawQuad(box, 1);
 	}
 	g_quadBatch->SetScale(5.0f, 0);
-	int under = (menu->tagType * 4 + menu->row) * 7 + menu->column, gang = HostGangOfTag(under);
-	if (gang == 0) strcpy(text, "Anyone's");
-	else sprintf(text, NetGraffitiLocked(under) ? "Locked: %s" : "%s", HostGangName(gang, FALSE));
-	drawTextEx(48.0f, 400.0f, 1.0f, 0xFF000000 | HostGangColour(gang), 0.7f, 0.7f, text);
+	int under = (menu->tagType * 4 + menu->row) * 7 + menu->column, cash = HostNetCash();
+	if (menu->row < 0 || menu->row > 3 || menu->column < 0 || menu->column > 6) return;
+	if (!NetGraffitiLocked(under)) sprintf(text, "Yours   (you have $$%d)", cash);
+	else if (cash >= HostNetTagPrice(under)) sprintf(text, "$$%d: confirm to buy   (you have $$%d)", HostNetTagPrice(under), cash);
+	else sprintf(text, "$$%d   (you have $$%d)", HostNetTagPrice(under), cash);
+	drawTextEx(48.0f, 400.0f, 1.0f, NetGraffitiLocked(under) ? 0xFFFFE040 : 0xFFFFFFFF, 0.7f, 0.7f, text);
+}
+
+// The confirm button on a graffiti of the board that is not this player's (CGraffitiEditor): bought, if they can pay.
+// The server takes the cash and says so; the cell is theirs to pick once it has.
+void NetGraffitiBuy(int tag) {
+	if (HostNetGraffitiId() == 0 || HostNetOwnsTag(tag) || HostNetCash() < HostNetTagPrice(tag)) return;
+	static double asked;   // (once for a press: the answer takes a moment)
+	if (HostGameSeconds() - asked < 1.0) return;
+	asked = HostGameSeconds();
+	HostNetBuy(1, tag);
+}
+
+// The character select online (CCharacterSelectOverlay): every character is shown, and one that is not this player's is
+// bought by the confirm button, if they can pay, and taken by the next press. FALSE: not theirs to take yet.
+BOOL NetCharacterTake(int character) {
+	if (HostNetState() != 3 || HostNetOwnsCharacter(character)) return TRUE;
+	static double asked;
+	if (HostNetCash() >= HostNetCharacterPrice(character) && HostGameSeconds() - asked >= 1.0) {
+		asked = HostGameSeconds();
+		HostNetBuy(0, character);
+	}
+	return FALSE;
+}
+
+BOOL NetCharacterMine(int character) { return HostNetState() != 3 || HostNetOwnsCharacter(character); }
+
+// Under the name of the character in the middle: what they cost
+void NetCharacterPrice(int character) {
+	if (HostNetState() != 3 || HostNetCash() < 0) return;
+	char text[96];
+	int cash = HostNetCash(), price = HostNetCharacterPrice(character);
+	if (HostNetOwnsCharacter(character)) sprintf(text, "You have $$%d", cash);
+	else if (cash >= price) sprintf(text, "$$%d: confirm to buy   (you have $$%d)", price, cash);
+	else sprintf(text, "Locked: $$%d   (you have $$%d)", price, cash);
+	drawText(320.0f - TextStringWidth(0.6f, text) * 0.5f, 444.0f, 1.1f, HostNetOwnsCharacter(character) ? 0xFFFFFFFF : 0xFFFFE040, 0.6f, 0.6f, text);
 }

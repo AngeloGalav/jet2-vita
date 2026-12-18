@@ -15,7 +15,7 @@
 namespace wire {
 
 const uint32_t MAGIC = 0x3153324A;   // "J2S1"
-const int PROTOCOL = 5;
+const int PROTOCOL = 7;
 const int DEFAULT_PORT = 52277;
 const size_t HEADER = 12, SEALED = 8 + 16, MAX_PACKET = 1200, MAX_BODY = MAX_PACKET - HEADER - SEALED;
 const size_t HELLO_SIZE = 160;       // a HELLO is padded to this, so that no answer is longer than what was asked
@@ -77,10 +77,11 @@ struct Reader {
 // Printable ASCII only ('$' begins a code of the game's own text), no space at either end, of the length allowed
 #undef NAME_MAX   // (<limits.h> has one on POSIX systems)
 const size_t NAME_MAX = 16, CHAT_MAX = 160;
-inline bool PlainText(const std::string & text, size_t most) {
+// (dollars: a line of the server's own, which may name a sum; whoever draws it writes the sign as the game's text has it)
+inline bool PlainText(const std::string & text, size_t most, bool dollars = false) {
 	if (text.empty() || text.size() > most || text.front() == ' ' || text.back() == ' ') return false;
 	for (char c : text)
-		if (c < 32 || c > 126 || c == '$') return false;
+		if (c < 32 || c > 126 || (c == '$' && !dollars)) return false;
 	return true;
 }
 
@@ -101,7 +102,10 @@ const int RIVAL_FILL = 4, RIVALS_MOST = 28;
 // pickups and its own bombs: one tells what became of its own, the server tells the others of the place, and each of
 // them does the same to its own. kind 1: a pickup taken (a: the mission's list, b: which of it). 2: a bomb or a mine
 // went off at a place; victim is the slot of the player it went off at, 0 for nobody. 3: a mine was laid at a place.
-enum { ITEM_TAKEN = 1, ITEM_BLAST, ITEM_MINE };
+// 4: a Tagger's Tag (below): the player sprayed the tag on the back of another, victim, which the server counts and
+// tells nobody of.
+// 5: the player buys something with their cash (below): a is what kind of thing, b which.
+enum { ITEM_TAKEN = 1, ITEM_BLAST, ITEM_MINE, ITEM_TAGGED, ITEM_BUY };
 struct Item { uint8_t kind, a, b, victim; float at[3]; };
 inline void PutItem(Writer & w, const Item & e) { w.u8(e.kind); w.u8(e.a); w.u8(e.b); w.u8(e.victim); w.bytes(e.at, sizeof e.at); }
 inline bool GetItem(Reader & r, Item & e) {
@@ -109,7 +113,7 @@ inline bool GetItem(Reader & r, Item & e) {
 	r.bytes(e.at, sizeof e.at);
 	for (float v : e.at)
 		if (!(v > -1e6f && v < 1e6f)) return false;
-	return r.ok && e.kind >= ITEM_TAKEN && e.kind <= ITEM_MINE && e.victim <= MOST_PLAYERS;
+	return r.ok && e.kind >= ITEM_TAKEN && e.kind <= ITEM_BUY && e.victim <= MOST_PLAYERS;
 }
 
 // When a state was made, on the clock of the game that hears it: its stamp and the least that any of its player's took
@@ -228,10 +232,10 @@ inline uint64_t PictureHash(const uint8_t * bytes, size_t size) {
 }
 
 // ---- the gangs ----
-// The world is fought over by three gangs, and a player picks one each time they come online. Of each size's
-// 28 graffiti on the disc the first, which a new game has, is no gang's, and the 27 others are nine for each: those the
-// gang has in the story (playerTagIDsPerChapter in Files/FileManager.cpp) and those most like them, so that a wall says
-// whose it is. A mark is its gang's for good, whatever gang its painter is in later, until it is sprayed over.
+// The world is fought over by three gangs, and a player picks one each time they come online. A mark is the gang's its
+// painter sprayed it for, for good, whatever gang they are in later, until it is sprayed over. Any graffiti is any
+// gang's to spray (a player has those they bought: the cash, below); each gang has one of each size for its own, which
+// its players have from the start (SignatureTag).
 const int GANGS = 3;   // 1 to 3; 0: none
 struct Gang { const char * name, * the; uint32_t colour; };   // (the: in a sentence)
 const Gang GANG[GANGS + 1] = {
@@ -305,7 +309,8 @@ template <class Paint> inline Territory TerritoryOf(const Paint * paint, int sta
 }
 
 // ---- reputation ----
-// What a player has to show for their part in the world, a number over their name. Ten for each race they have won,
+// What a player has to show for their part in the world, a number over their name. Ten for each event they have won
+// against another player (a race, a Tagger's Tag),
 // which the server keeps with the painter for good (ROSTER tells each player's wins); and, for as long as it holds,
 // what their gang has: a point for each hundredth of the world's marks that are the gang's, and ten for each stage
 // whose marks are all the gang's. A player in another gang the next time has that gang's.
@@ -320,6 +325,40 @@ template <class Paint> inline int Reputation(const Paint * paint, int gang, int 
 	}
 	return reputation;
 }
+
+// ---- cash ----
+// What a player has in the world, kept by the server with the painter: cash, and what they bought with it. Everyone
+// begins with nothing (CASH_START) and Yoyo, and has of the gang they are in its own graffiti of each size (SignatureTag) and
+// the disc's first of each size. The other characters and every other graffiti of the board are bought (ITEM_BUY),
+// dearer the later the story gives them; a graffiti bought is theirs in whatever gang they are. Cash comes of the war (a tag
+// made all one's gang's pays the one who finished it a dollar for each of its marks) and of events: CASH_WIN for
+// winning one (little: the game's own racers are no match for a player), and the bets, which is where racing pays.
+// A bet (/bet 200, while an event gathers): the first names the stake, anyone else in the event may match it, and the
+// one of them who ends before the others who bet has it all, whoever won the event.
+const int YOYO = 6, CHARACTERS = 24, BOARD_TAGS = SIZES * 28;
+const uint32_t CASH_START = 0, CASH_WIN = 20, CASH_MOST = 100000000;
+enum { BUY_CHARACTER, BUY_TAG };
+struct Account { uint32_t cash, characters; uint8_t tags[(BOARD_TAGS + 7) / 8]; };
+
+// Beat, Corn, Gum, Combo, Rhyth, Soda, Yoyo, NT-3000, Garam, Boogie, Cube, Love Shockers, Poison Jam, Noise Tank,
+// Immortals, Doom Riders, Rapid 99, Pots, Gouji, Roboy, Clutch, Jazz, A.KU.MU, Zero Beat: the GGs as they join in the
+// story, then the rival gangs, then those the story has last or the versus game alone
+inline int CharacterPrice(int character) {
+	static const uint16_t price[CHARACTERS] = { 300, 200, 200, 400, 400, 600, 0, 1200, 500, 500, 700, 1000, 1000, 1000,
+	                                            1000, 1000, 1000, 1500, 3000, 1200, 700, 600, 2500, 2000 };
+	return character >= 0 && character < CHARACTERS ? price[character] : 0;
+}
+inline bool OwnsCharacter(const Account & a, int character) {
+	return character == YOYO || (character >= 0 && character < CHARACTERS && (a.characters >> character & 1));
+}
+
+// A graffiti of the board, for a player of a gang: free when it is the first of its size or the gang's own; else by its
+// size and how far down the board it is
+inline bool FreeTag(int tag, int gang) {
+	return tag < 0 || tag >= BOARD_TAGS || tag % 28 == 0 || (gang >= 1 && gang <= GANGS && SignatureTag(gang, tag / 28) == tag);
+}
+inline int TagPrice(int tag) { return tag < 0 || tag >= BOARD_TAGS || tag % 28 == 0 ? 0 : 50 * (2 + tag / 28) + 10 * (tag % 28); }
+inline bool OwnsTag(const Account & a, int tag, int gang) { return FreeTag(tag, gang) || (a.tags[tag >> 3] >> (tag & 7) & 1); }
 
 // ---- events ----
 // A versus game played in the world: someone starts it (/race), everyone is told and has a minute to join, those who did
@@ -355,7 +394,13 @@ inline int RaceOfMission(int mission) {   // by the mission's number in chapter 
 		if (RACES[i].mission == mission) return i;
 	return -1;
 }
-enum { RACER_THERE = 1, RACER_DONE = 2 };
+// A Tagger's Tag (/tag) is played in any stage of the world, the one its starter is in: whoever joined comes there, and
+// for three minutes each has a tag on their back for the others to spray, as in the versus game. A back sprayed full is
+// a point, counted by the server (ITEM_TAGGED), and its player cannot be tagged again for TAG_SAFE seconds. Of a
+// racer then: lap is the tags they made, section how often they were tagged, RACER_SAFE that they cannot be now.
+enum { EVENT_RACE, EVENT_TAG };
+const int TAG_SAFE = 5, TAG_MINUTES = 3;
+enum { RACER_THERE = 1, RACER_DONE = 2, RACER_SAFE = 4, RACER_BET = 8 };   // (BET: they are in the event's bet)
 struct Racer { uint8_t slot, flags, lap; uint16_t section; uint32_t time; };   // in the order they stand; time: milliseconds, once done
 
 // ---- sealing ----

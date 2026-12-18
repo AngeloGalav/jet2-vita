@@ -235,8 +235,8 @@ void NetGraffitiReset() {
 	BOOL known = HostNetGraffitiKept(&kept);
 	for (UINT size = 0; size < SIZES && s_gang != 0; size++) {
 		BOOL good = known && !(kept.custom >> size & 1) && kept.tag[size] / 28 == size && !NetGraffitiLocked(kept.tag[size]);
-		g_SaveData.SetSelectedTag(0, (eTAGTYPE)size, good ? kept.tag[size] : HostGangPick(s_gang, size), FALSE);
-		HostLog("graffiti: gang %d, size %u: %s %d", s_gang, size, good ? "kept" : "drawn at random,", (int)g_SaveData.GetSelectedTag(0, (eTAGTYPE)size, FALSE));
+		g_SaveData.SetSelectedTag(0, (eTAGTYPE)size, good ? kept.tag[size] : HostGangSignature(s_gang, size), FALSE);
+		HostLog("graffiti: gang %d, size %u: %s %d", s_gang, size, good ? "kept" : "the gang's own,", (int)g_SaveData.GetSelectedTag(0, (eTAGTYPE)size, FALSE));
 	}
 	for (UINT size = 0; size < SIZES; size++)   // (a test's selection)
 		if (HostNetTestTag(size) >= 0) {
@@ -246,10 +246,11 @@ void NetGraffitiReset() {
 }
 
 // Whether one of the disc's graffiti is another gang's, and so not this player's to pick (CGraffitiEditor, state 3)
+// A graffiti of the board that is not this player's to pick: one they have not bought (host/netwire.h's cash)
+extern "C" int HostNetOwnsTag(int tag);
 BOOL NetGraffitiLocked(int tag) {
 	if (HostNetGraffitiId() == 0) return FALSE;
-	int gang = HostGangOfTag(tag);
-	return gang != 0 && gang != s_gang;
+	return !HostNetOwnsTag(tag);
 }
 
 // This player's graffiti, once the game has loaded its own texture of it: the selection, and of each size that is the

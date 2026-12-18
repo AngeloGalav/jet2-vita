@@ -369,6 +369,10 @@ void CSysTagManager::resetSomeList() {
 // Status: matching
 void CSysTagManager::calledDuringExec() {
 	for (TagQuery * query = this->queryRoot; query != NULL; query = query->next) {
+		// port: in a Tagger's Tag of the online world (Player/NetGhost.cpp) the tag on a player's back (team 7 there) is
+		// the one a player is at, whatever tag of the stage they stand in as well. The first found was, which in the
+		// versus game's arenas is a back; in a stage of the story a wall's came first and hid it.
+		BOOL hit = FALSE;
 		for (CSysTagManagerChild * tag = this->tagRoot; tag != NULL; tag = tag->next) {
 			if (tag->ownerActID != query->ownerActID) {
 				if (tag->matrixEffect_MAYBE != 0 && tag->active == 0) {
@@ -379,6 +383,9 @@ void CSysTagManager::calledDuringExec() {
 				}
 				if (tag->active != 0) {
 					if (someVecsDirectionCheck(&query->position, (D3DVECTOR *)&tag->volume)) {
+						if (!hit) query->tagID = tag->id;
+						hit = TRUE;
+						if (tag->team != 7 || !tag->excludeFromTagProgress) continue;
 						query->tagID = tag->id;
 						break;
 					}
