@@ -385,11 +385,7 @@ uint32_t Fnv(uint32_t hash, const void * data, size_t size) {
 #ifndef _WIN32
 // Where this executable is, as the system writes a path
 std::string OwnPath() {
-	char path[4096] = "";
-	GetModuleFileNameA(nullptr, path, sizeof path);
-	for (char * c = path; *c; c++)
-		if (*c == '\\') *c = '/';
-	return path;
+	return HostRealExecutable();
 }
 #endif
 

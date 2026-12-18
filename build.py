@@ -754,7 +754,25 @@ def link_posix(env, target, objs):
             hosts = list(pool.map(lambda o: prepared(o, False), hosts))
             objs = list(pool.map(lambda o: prepared(o, True), objs))
         commons = prepared(out / 'commons.o', True)
-        link = [*clang, f'--ld-path={tool("ld64.lld")}', *os.environ.get('GAME_LDFLAGS', '').split(), *(['-fprofile-instr-generate'] if VARIANT == '-cover' else []), '-o', str(exe), '-Wl,--error-limit=0', '-Wl,-dead_strip_dylibs',
+        # macOS's Game Mode (the game first on the performance cores and the GPU, Bluetooth pads and AirPods polled
+        # faster, while it is full screen) is for what Launch Services knows as a game: by its Info.plist, which a
+        # program that is not in a bundle has as a section of itself
+        (out / 'Info.plist').write_text(f'''<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key><string>Jet2</string>
+	<key>CFBundleIdentifier</key><string>io.github.2jet2set.jet2</string>
+	<key>CFBundleName</key><string>Jet2</string>
+	<key>CFBundleVersion</key><string>{(PORT / "VERSION").read_text().strip()}</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.action-games</string>
+	<key>LSSupportsGameMode</key><true/>
+	<key>GCSupportsGameMode</key><true/>
+	<key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+''')
+        link = [*clang, f'-Wl,-sectcreate,__TEXT,__info_plist,{out / "Info.plist"}', f'--ld-path={tool("ld64.lld")}', *os.environ.get('GAME_LDFLAGS', '').split(), *(['-fprofile-instr-generate'] if VARIANT == '-cover' else []), '-o', str(exe), '-Wl,--error-limit=0', '-Wl,-dead_strip_dylibs',
                 f'-L{BREW / "lib"}', f'-L{BREW / "opt/openssl@3/lib"}', f'-Wl,-rpath,{BREW / "lib"}', '-Wl,-rpath,@executable_path']
         spirv = BREW / 'opt/spirv-cross/lib'
         libs = ['-lSDL3', '-lssl', '-lcrypto', '-lm', *[str(spirv / f'libspirv-cross-{p}.a') for p in ('c', 'msl', 'hlsl', 'cpp', 'reflect', 'glsl', 'util', 'core')],

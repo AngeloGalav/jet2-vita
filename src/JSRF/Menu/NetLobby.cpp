@@ -225,6 +225,24 @@ static void Text(float x, float y, DWORD colour, float scale, const char * text)
 }
 
 // Drawn by the title in place of its logo and menu while open
+extern "C" const char * HostKeyHint(int control);   // host/input.cpp: a control's key, or null on a pad
+
+// The line of what is pressed here: "A Play    X Change name    B Back" on a pad, the keys the player has for
+// them on the keyboard, "Space  Play    E  Change name    Shift  Back". does: one for A, X and B, null for none.
+static void Hint(const char * a, const char * x, const char * b) {
+	static const char * const pad[3] = { "A", "X", "B" };
+	static const int control[3] = { 0, 2, 1 };
+	const char * does[3] = { a, x, b };
+	char line[200];
+	line[0] = 0;
+	for (int i = 0; i < 3; i++) {
+		if (does[i] == NULL) continue;
+		const char * key = HostKeyHint(control[i]);
+		sprintf(line + strlen(line), key ? "%s%s  %s" : "%s%s %s", line[0] ? "    " : "", key ? key : pad[i], does[i]);
+	}
+	Text(70.0f, 312.0f, 0xFFFFFFFF, 0.5f, line);
+}
+
 void NetLobbyOverlay() {
 	static unsigned long drawn = (unsigned long)-1;
 	unsigned long frame = HostFrameNumber();
@@ -250,7 +268,7 @@ void NetLobbyOverlay() {
 	if (HostNetNameText(name, sizeof name)) {
 		Text(70.0f, 210.0f, 0xFFFFFFFF, 0.5f, "YOUR NAME:");
 		Text(70.0f, 236.0f, 0xFFFFA000, 0.8f, name);
-		Text(70.0f, 312.0f, 0xFFFFFFFF, 0.5f, "ENTER / A OK    ESC / B Back");
+		Text(70.0f, 312.0f, 0xFFFFFFFF, 0.5f, HostKeyHint(0) ? "Enter  OK    Esc  Back" : "A OK    B Back");
 		return;
 	}
 	if (Choosing()) {
@@ -267,7 +285,7 @@ void NetLobbyOverlay() {
 			sprintf(text, "$$%d   Reputation: %d", list[row].cash, list[row].reputation);
 			Text(340.0f, y + 3.0f, colour, 0.55f, text);
 		}
-		Text(70.0f, 312.0f, 0xFFFFFFFF, 0.5f, "A Play    X Change name    B Back");
+		Hint("Play", "Change name", "Back");
 		return;
 	}
 	if (Picking() && s_cursor != 0) {
@@ -289,9 +307,9 @@ void NetLobbyOverlay() {
 			sprintf(text, "%.1f%% of the world", world[gang] * 100.0f);
 			Text(340.0f, y + 4.0f, colour, 0.6f, text);
 		}
-		Text(70.0f, 312.0f, 0xFFFFFFFF, 0.5f, "A Join    X Change name    B Back");
+		Hint("Join", "Change name", "Back");
 		return;
 	}
 	Text(70.0f, 214.0f, 0xFFFFFFFF, 0.55f, text);
-	Text(70.0f, 312.0f, 0xFFFFFFFF, 0.5f, state == 5 ? "A Try again    X Change name    B Back" : "X Change name    B Back");
+	Hint(state == 5 ? "Try again" : NULL, "Change name", "Back");
 }

@@ -412,6 +412,7 @@ static inline LONG64 InterlockedExchangeAdd64(LONG64 volatile * value, LONG64 by
 #include <string>
 // A path of Windows' as this system's: slashes, and each name as its folder has it whatever its case (kernel.cpp)
 std::string HostNativePath(const wchar_t * name);
+std::string HostRealExecutable();   // the program's own file (kernel.cpp)
 FILE * _wfopen(const wchar_t * name, const wchar_t * mode);
 // MSVC's checked forms, for an array
 template <size_t N, class... Arguments> int swprintf_s(wchar_t (& to)[N], const wchar_t * format, Arguments... arguments) {

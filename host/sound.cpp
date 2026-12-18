@@ -17,6 +17,10 @@
 #include <string.h>
 #include <stdio.h>
 #include <stddef.h>
+#ifdef __APPLE__
+#include <pthread.h>
+#include <pthread/qos.h>
+#endif
 #include <algorithm>
 #include <vector>
 #include "host.h"
@@ -1249,6 +1253,11 @@ void Mix(float * out) {
 }
 
 unsigned __stdcall MixerThread(void *) {
+#ifdef __APPLE__
+	// (Windows' THREAD_PRIORITY_TIME_CRITICAL, which the posix SetThreadPriority only remembers: the mix is late on an
+	// efficiency core under load)
+	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
 	// JSRF_MUTE=1 (tools/test.py): no device, as without one; the mixer still runs at its pace
 	bool muted = getenv("JSRF_MUTE") && atoi(getenv("JSRF_MUTE"));
 	bool silent = muted;

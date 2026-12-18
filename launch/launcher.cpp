@@ -23,6 +23,7 @@
 #include <vector>
 #include "../host/titleicon.h"
 #include "../host/pads.h"
+#include "../host/modes.h"
 #define MUSICCACHE_ENCODER
 #include "../host/musiccache.h"
 #include <thread>
@@ -112,12 +113,40 @@ SHORT GetKeyState(int key) {
 	bool down = key == VK_SHIFT ? (mod & SDL_KMOD_SHIFT) : key == VK_CONTROL ? (mod & SDL_KMOD_CTRL) : key == VK_MENU ? (mod & SDL_KMOD_ALT) : false;
 	return down ? (SHORT)0x8000 : 0;
 }
-// The desktop's size in pixels
+#ifdef __APPLE__
+// The strip at the top of a MacBook's screen, beside its notch, that a fullscreen window is not given, in the desktop's
+// units: the menu bar's height on a screen with a notch (host/posix/window.cpp's, which the game goes by)
+extern "C" void * sel_registerName(const char * name);
+extern "C" void * objc_getClass(const char * name);
+extern "C" void objc_msgSend(void);
+static double NotchStrip(int w, int h) {
+	struct Rect { double x, y, w, h; };
+	struct Insets { double top, left, bottom, right; };
+	void * screens = ((void * (*)(void *, void *))objc_msgSend)(objc_getClass("NSScreen"), sel_registerName("screens"));
+	unsigned long count = screens ? ((unsigned long (*)(void *, void *))objc_msgSend)(screens, sel_registerName("count")) : 0;
+	for (unsigned long i = 0; i < count; i++) {
+		void * screen = ((void * (*)(void *, void *, unsigned long))objc_msgSend)(screens, sel_registerName("objectAtIndex:"), i);
+		Rect frame = ((Rect (*)(void *, void *))objc_msgSend)(screen, sel_registerName("frame"));
+		if ((int)(frame.w + 0.5) != w || (int)(frame.h + 0.5) != h) continue;
+		Insets safe = ((Insets (*)(void *, void *))objc_msgSend)(screen, sel_registerName("safeAreaInsets"));
+		if (safe.top <= 0) return 0;
+		Rect visible = ((Rect (*)(void *, void *))objc_msgSend)(screen, sel_registerName("visibleFrame"));
+		double bar = frame.y + frame.h - (visible.y + visible.h);
+		return bar > safe.top ? bar : safe.top;
+	}
+	return 0;
+}
+#endif
+// The desktop's size in pixels, as a fullscreen window has it
 static int GetSystemMetrics(int which) {
 	const SDL_DisplayMode * mode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
 	if (!mode) return which == SM_CXSCREEN ? 1280 : 720;
 	float density = mode->pixel_density > 0 ? mode->pixel_density : 1.0f;
-	return (int)((which == SM_CXSCREEN ? mode->w : mode->h) * density + 0.5f);
+	double units = which == SM_CXSCREEN ? mode->w : mode->h;
+#ifdef __APPLE__
+	if (which == SM_CYSCREEN) units -= NotchStrip(mode->w, mode->h);
+#endif
+	return (int)(units * density + 0.5f);
 }
 static BOOL MoveFileW(const wchar_t * from, const wchar_t * to) {
 	std::string a = Narrow(from), b = Narrow(to);
@@ -286,10 +315,8 @@ static std::wstring Folder() {
 	std::wstring s = path;
 	s = s.substr(0, s.find_last_of(L"\\/") + 1);
 #ifdef __APPLE__
-	// the launcher is launcher.app's program: the game, its disc and its settings are beside launcher.app
-	size_t app = s.rfind(L".app\\Contents\\MacOS\\");
-	if (app == std::wstring::npos) app = s.rfind(L".app/Contents/MacOS/");
-	if (app != std::wstring::npos && app + 20 == s.size()) s = s.substr(0, s.find_last_of(L"\\/", app) + 1);
+	// (the launcher and the game are Jet2.app's programs: the disc and the settings are beside Jet2.app, which is where
+	// GetModuleFileName says the program is, host/posix/kernel.cpp)
 #endif
 	return s;
 }
@@ -384,17 +411,8 @@ static bool Write(const Options & o) {
 }
 
 #ifdef _WIN32
-// The display's modes, smallest first, from 640x480 up; the desktop's own size is always among them.
-static void FindModes() {
-	DEVMODEW mode = { sizeof mode };
-	for (DWORD i = 0; EnumDisplaySettingsW(nullptr, i, &mode); i++)
-		if (mode.dmPelsWidth >= 640 && mode.dmPelsHeight >= 480)
-			s_modes.push_back({ (int)mode.dmPelsWidth, (int)mode.dmPelsHeight });
-	s_modes.push_back({ GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) });
-	s_modes.push_back({ 640, 480 });   // the Xbox's
-	std::sort(s_modes.begin(), s_modes.end());
-	s_modes.erase(std::unique(s_modes.begin(), s_modes.end()), s_modes.end());
-}
+// The resolutions offered, smallest first: the common ones that fit the desktop, and its own (host/modes.h)
+static void FindModes() { s_modes = modes::List(GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)); }
 #endif
 
 static bool IsFolder(const std::wstring & path) {
@@ -936,7 +954,14 @@ static struct Settings {
 	    camera, mouseSens, stickSens, stickDead, start, character, language, hrtf, customMusic,
 	    musicVolume, effectVolume, musicShuffle;   // the volumes in steps of 5%
 } s_set;
-static const int DLAA = (int)std::size(s_samples);   // the anti-aliasing list's last entry, after the MSAA ones
+// The anti-aliasing list's last entry, after the MSAA ones: the temporal anti-aliasing, DLAA on Windows (an RTX card)
+// and MetalFX on a Mac, whose GPUs have 4x MSAA at the most, so it stands where 8x is elsewhere, as in the game's
+// own settings
+#ifdef __APPLE__
+static const int DLAA = (int)std::size(s_samples) - 1;
+#else
+static const int DLAA = (int)std::size(s_samples);
+#endif
 
 enum { PAGE_GAME, PAGE_GRAPHICS, PAGE_CONTROLS, PAGES };
 static const wchar_t * s_pageNames[PAGES] = { L"Game", L"Display", L"Controls" };
@@ -993,10 +1018,16 @@ static std::wstring VolumeText(int i) { return Number(L"%d%%", i * 5); }
 static std::wstring ShuffleText(int i) { return i == 2 ? L"Shuffle All Music" : i == 1 ? L"Shuffle Chapter Music" : L"Normal"; }
 static std::wstring ResolutionText(int i) {
 	bool desktop = s_modes[i].first == GetSystemMetrics(SM_CXSCREEN) && s_modes[i].second == GetSystemMetrics(SM_CYSCREEN);
-	return Number(desktop ? L"%d x %d  (desktop)" : L"%d x %d", s_modes[i].first, s_modes[i].second);
+	std::wstring text = Number(L"%d x %d", s_modes[i].first, s_modes[i].second);
+	if (const char * shape = modes::ShapeOf(s_modes[i].first, s_modes[i].second)) text += L"  " + std::wstring(shape, shape + strlen(shape));
+	return desktop ? text + L"  (desktop)" : text;
 }
 static std::wstring LogicText(int i) { return Number(s_logics[i] == 60 ? L"%d Hz  (original)" : L"%d Hz", s_logics[i]); }
-static std::wstring MsaaText(int i) { return i == DLAA ? L"DLAA" : i == 0 ? L"Off" : Number(L"%dx MSAA", s_samples[i]); }
+static std::wstring MsaaText(int i) {
+#ifdef __APPLE__
+	if (i == DLAA) return L"MetalFX";
+#endif
+	return i == DLAA ? L"DLAA" : i == 0 ? L"Off" : Number(L"%dx MSAA", s_samples[i]); }
 // Freelook, jsrf.ini's freelook and camerarecenter in one: Off (the Xbox's camera, freelook=0), On (the right stick
 // and the mouse turn it, and the game takes it back when it is left alone), or On (No Recentering), where it stays
 // where it was put (camerarecenter=0)
@@ -1041,7 +1072,7 @@ static void BuildPages() {
 		{ L"Update Rate", &s_set.logic, (int)std::size(s_logics), LogicText },
 		{ L"VSync", &s_set.vsync, 2, OnOff },
 		{ L"HDR", &s_set.hdr, 2, OnOff },
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 		{ L"Anti-aliasing", &s_set.msaa, DLAA + 1, MsaaText, IT_MSAA, 12 },
 #else   // (no DLAA)
 		{ L"Anti-aliasing", &s_set.msaa, DLAA, MsaaText, IT_MSAA, 12 },
@@ -1729,7 +1760,7 @@ static void LoadSettings(const Options & o) {
 	s.effectVolume = (o.effectVolume + 2) / 5;
 	s.musicShuffle = o.musicShuffle;
 	s.hdr = o.hdr;
-	for (int i = 0; i < (int)std::size(s_samples); i++) if (s_samples[i] <= o.msaa) s.msaa = i;
+	for (int i = 0; i < (int)std::size(s_samples) && i < DLAA; i++) if (s_samples[i] <= o.msaa) s.msaa = i;
 	if (o.dlaa) s.msaa = DLAA;
 	for (int i = 0; i < (int)std::size(s_scales); i++) if (s_scales[i] <= o.scale) s.scale = i;
 	for (int i = 0; i < ANISOTROPIES; i++) if (s_anisotropies[i] <= o.anisotropy) s.anisotropy = i;
@@ -1785,7 +1816,7 @@ static bool Save(Options & o, int & start) {
 	o.noFog = !s.fog;
 	o.anisotropy = s_anisotropies[s.anisotropy];
 	o.dlaa = s.msaa == DLAA;
-	if (!o.dlaa) o.msaa = s_samples[s.msaa];
+	o.msaa = s_samples[o.dlaa ? DLAA - 1 : s.msaa];   // (under DLAA, the most MSAA: what a card without it draws with)
 	o.scale = s_scales[s.scale];
 	o.vsync = s.vsync != 0;
 	o.hrtf = s.hrtf != 0;
@@ -1951,7 +1982,9 @@ static void Play(HWND window) {
 	StartGame(GetEnvironmentVariableW(L"JSRF_START", where, 64) ? Narrow(where).c_str() : nullptr);
 	DestroyWindow(window);
 #elif !defined(_WIN32)
-	std::string exe = Narrow((s_folder + L"Jet2").c_str()), folder = Narrow(s_folder.c_str());
+	// the game is beside the launcher itself (in Jet2.app, of a Mac's release)
+	std::string exe = HostRealExecutable(), folder = Narrow(s_folder.c_str());
+	exe = exe.substr(0, exe.find_last_of('/') + 1) + "Jet2";
 	if (chdir(folder.c_str())) {}
 	char * argv[] = { (char *)exe.c_str(), nullptr };
 	pid_t pid;
@@ -2278,7 +2311,7 @@ static bool Shoot() {
 }
 
 #ifdef __APPLE__
-// A Jet2 downloaded and unpacked is in quarantine: macOS asks once whether launcher.app may open (Open Anyway, in Privacy &
+// A Jet2 downloaded and unpacked is in quarantine: macOS asks once whether Jet2.app may open (Open Anyway, in Privacy &
 // Security), and until then it runs it from a copy of its own in a random folder (App Translocation), where nothing
 // is beside it. Once it runs, the launcher takes the quarantine off its own folder: off the game, which it starts and
 // which macOS would refuse, and off its libraries. A launcher run as a translocated copy does so to the folder it was
@@ -2378,24 +2411,18 @@ int main(int, char **) {
 		return 1;
 	}
 
-	std::vector<std::pair<int, int>> modes;
-	int count = 0;
-	SDL_DisplayMode ** list = SDL_GetFullscreenDisplayModes(SDL_GetPrimaryDisplay(), &count);
-	for (int i = 0; list && i < count; i++) {
-		float density = list[i]->pixel_density > 0 ? list[i]->pixel_density : 1.0f;
-		int width = (int)(list[i]->w * density + 0.5f), height = (int)(list[i]->h * density + 0.5f);
-		if (width >= 640 && height >= 480) s_modes.push_back({ width, height });
-	}
-	SDL_free(list);
-	s_modes.push_back({ GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) });
 #ifdef __ANDROID__
 	// the screen's own size is the one it has, and more than its GPU may draw: sizes of its proportions below it
+	s_modes.push_back({ GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) });
 	for (int height : { 480, 600, 720, 900, 1080, 1440 })
 		if (height < s_modes[0].second) s_modes.push_back({ (int)((long long)height * s_modes[0].first / s_modes[0].second + 1) & ~1, height });
-#endif
 	s_modes.push_back({ 640, 480 });
 	std::sort(s_modes.begin(), s_modes.end());
 	s_modes.erase(std::unique(s_modes.begin(), s_modes.end()), s_modes.end());
+#else
+	// the common resolutions that fit the desktop, and its own (host/modes.h)
+	s_modes = modes::List(GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+#endif
 	FindMissions();
 	Options o = Read();
 	if (!o.width) {

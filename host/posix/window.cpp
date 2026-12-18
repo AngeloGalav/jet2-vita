@@ -79,7 +79,46 @@ static float Density(SDL_DisplayID display) {
 	return mode && mode->pixel_density > 0 ? mode->pixel_density : 1.0f;
 }
 
+#ifdef __APPLE__
+// A MacBook's screen has a strip at its top, beside the camera's notch, that a fullscreen window is not given: the
+// window is as tall as the screen less its menu bar (measured: 3456x2168 of a 16-inch one's 3456x2234), and a picture
+// of the whole screen's size is squeezed into it. How many of the desktop's units that strip is on the screen of this
+// size: the menu bar's height where the screen has a notch (a safe area less than itself), nothing elsewhere.
+extern "C" void * objc_getClass(const char * name);
+static double NotchStrip(int w, int h) {
+	struct Rect { double x, y, w, h; };
+	struct Insets { double top, left, bottom, right; };
+	void * screens = ((void * (*)(void *, void *))objc_msgSend)(objc_getClass("NSScreen"), sel_registerName("screens"));
+	unsigned long count = screens ? ((unsigned long (*)(void *, void *))objc_msgSend)(screens, sel_registerName("count")) : 0;
+	for (unsigned long i = 0; i < count; i++) {
+		void * screen = ((void * (*)(void *, void *, unsigned long))objc_msgSend)(screens, sel_registerName("objectAtIndex:"), i);
+		Rect frame = ((Rect (*)(void *, void *))objc_msgSend)(screen, sel_registerName("frame"));
+		if ((int)(frame.w + 0.5) != w || (int)(frame.h + 0.5) != h) continue;
+		Insets safe = ((Insets (*)(void *, void *))objc_msgSend)(screen, sel_registerName("safeAreaInsets"));
+		if (safe.top <= 0) return 0;
+		Rect visible = ((Rect (*)(void *, void *))objc_msgSend)(screen, sel_registerName("visibleFrame"));
+		double bar = frame.y + frame.h - (visible.y + visible.h);
+		return bar > safe.top ? bar : safe.top;
+	}
+	return 0;
+}
+#endif
+
+// The monitor's size, as a fullscreen window has it
 void HostMonitorSize(int & width, int & height) {
+	width = height = 0;
+	const SDL_DisplayMode * mode = SDL_GetDesktopDisplayMode(Display());
+	if (!mode) return;
+	float density = mode->pixel_density > 0 ? mode->pixel_density : 1.0f;
+	width = (int)(mode->w * density + 0.5f);
+	height = (int)(mode->h * density + 0.5f);
+#ifdef __APPLE__
+	height -= (int)(NotchStrip(mode->w, mode->h) * density + 0.5);
+#endif
+}
+
+// The monitor's whole size, with what no window is given of it (a MacBook's strip beside its notch)
+void HostMonitorPanel(int & width, int & height) {
 	width = height = 0;
 	const SDL_DisplayMode * mode = SDL_GetDesktopDisplayMode(Display());
 	if (!mode) return;
@@ -100,17 +139,6 @@ bool HostWindowRoom(int & width, int & height) {
 	width = (int)((usable.w - left - right) * density);
 	height = (int)((usable.h - top - bottom) * density);
 	return true;
-}
-
-void HostDisplayModes(std::vector<std::pair<int, int>> & modes) {
-	int count = 0;
-	SDL_DisplayMode ** list = SDL_GetFullscreenDisplayModes(Display(), &count);
-	for (int i = 0; list && i < count; i++) {
-		float density = list[i]->pixel_density > 0 ? list[i]->pixel_density : 1.0f;
-		int width = (int)(list[i]->w * density + 0.5f), height = (int)(list[i]->h * density + 0.5f);
-		if (width >= 640 && height >= 480) modes.push_back({ width, height });
-	}
-	SDL_free(list);
 }
 
 // ---- the keys ------------------------------------------------------------------------------------------------------

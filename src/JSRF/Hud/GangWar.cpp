@@ -30,7 +30,7 @@ extern "C" int  HostNetGangShare(int stage, float share[4]);
 extern "C" int  HostGangOfTag(int tag);
 extern "C" const char * HostGangName(int gang, int sentence);
 extern "C" unsigned HostGangColour(int gang);
-extern "C" void HostForceHudSide(int side);     // host/device.cpp
+float HudWindowDx(int side);   // Hud/HudEdge.hpp: how far out the window's edge on that side is from the 4:3 picture's
 float TextStringWidth(float scaleFactor, char * text);
 int NetGraffitiKey(UINT stageID, UINT tagIndex);
 BOOL NetGraffitiLocked(int tag);
@@ -41,9 +41,10 @@ double HostGameSeconds();   // host/device.cpp
 static const float HUD_SCALE = 0.45f, HUD_TOP = 114.0f, HUD_ROW = 15.0f;
 static const float HUD_STAGE = 630.0f, HUD_WORLD = 588.0f, HUD_NAME = 552.0f;   // the columns' right edges
 
-// A text that ends at x, with its shadow: the sky and the walls behind it are of any colour
+// A text that ends at x, measured from the window's right edge as from the 4:3 picture's, with its shadow: the sky and
+// the walls behind it are of any colour
 static void TextEndingAt(float x, float y, DWORD colour, char * text) {
-	x -= TextStringWidth(HUD_SCALE, text);
+	x += HudWindowDx(1) - TextStringWidth(HUD_SCALE, text);
 	drawText(x + 1.0f, y + 1.0f, 1.1f, 0xC0000000, HUD_SCALE, HUD_SCALE, text);
 	drawText(x, y, 1.1f, colour, HUD_SCALE, HUD_SCALE, text);
 }
@@ -60,9 +61,7 @@ void NetGangHud() {
 	int reputation = HostNetReputation(-1), cash = HostNetCash();
 	if (reputation >= 0 && cash >= 0) {
 		sprintf(line, "Reputation: %d   $$%d", reputation, cash);
-		HostForceHudSide(1);
 		TextEndingAt(HUD_STAGE, 22.0f, 0xFFFFFFFF, line);
-		HostForceHudSide(0);
 	}
 	if (NetDoorsOnTrack()) return;                                           // a race has its own to show
 	// the stage is the one its tags are of; a stage with none (the Garage) has nothing to hold
@@ -76,7 +75,6 @@ void NetGangHud() {
 	HostNetGangShare(-1, world);
 	BOOL held = stage >= 0 && HostNetGangShare(stage, here);
 	int mine = HostNetGang();
-	HostForceHudSide(1);
 	float top = HUD_TOP;
 	TextEndingAt(HUD_WORLD, top, 0xFFFFFFFF, "WORLD");
 	TextEndingAt(HUD_STAGE, top, 0xFFFFFFFF, "STAGE");
@@ -90,7 +88,6 @@ void NetGangHud() {
 		else strcpy(text, "-");
 		TextEndingAt(HUD_STAGE, y, colour, text);
 	}
-	HostForceHudSide(0);
 }
 
 // The board of a size's 28 graffiti (DrawCellDigits' page): the first cell's corner, its size and the cells' distance, on

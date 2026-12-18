@@ -6,7 +6,7 @@ in it: the player unpacks it, adds the disc image and plays, and installs nothin
                                               libdxcompiler.so beside it (both look beside themselves first),
                                               SDL3 the portable one tools/sdl3_linux.py builds; refused unless every
                                               file runs on glibc 2.38 and links only what every system has
-  python3 tools/package.py macos --hd PATH    dist/Jet2-vV-macos.tar.gz: launcher.app, Jet2 (the game), and the
+  python3 tools/package.py macos --hd PATH    dist/Jet2-vV-macos.tar.gz: Jet2.app (the launcher, the game), and the
                                               libraries Homebrew gave the build (SDL3, libcrypto), libdxcompiler.dylib,
                                               their names made @rpath ones and every file signed again (ad hoc)
 
@@ -183,12 +183,15 @@ def macos(hd):
     name = f'Jet2-v{VERSION}-macos'
     folder = fresh(name) / 'Jet2'
     folder.mkdir()
-    app = folder / 'launcher.app/Contents'
-    (app / 'MacOS').mkdir(parents=True)
-    shutil.copy2(PORT / 'Jet2', folder / 'Jet2')
-    shutil.copy2(PORT / 'launcher', app / 'MacOS/launcher')
-    shutil.copy2(PORT / 'libdxcompiler.dylib', folder / 'libdxcompiler.dylib')
-    programs = [folder / 'Jet2', app / 'MacOS/launcher']
+    # Jet2.app holds the programs and their libraries (its own is the launcher, which starts the game beside it); the
+    # disc's files, the settings and the saves are beside Jet2.app (host/posix/kernel.cpp's GetModuleFileName)
+    app = folder / 'Jet2.app/Contents'
+    mac = app / 'MacOS'
+    mac.mkdir(parents=True)
+    shutil.copy2(PORT / 'Jet2', mac / 'Jet2')
+    shutil.copy2(PORT / 'launcher', mac / 'launcher')
+    shutil.copy2(PORT / 'libdxcompiler.dylib', mac / 'libdxcompiler.dylib')
+    programs = [mac / 'Jet2', mac / 'launcher']
     # every Homebrew library they link, and those those link, beside Jet2, each by its @rpath name
     todo, have = list(programs), {}
     while todo:
@@ -196,7 +199,7 @@ def macos(hd):
         for path, real in libraries(binary):
             base = Path(path).name
             if base not in have:
-                have[base] = folder / base
+                have[base] = mac / base
                 shutil.copy2(real, have[base])
                 os.chmod(have[base], 0o755)
                 run('install_name_tool', '-id', f'@rpath/{base}', str(have[base]))
@@ -207,10 +210,10 @@ def macos(hd):
         for rpath in rpaths:
             if rpath.startswith('/opt/homebrew'):
                 run('install_name_tool', '-delete_rpath', rpath, str(binary))
-    # the launcher finds them three folders up, beside launcher.app; Jet2 and the libraries beside themselves
-    launcher = app / 'MacOS/launcher'
-    if '@executable_path/../../..' not in run('otool', '-l', str(launcher)):
-        run('install_name_tool', '-add_rpath', '@executable_path/../../..', str(launcher))
+    # each finds them beside itself
+    for program in programs:
+        if 'path @executable_path ' not in run('otool', '-l', str(program)):
+            run('install_name_tool', '-add_rpath', '@executable_path', str(program))
     for lib in have.values():
         if '@loader_path' not in run('otool', '-l', str(lib)):
             run('install_name_tool', '-add_rpath', '@loader_path', str(lib))
@@ -226,14 +229,17 @@ def macos(hd):
 	<key>CFBundleShortVersionString</key><string>{re.match(r"[\d.]+", VERSION).group(0)}</string>
 	<key>CFBundleVersion</key><string>{VERSION}</string>
 	<key>LSMinimumSystemVersion</key><string>27.0</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.action-games</string>
+	<key>LSSupportsGameMode</key><true/>
+	<key>GCSupportsGameMode</key><true/>
 	<key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
 ''')
     common(folder, hd)
-    for binary in [*have.values(), folder / 'libdxcompiler.dylib', *programs]:
+    for binary in [*have.values(), mac / 'libdxcompiler.dylib', *programs]:
         run('codesign', '--force', '--sign', '-', str(binary))
-    run('codesign', '--force', '--sign', '-', str(folder / 'launcher.app'))
+    run('codesign', '--force', '--sign', '-', str(folder / 'Jet2.app'))
     # (not a zip: the Windows launcher updates itself from the first .zip of the latest release, which is Windows' alone)
     out = DIST / f'{name}.tar.gz'
     out.unlink(missing_ok=True)

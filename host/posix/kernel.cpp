@@ -537,6 +537,23 @@ void RunCalls(Thread * self, std::deque<Apc> & calls) {
 
 std::string HostNativePath(const wchar_t * name) { return Native(name); }
 
+// Where the program's file really is, as the system writes a path: to run it again, to read it, for the libraries
+// beside it. On a Mac that is inside Jet2.app, which GetModuleFileName leaves out.
+std::string HostRealExecutable() {
+	char path[4096] = "";
+#ifdef __APPLE__
+	uint32_t room = sizeof path;
+	_NSGetExecutablePath(path, &room);
+	char real[4096];
+	if (realpath(path, real)) strcpy(path, real);
+#elif !defined(__ANDROID__)
+	ssize_t got = readlink("/proc/self/exe", path, sizeof path - 1);
+	path[got < 0 ? 0 : got] = 0;
+#endif
+	return path;
+}
+
+
 FILE * _wfopen(const wchar_t * name, const wchar_t * mode) {
 	char narrow[8] = "";
 	for (int i = 0; i < 7 && mode[i]; i++) narrow[i] = (char)mode[i];
@@ -1328,10 +1345,17 @@ BOOL FindClose(HANDLE handle) { return CloseHandle(handle); }
 DWORD GetModuleFileNameA(HMODULE, char * name, DWORD size) {
 	char path[4096] = "";
 #ifdef __APPLE__
-	uint32_t room = sizeof path;
-	_NSGetExecutablePath(path, &room);
-	char real[4096];
-	if (realpath(path, real)) strcpy(path, real);
+	// A Mac's game and launcher are Jet2.app's programs (Jet2.app/Contents/MacOS), and everything that is the player's
+	// (the disc's files, the settings, the saves, the logs) is beside Jet2.app, as it is beside Jet2.exe on Windows:
+	// the program's path is given as if it were there too, since its folder is what every caller wants of it
+	snprintf(path, sizeof path, "%s", HostRealExecutable().c_str());
+	if (char * inside = strstr(path, ".app/Contents/MacOS/")) {
+		if (!strchr(inside + 20, '/')) {
+			char * app = inside;
+			while (app > path && app[-1] != '/') app--;
+			memmove(app, inside + 20, strlen(inside + 20) + 1);
+		}
+	}
 #elif defined(__ANDROID__)
 	// the app's own folder of the shared storage, as if the program were in it: the activity sets it before it loads the
 	// program (Jet2Activity.java)

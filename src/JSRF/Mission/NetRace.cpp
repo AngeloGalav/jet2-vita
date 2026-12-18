@@ -39,7 +39,7 @@ extern "C" void HostNetEventRun(int lap, int section, unsigned time);
 extern "C" int  HostInStory(void);             // host/start.cpp
 double HostGameSeconds();                      // host/device.cpp
 extern "C" int  HostPlayerPlace(const float * at, int angleY);   // Player/CPlayer.cpp
-extern "C" void HostForceHudSide(int side);    // host/device.cpp
+float HudWindowDx(int side);   // Hud/HudEdge.hpp: how far out the window's edge on that side is from the 4:3 picture's
 extern void HostLog(const char * format, ...);
 float TextStringWidth(float scaleFactor, char * text);
 
@@ -306,6 +306,9 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 		CMission * running = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
 		if (running != NULL) running->pauseOptions.pauseGameType = HostNetEventLaps();
 		me->rank = mine + 1;
+		// JSRF_TEST_PLACE=n (a test): the place the HUD shows
+		static const char * place = getenv("JSRF_TEST_PLACE");
+		if (place != NULL) me->rank = atoi(place);
 		me->lap = path->lap < HostNetEventLaps() ? path->lap : HostNetEventLaps() - 1;
 	}
 	return -1;
@@ -318,7 +321,9 @@ static void Centred(float y, float scale, DWORD colour, char * text) {
 	drawText(x, y, 1.1f, colour, scale, scale, text);
 }
 
+// A text at x from the window's left edge, with its shadow
 static void At(float x, float y, float scale, DWORD colour, char * text) {
+	x += HudWindowDx(-1);
 	drawText(x + 1.0f, y + 1.0f, 1.1f, 0xC0000000, scale, scale, text);
 	drawText(x, y, 1.1f, colour, scale, scale, text);
 }
@@ -344,7 +349,7 @@ void NetRaceHud() {
 		Centred(150.0f, 0.65f, YELLOW, text);
 		// the bet on it (host/netwire.h's cash): typed in the chat
 		int stake = 0, bets = 0, in = 0;
-		if (!HostNetEventBet(&stake, &bets, &in)) strcpy(text, "Type /bet 100 to bet on yourself");
+		if (!HostNetEventBet(&stake, &bets, &in)) strcpy(text, "Type /bet AMOUNT to bet on yourself");
 		else if (in) sprintf(text, "You bet $$%d. The pot is $$%d", stake, stake * bets);
 		else sprintf(text, "The bet is $$%d, the pot $$%d. Type /bet to match it", stake, stake * bets);
 		Centred(172.0f, 0.5f, WHITE, text);
@@ -376,7 +381,6 @@ void NetRaceHud() {
 			strcpy(text, "TAGGED THEM OUT!");
 			Centred(190.0f, 1.4f, YELLOW, text);
 		}
-		HostForceHudSide(-1);
 		float y = 70.0f;
 		int seconds = (int)left + 1;
 		(void)seconds;   // (the versus game shows no clock: the game is over when one is left, or after TAG_MINUTES)
@@ -397,10 +401,8 @@ void NetRaceHud() {
 			At(24.0f, y, 0.55f, i == mine ? YELLOW : out ? 0xFF909090 : WHITE, text);
 			y += 17.0f;
 		}
-		HostForceHudSide(0);
 		return;
 	}
-	HostForceHudSide(-1);
 	float y = 70.0f;
 	if (phase == PLAY) {
 		int lap = 0;
@@ -437,5 +439,4 @@ void NetRaceHud() {
 			At(24.0f, y, 0.55f, YELLOW, text);
 		}
 	}
-	HostForceHudSide(0);
 }

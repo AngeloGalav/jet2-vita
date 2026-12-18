@@ -693,6 +693,10 @@ void NetRivalsTick(BOOL held, unsigned elapsed, int grid) {
 			continue;
 		}
 		if (held) input->setSomeFieldToOne();
+		// The game's own racers boost without cans (CPlayer::cansGreaterOrEqual) once someone of another team has been
+		// in front of them for five seconds (lockOnFrames). On the disc's line of four nobody is; here they stand in
+		// rows through the whole count, and every row but the first boosted as the race began. The count is not theirs.
+		if (held) player->lockOnFrames = 0;
 		if (rival.taken) {   // as far as it had come
 			rival.taken = FALSE;
 			player->racePathMember->lap = rival.lap;

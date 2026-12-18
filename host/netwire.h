@@ -15,7 +15,7 @@
 namespace wire {
 
 const uint32_t MAGIC = 0x3153324A;   // "J2S1"
-const int PROTOCOL = 8;
+const int PROTOCOL = 9;
 const int DEFAULT_PORT = 52277;
 const size_t HEADER = 12, SEALED = 8 + 16, MAX_PACKET = 1200, MAX_BODY = MAX_PACKET - HEADER - SEALED;
 const size_t HELLO_SIZE = 160;       // a HELLO is padded to this, so that no answer is longer than what was asked
@@ -379,19 +379,20 @@ inline int TagPrice(int tag) { return tag < 0 || tag >= BOARD_TAGS ? 0 : 25 * (1
 inline bool OwnsTag(const Account & a, int tag, int gang) { return FreeTag(tag, gang) || (a.tags[tag >> 3] >> (tag & 7) & 1); }
 
 // ---- events ----
-// A versus game played in the world: someone starts it (/race), everyone is told and has a minute to join, those who did
+// A versus game played in the world: someone starts it (/race), everyone is told and has thirty seconds to join, those who did
 // go to its arena together, and are sent back where they were when it is over. One at a time. The server says how it
 // stands ten times a second (EVENT); a game says with its STATUS whether its player is in and how far they have come.
 enum EventPhase : uint8_t {
-	EVENT_NONE, EVENT_GATHER,   // a minute to join
+	EVENT_NONE, EVENT_GATHER,   // thirty seconds to join
 	EVENT_TRAVEL,               // the racers load the arena
 	EVENT_COUNT,                // all there: held at the start
 	EVENT_PLAY, EVENT_RESULTS
 };
 // A race: its track's mission in chapter 9 (src/JSRF/Mission/NetDoors.cpp, which has the file each is made of), the word
 // /race takes for it, its name, its laps and how many places its line has. Every race the disc has a path for: the six
-// of the versus game's City Rush (three laps, as its own missions say), the story's race down Dogenzaka Hill and the Test Runs' Jet Dashes, which
-// are run once from one end to the other.
+// of the versus game's City Rush (three laps, as its own missions say), the story's race down Dogenzaka Hill and the two of the Test Runs' Jet Dashes
+// that are a course of their own (Dogenzaka Hill's and Highway Zero's are those two tracks over again), which are run once
+// from one end to the other.
 struct Arena { int mission; const char * key, * name; int laps, grid, rivals; };   // rivals: how many of the game's own racers the track has routes for
 const Arena RACES[] = {
 	{ 82, "expo", "the Rokkaku Expo track", 3, 4, 3 },
@@ -401,10 +402,8 @@ const Arena RACES[] = {
 	{ 89, "bottom", "the Bottom point of Sewage Facility", 3, 4, 3 },
 	{ 91, "highway", "Highway Zero", 3, 4, 3 },
 	{ 92, "dogenzaka", "Dogenzaka Hill", 1, 4, 3 },
-	{ 93, "dogenzakadash", "Dogenzaka Hill (Jet Dash)", 1, 2, 0 },
 	{ 98, "kibogaoka", "Kibogaoka Hill (Jet Dash)", 1, 1, 0 },
 	{ 99, "dino", "Sky Dinosaurian Square (Jet Dash)", 1, 1, 0 },
-	{ 79, "highwaydash", "Highway Zero (Jet Dash)", 1, 2, 0 },
 };
 const int RACE_COUNT = sizeof RACES / sizeof *RACES;
 inline int RaceOfMission(int mission) {   // by the mission's number in chapter 9, or -1

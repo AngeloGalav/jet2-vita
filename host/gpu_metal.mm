@@ -26,6 +26,8 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_metal.h>
 #include <dlfcn.h>
+#include <pthread.h>
+#include <pthread/qos.h>
 #include <dxcapi.h>
 #include <spirv_cross/spirv_cross_c.h>
 #include <algorithm>
@@ -184,6 +186,15 @@ class Metal : public Device {
 	SDL_MetalView view = nullptr;
 	HWND window = nullptr;
 	id<CAMetalDrawable> drawable;   // EndFrame's, for Present
+	// Without vsync a frame does not wait for a drawable: [layer nextDrawable] gives one when the window server has
+	// let one go, which in a window is at its own pace whatever displaySyncEnabled says (200 a second, unevenly, of
+	// the 240 the game made, each tick of which is a frame: the game ran slow and stuttered). So the next drawable
+	// is asked for on a queue of its own, and a frame that finds none there is not shown.
+	dispatch_queue_t fetchQueue = nullptr;
+	std::mutex fetchLock;
+	id<CAMetalDrawable> fetched;
+	bool fetching = false;
+	uint64_t unshown = 0;   // frames that found no drawable, for the log
 	UINT outputWidth = 0, outputHeight = 0;
 	CGSize drawableSize = {};
 	bool vsync = false;
@@ -258,11 +269,10 @@ class Metal : public Device {
 	}
 
 	bool LoadDxc() {
-		wchar_t path[MAX_PATH];
-		GetModuleFileNameW(nullptr, path, MAX_PATH);
-		std::wstring folder = path;
-		folder = folder.substr(0, folder.find_last_of(L'\\') + 1);
-		dxc = dlopen(HostNativePath((folder + L"libdxcompiler.dylib").c_str()).c_str(), RTLD_NOW | RTLD_LOCAL);
+		// (beside the program itself: in Jet2.app, of a release)
+		std::string folder = HostRealExecutable();
+		folder = folder.substr(0, folder.find_last_of('/') + 1);
+		dxc = dlopen((folder + "libdxcompiler.dylib").c_str(), RTLD_NOW | RTLD_LOCAL);
 		if (!dxc) return Fail("libdxcompiler.dylib is missing beside the executable");
 		dxcCreate = (DxcCreateInstanceProc)dlsym(dxc, "DxcCreateInstance");
 		return dxcCreate != nullptr;
@@ -314,6 +324,9 @@ class Metal : public Device {
 		layer.framebufferOnly = YES;
 		layer.maximumDrawableCount = 3;
 		layer.displaySyncEnabled = vsync;
+		fetchQueue = dispatch_queue_create("jet2.drawable", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+		// (the thread that draws is the game's: of the class that has the performance cores first, whatever started the game)
+		pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 		[queue addResidencySet:layer.residencySet];
 		SizeLayer();
 
@@ -1364,11 +1377,41 @@ public:
 
 	// ---- the window ---------------------------------------------------------------------------------------------------
 
+	// The drawable to show the frame in: with vsync the next one, waited for; without, the one that was fetched since
+	// the last frame, or none
+	id<CAMetalDrawable> NextDrawable() {
+		id<CAMetalDrawable> have = nil;
+		{
+			std::lock_guard<std::mutex> lock(fetchLock);
+			have = fetched;
+			fetched = nil;
+			// (one of the size the window had before is no use)
+			if (have && (have.texture.width != (NSUInteger)drawableSize.width || have.texture.height != (NSUInteger)drawableSize.height)) have = nil;
+			if (!vsync && !fetching) {
+				fetching = true;
+				CAMetalLayer * from = layer;
+				Metal * self = this;
+				dispatch_async(fetchQueue, ^{
+					@autoreleasepool {
+						id<CAMetalDrawable> next = [from nextDrawable];
+						std::lock_guard<std::mutex> lock(self->fetchLock);
+						self->fetched = next;
+						self->fetching = false;
+					}
+				});
+			}
+		}
+		if (have) return have;
+		if (vsync) return [layer nextDrawable];
+		unshown++;
+		return nil;
+	}
+
 	void EndFrame(Texture * back, UINT pictureWidth, UINT pictureHeight) override {
 		@autoreleasepool {
 		Resolve(back);
 		EndEncoder();
-		drawable = drawableSize.width > 0 ? [layer nextDrawable] : nil;
+		drawable = drawableSize.width > 0 ? NextDrawable() : nil;
 		if (!drawable) {
 			SubmitCommands();
 			return;

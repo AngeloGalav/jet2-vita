@@ -310,11 +310,7 @@ void CTextRenderer::LayOut(char * str) {
 
 // Address: 0x0003D170
 // Status: matching
-// port: the text of a part of the HUD moves to its side in widescreen, as far as the part's own pictures, as it
-// is handed over (host/device.cpp)
-extern "C" float HostHudTextShift(float x);
 void CTextRenderer::DrawText(float x, float y, float depth, D3DCOLOR colour, float scaleX, float scaleY, char * str) {
-	x += HostHudTextShift(x);
 	this->positions[this->strIndex][0] = x;
 	this->xStart[this->strIndex] = x;
 	this->positions[this->strIndex][1] = y;
@@ -335,7 +331,6 @@ void CTextRenderer::DrawText(float x, float y, float depth, D3DCOLOR colour, flo
 // raw dword copy through the string index: VC7 then reloads the index for the
 // xStart store and loads x on the FPU first, as the original does.
 void CTextRenderer::DrawTextEx(float x, float y, float depth, D3DCOLOR colour, float scaleX, float scaleY, char * str) {
-	x += HostHudTextShift(x);
 	this->strIndex = 1;
 	this->positions[this->strIndex][0] = x;
 	this->xStart[this->strIndex] = x;

@@ -72,6 +72,8 @@ static UINT s_guestWidth = 640, s_guestHeight = 480;
 static UINT s_backWidth, s_backHeight;    // the host size of the back buffer
 static UINT s_pictureWidth, s_pictureHeight;   // the size it is shown at: smaller when supersampled (the render scale)
 static float s_wideScale = 1.0f;          // what x of clip space is multiplied by on the back buffer
+// How much wider than the 4:3 picture a wide window is on each side, on the 640x480 picture before it is narrowed
+static float HudOut() { return 320.0f * (1 - s_wideScale) / s_wideScale; }
 
 struct Target {
 	gpu::Texture * texture = nullptr;
@@ -2809,7 +2811,7 @@ static gpu::Sampler SamplerOf(int stage, bool smooth, bool hd) {
 // Where widescreen puts a draw of the 4:3 picture: in the middle, stretched across the window, or at one of its sides.
 // PLACE_EXTEND, a picture across the whole width outside play: in the middle, its outer columns drawn out over the bars
 // at the sides (PLACE_BAR_LEFT and _RIGHT), so a menu's backdrop reaches the edges while what is drawn on it lines up.
-enum Place { PLACE_MIDDLE, PLACE_STRETCH, PLACE_LEFT, PLACE_RIGHT, PLACE_EXTEND, PLACE_BAR_LEFT, PLACE_BAR_RIGHT,
+enum Place { PLACE_MIDDLE, PLACE_STRETCH, PLACE_EXTEND, PLACE_BAR_LEFT, PLACE_BAR_RIGHT,
              PLACE_UNKNOWN /* PlaceQuick: only the vertices tell */ };
 // In play, only the HUD keeps to a side (see PlaceOf).
 static const float BAR_COLUMN = 8.0f;   // the column of a picture extended over the bars, in pixels from its edge
@@ -2818,7 +2820,7 @@ static float s_placeLow, s_placeHigh, s_placeTop, s_placeBottom;   // the extent
 static float s_placeW;   // the w of the last draw placed, for a dump   // the last draw placed is 2D: in the middle, it is cut at the 4:3 picture's edges
 
 static const char * PlaceName(int place) {
-	static const char * names[] = { "middle", "stretch", "left", "right", "extend", "bar-left", "bar-right" };
+	static const char * names[] = { "middle", "stretch", "extend", "bar-left", "bar-right" };
 	return place >= 0 && place < (int)(sizeof names / sizeof *names) ? names[place] : "?";
 }
 
@@ -3285,7 +3287,7 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 	    (s_viewport.X != 0 || s_viewport.Y != 0 || s_viewport.Width < b.colour->width || s_viewport.Height < b.colour->height))
 		wide = 1.0f;
 	// x of clip space moved after the scale: the left or right edge of the 4:3 picture onto that of the window
-	float shift = wide < 1.0f && place == PLACE_LEFT ? wide - 1 : wide < 1.0f && place == PLACE_RIGHT ? 1 - wide : 0;
+	float shift = 0;
 	if (wide < 1.0f && place == PLACE_MIDDLE) shift = s_placeMove * 2.0f / b.colour->width * wide;   // a part of the title
 	// a bar: one column of pixels of the picture, a few in from its edge on that side (the outermost are often a darker
 	// border), stretched across the bar
@@ -3614,26 +3616,24 @@ template <class F> static gpu::Topology Expand(DWORD type, UINT count, std::vect
 }
 
 
-// Where widescreen puts a 2D draw. Only the HUD of play moves to the window's edges, known by the game's action that
-// draws it (HostHudSide), each part to the edge on its side of the 4:3 picture. A single quad of one colour across the width (a fade, an event scene's bars) or the
+// Where widescreen puts a 2D draw. The HUD of play is drawn from the window's edges by the game itself, each part by
+// its own draw (src/JSRF/Hud/HudEdge.hpp): to the host it is drawn past the 4:3 picture's sides, as it comes. A single
+// quad of one colour across the width (a fade, an event scene's bars) or the
 // boost's picture of the scene over the whole screen (a flat 3D quad unprojected to the viewport's corners) is
 // stretched to the window's. Everything else, menus, message boxes, text, stays 4:3 in the middle,
 // as it is drawn: what the game draws beyond the 4:3 picture's edges shows in the bars.
-extern "C" int HostHudSide(void);   // src/JSRF/Event/HostGlue.cpp
+// The HUD of play is the game's own to place (src/JSRF/Hud/HudEdge.hpp): how much wider than the 4:3 picture the
+// window is on each side, on the 640x480 picture; 0 in a menu, whose pictures stay 4:3, and on a target that is not wide.
+extern "C" float HostHudBar(void) {
+	if (s_menu || s_wideScale >= 1.0f || !CurrentTargets().colour->wide) return 0;
+	return HudOut();
+}
 
-// How far text at x on the 640x480 picture moves, handed to the text renderer by a part of the HUD (the renderer draws
-// it later, in the middle, with all the text): as far as the part's own pictures, on the picture before it is
-// narrowed. 0 for any other text.
-// HostForceHudSide(1 or -1): what is drawn until HostForceHudSide(0) goes to that side, in play or not (the hold-start-
-// to-skip prompt, src/JSRF/Event/ActMan.cpp, in the bottom right corner of the window in event scenes)
-static int s_forcedSide;
-extern "C" void HostForceHudSide(int side) { s_forcedSide = side; }
-
-extern "C" float HostHudTextShift(float x) {
-	if ((s_menu && !s_forcedSide) || s_wideScale >= 1.0f || !CurrentTargets().colour->wide) return 0;
-	int side = s_forcedSide ? s_forcedSide : HostHudSide();
-	if (side == 2) side = x < 320 ? -1 : 1;
-	return side * 320.0f * (1 - s_wideScale) / s_wideScale;
+// And whatever is on the screen, for what the port itself draws at a side of the window (the chat, the prompt to skip an
+// event scene)
+extern "C" float HostWindowBar(void) {
+	if (s_wideScale >= 1.0f || !CurrentTargets().colour->wide) return 0;
+	return HudOut();
 }
 // Where PlaceOf puts a draw of count vertices, when the state alone decides it; PLACE_UNKNOWN when it depends on where
 // the vertices are. Nearly every draw of the scene is decided here: it is in the middle whatever it covers, unless it
@@ -3652,10 +3652,7 @@ static bool TitleDraw() {
 static Place PlaceQuick(UINT count) {
 	s_placeMove = 0;
 	if (s_wideScale >= 1.0f || !count || !CurrentTargets().colour->wide) return PLACE_MIDDLE;
-	if (count <= 24 && !s_forcedSide && TitleDraw()) return PLACE_UNKNOWN;
-	int hud = s_forcedSide ? s_forcedSide : s_menu ? 0 : HostHudSide();
-	if (hud == -1 || hud == 1) return hud < 0 ? PLACE_LEFT : PLACE_RIGHT;
-	if (hud) return PLACE_UNKNOWN;
+	if (count <= 24 && TitleDraw()) return PLACE_UNKNOWN;
 	if (count > 24) return PLACE_MIDDLE;
 	if (D3D__TextureState[0][TSS_COLOROP] > 1 && s_textures[0]) {
 		// textured: stretched only as a picture of the scene over the whole target
@@ -3676,10 +3673,8 @@ static Place PlaceOf(uint16_t attributes, UINT count) {
 	s_placeLow = s_placeHigh = s_placeTop = s_placeBottom = -1;
 	s_placeMove = 0;
 	if (s_wideScale >= 1.0f || !count || !CurrentTargets().colour->wide) return PLACE_MIDDLE;
-	// the HUD keeps to its side, the rest is looked at only for a few quads: those across the screen may be stretched
-	int hud = s_forcedSide ? s_forcedSide : s_menu ? 0 : HostHudSide();
-	if (hud == -1 || hud == 1) return hud < 0 ? PLACE_LEFT : PLACE_RIGHT;
-	if (!hud && count > 24) return PLACE_MIDDLE;   // a few quads: the bars of an event scene are two in one draw
+	// what the port put at a side keeps to it; the rest is looked at only for a few quads: those across the screen may be stretched
+	if (count > 24) return PLACE_MIDDLE;   // a few quads: the bars of an event scene are two in one draw
 	UINT floats = 0;
 	int at[16];
 	for (int i = 0; i < 16; i++) {
@@ -3741,8 +3736,6 @@ static Place PlaceOf(uint16_t attributes, UINT count) {
 	s_placeTop = top;
 	s_placeBottom = bottom;
 	s_placeW = first;
-	// a part of the HUD that goes to the side it is drawn on
-	if (hud) return (low + high) * 0.5f < target.width * 0.5f ? PLACE_LEFT : PLACE_RIGHT;
 	if (count <= 24 && TitleDraw() && (high <= 0 || low >= target.width)) {
 		float bar = target.width * 0.5f * (1 / s_wideScale - 1);   // a side bar's width, in the target's pixels
 		s_placeMove = (high <= 0 ? high : low - target.width) * bar / (TITLE_OUT * target.width / 640.0f);

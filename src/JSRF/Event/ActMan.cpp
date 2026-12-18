@@ -56,7 +56,7 @@ void DrawDebugExtras_MAYBE();
 // "Hold START to skip" just left of it. The words are given to the text renderer before the frame is drawn (it draws
 // its text with the frame), the ring is drawn over the frame.
 extern "C" float HostSkipPrompt(float * fill);
-extern "C" void HostForceHudSide(int side);   // host/device.cpp: 1 puts what is drawn at the window's right edge
+float HudWindowDx(int side);   // Hud/HudEdge.hpp: how far out the window's edge on that side is from the 4:3 picture's
 void drawText(float x, float y, float z, D3DCOLOR colour, float scaleX, float scaleY, char * str);
 float TextStringWidth(float scaleFactor, char * text);
 struct SkipVertex { float x, y, z, rhw; D3DCOLOR colour; };
@@ -68,10 +68,9 @@ static void SkipPromptText() {
 	if (alpha <= 0.0f) return;
 	DWORD colour = ((DWORD)(alpha * 255.0f) << 24) | 0xFFFFFF;
 	static char label[] = "Hold START to skip";
-	HostForceHudSide(1);
-	drawText(SKIP_X - SKIP_OUTER - 6.0f - TextStringWidth(0.6f, label), SKIP_Y - 9.0f, 1.1f, colour, 0.6f, 0.6f, label);
-	drawText(SKIP_X - 12.0f, SKIP_Y - 5.0f, 1.1f, colour, 0.35f, 0.35f, "START");
-	HostForceHudSide(0);
+	float right = HudWindowDx(1);   // from the window's right edge
+	drawText(right + SKIP_X - SKIP_OUTER - 6.0f - TextStringWidth(0.6f, label), SKIP_Y - 9.0f, 1.1f, colour, 0.6f, 0.6f, label);
+	drawText(right + SKIP_X - 12.0f, SKIP_Y - 5.0f, 1.1f, colour, 0.35f, 0.35f, "START");
 }
 
 // port: the free camera was just turned on or off (host/input.cpp)
@@ -102,7 +101,7 @@ static void NetChatText() {
 		drawText(x, 452.0f, 1.1f, 0xFFFFFFFF, 0.5f, 0.5f, label);
 		drawText(x + labelWidth + gap, 452.0f, 1.1f, 0xFFFFA000, 0.5f, 0.5f, text);
 	}
-	HostForceHudSide(-1);
+	float left = HudWindowDx(-1);   // the chat is from the window's left edge
 	for (int line = 0; line < 8 && y > 200.0f; line++) {
 		int got = HostNetChatLine(line, text, sizeof text, &alpha);
 		if (!got) {
@@ -141,29 +140,30 @@ static void NetChatText() {
 			if (last > 0) rows[count - 1][last - 1] = 0;
 		}
 		for (int row = count - 1; row >= 0; row--) {
-			drawText(24.0f, y, 1.1f, colour, 0.5f, 0.5f, rows[row]);
+			drawText(left + 24.0f, y, 1.1f, colour, 0.5f, 0.5f, rows[row]);
 			y -= 17.0f;
 		}
 	}
-	HostForceHudSide(0);
 }
 
 // port: how much of the online world each gang holds (Hud/GangWar.cpp)
 void NetGangHud();
 void NetRaceHud();   // the online world's race (Mission/NetRace.cpp)
+void MenuKeyHints();   // the keys of a menu, for a player on the keyboard (Menu/MenuKeys.cpp)
 
 // An arc of the ring from `from` to `to` (0 to 1 round from the top, clockwise), drawn both ways round so neither
 // winding is culled
 static void SkipArc(float from, float to, D3DCOLOR colour) {
 	SkipVertex v[2 * 64 + 2];
+	const float x = SKIP_X + HudWindowDx(1);   // from the window's right edge
 	int segments = (int)((to - from) * 64.0f + 0.999f);
 	if (segments < 1) return;
 	for (int side = 0; side < 2; side++) {
 		for (int i = 0; i <= segments; i++) {
 			float a = (from + (to - from) * i / segments) * 6.2831853f - 1.5707963f;
 			float c = cosf(a), s = sinf(a);
-			SkipVertex outer = { SKIP_X + c * SKIP_OUTER, SKIP_Y + s * SKIP_OUTER, 0.0f, 1.0f, colour };
-			SkipVertex inner = { SKIP_X + c * SKIP_INNER, SKIP_Y + s * SKIP_INNER, 0.0f, 1.0f, colour };
+			SkipVertex outer = { x + c * SKIP_OUTER, SKIP_Y + s * SKIP_OUTER, 0.0f, 1.0f, colour };
+			SkipVertex inner = { x + c * SKIP_INNER, SKIP_Y + s * SKIP_INNER, 0.0f, 1.0f, colour };
 			v[2 * i + side] = outer;
 			v[2 * i + 1 - side] = inner;
 		}
@@ -188,10 +188,8 @@ static void SkipPromptRing() {
 	g_pMGameGLInterface->SetBlendFunc(0x302, 0x303);
 	g_pMGameGLInterface->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_DIFFUSE, sizeof(SkipVertex));
 	DWORD a = (DWORD)(alpha * 255.0f);
-	HostForceHudSide(1);
 	SkipArc(0.0f, 1.0f, ((a * 0x50 / 255) << 24) | 0x000000);
 	SkipArc(0.0f, fill, (a << 24) | 0xFFFFFF);
-	HostForceHudSide(0);
 }
 
 // Address: 0x00012210
@@ -1087,6 +1085,7 @@ void CActMan::draw() {
 		NetChatText();
 		NetGangHud();
 		NetRaceHud();
+		MenuKeyHints();
 		this->drawSub();
 		SkipPromptRing();
 	}

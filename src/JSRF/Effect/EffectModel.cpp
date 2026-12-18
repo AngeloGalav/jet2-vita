@@ -11,10 +11,14 @@ creator it is done, 5 waits for the delay, 6 fades out, 7 deletes the action.
 
 Data: 0x0021FDA8-0x0021FDC7 (the tables of the states), 0x0021FDD0-0x0021FEBF
 (the places that the draw adds when the camera mode 0xC is not 0; 20 vectors).
+
+Not the disc's: on a window wider than 4:3 this part is drawn from the window's edge on its side (HudEdge.hpp), where
+the host looked for it among the draws and moved it.
 */
 
 #include "../Menu/CClearScreen.hpp" // CMissionWindow, and EffectModel.hpp
 #include "../Menu/CMissionMenu.hpp"
+#include "../Hud/HudEdge.hpp"
 #include "../Files/Files.hpp"
 #include "LightStack.hpp"
 #include "../Core/TickRate.hpp"
@@ -213,6 +217,8 @@ void CEffectModel::DrawListDefault(unsigned phase) {
 			g_lightStack.ApplyPartLights(FALSE);
 		}
 		SetTranslateTransformedCoord(&this->position.x);
+		// port: the two beside the cans, of the mission's window (its parts 7 and 8), are the right side's of the HUD
+		if (this->kind == 8 || this->kind == 9) HudTranslate(HudDx(1), this->position.z);
 		if (this->flags & 0x80000000) {
 			TranslateY(8.0f);
 		}

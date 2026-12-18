@@ -808,7 +808,7 @@ void Poll() {
 		if (s_lookupDone) {
 			if (!s_lookupOk) {
 				s_lookupDone = false;
-				if (!s_again) { Fail("The server's address could not be found: " + ServerText()); return; }
+				if (!s_again) { Fail("The server could not be found. Check your connection."); return; }
 			} else {
 				s_server = s_lookupAddress;
 			}
@@ -827,7 +827,7 @@ void Poll() {
 				SendJoin();
 			}
 		}
-		if (!s_again && now - s_began > 10) Fail("No answer from the server (" + ServerText() + ").");
+		if (!s_again && now - s_began > 10) Fail("No answer from the server.");
 		if (s_again && now - s_began > 20) Begin();   // (and again, until it answers or the player leaves)
 		return;
 	}

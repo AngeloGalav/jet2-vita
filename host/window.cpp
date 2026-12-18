@@ -7,6 +7,7 @@
 #include <vector>
 #include <string>
 #include "host.h"
+#include "modes.h"
 #ifdef _WIN32
 #include <dxgi1_6.h>
 #include "gpu.h"
@@ -27,7 +28,6 @@ void HostMonitorSize(int & width, int & height);
 // system for:
 #ifndef _WIN32
 bool HostWindowRoom(int & width, int & height);                    // the largest picture a window on the desktop holds
-void HostDisplayModes(std::vector<std::pair<int, int>> & modes);   // the sizes the monitor can show, 640x480 and up
 #endif
 
 #ifdef _WIN32
@@ -265,6 +265,16 @@ static void ReadOptions() {
 		if (g_options.width <= 0 || g_options.height <= 0) g_options.width = 640, g_options.height = 480;
 #endif
 	}
+#ifdef __APPLE__
+	// a fullscreen picture of the whole of a MacBook's screen, as the desktop's size once was here and one of its
+	// modes is, is the size of what a window has of it: nothing is shown in the strip beside the notch
+	{
+		void HostMonitorPanel(int & width, int & height);
+		int pw, ph;
+		HostMonitorPanel(pw, ph);
+		if (g_options.fullscreen && g_options.width == pw && g_options.height == ph) HostMonitorSize(g_options.width, g_options.height);
+	}
+#endif
 	g_options.drawDistance = std::clamp(g_options.drawDistance, 5000, 10000);
 	g_options.objectDistance = std::clamp(g_options.objectDistance, 500, 10000);
 	g_options.anisotropy = std::clamp(g_options.anisotropy, 1, 16);
@@ -437,25 +447,21 @@ void HostSaveDisplayOptions() {
 }
 
 extern "C" void HostCycleResolution(int direction) {
-	std::vector<std::pair<int, int>> modes;
+	// the common resolutions that fit the monitor, and its own (modes.h)
 #ifdef _WIN32
-	DEVMODEA mode = { sizeof mode };
-	for (DWORD i = 0; EnumDisplaySettingsA(nullptr, i, &mode); i++) {
-		if (mode.dmPelsWidth >= 640 && mode.dmPelsHeight >= 480)
-			modes.push_back({ (int)mode.dmPelsWidth, (int)mode.dmPelsHeight });
-	}
+	RECT monitor = MonitorRect();
+	int desktopWidth = monitor.right - monitor.left, desktopHeight = monitor.bottom - monitor.top;
 #else
-	HostDisplayModes(modes);
+	int desktopWidth, desktopHeight;
+	HostMonitorSize(desktopWidth, desktopHeight);
 #endif
-	if (modes.empty()) return;
-	std::sort(modes.begin(), modes.end());
-	modes.erase(std::unique(modes.begin(), modes.end()), modes.end());
+	std::vector<std::pair<int, int>> list = modes::List(desktopWidth, desktopHeight);
 	int current = 0;
-	for (int i = 0; i < (int)modes.size(); i++) {
-		if (modes[i].first == g_options.width && modes[i].second == g_options.height) current = i;
+	for (int i = 0; i < (int)list.size(); i++) {
+		if (list[i].first == g_options.width && list[i].second == g_options.height) current = i;
 	}
-	current = (current + (direction < 0 ? (int)modes.size() - 1 : 1)) % (int)modes.size();
-	HostApplyDisplaySettings(modes[current].first, modes[current].second, g_options.fullscreen);
+	current = (current + (direction < 0 ? (int)list.size() - 1 : 1)) % (int)list.size();
+	HostApplyDisplaySettings(list[current].first, list[current].second, g_options.fullscreen);
 }
 
 extern "C" void HostToggleFullscreen() {

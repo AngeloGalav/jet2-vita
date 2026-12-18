@@ -39,8 +39,7 @@ static const UINT CHAPTER = 9, GARAGE = 0, SHOWA_PARK = 81, EXPO_TRACK = 82, SEW
 // own Dogenzaka Hill for the story's race down it (its file has the race's line and path), and the Test Runs' Jet Dashes
 static const struct { UINT mission, chapter, versus; } s_arenas[] = {
 	{ SHOWA_PARK, 24, 0 }, { RADEN_PARK, 24, 10 }, { TSUZURA_PARK, 24, 20 }, { EXPO_TRACK, 20, 10 }, { SEWAGE_TRACK, 20, 20 },
-	{ 87, 20, 0 }, { 88, 20, 30 }, { 89, 20, 40 }, { 91, 20, 50 }, { 92, 9, 21 }, { 93, 32, 12 }, { 98, 32, 22 }, { 99, 32, 31 },
-	{ 79, 32, 33 },
+	{ 87, 20, 0 }, { 88, 20, 30 }, { 89, 20, 40 }, { 91, 20, 50 }, { 92, 9, 21 }, { 98, 32, 22 }, { 99, 32, 31 },
 };
 extern "C" int HostNetTrack(int mission);   // host/online.cpp
 

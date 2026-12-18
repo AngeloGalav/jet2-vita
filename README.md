@@ -27,7 +27,7 @@ https://github.com/user-attachments/assets/c224a427-4835-4aa4-8990-719c1f141d5b
 ## Play
 
 1. Download your system's archive from [Releases](https://github.com/2Jet2Set/Jet2/releases) and unpack it.
-2. Open **launcher** and give it your Jet Set Radio Future ISO.
+2. Open **launcher** (**Jet2** on a Mac) and give it your Jet Set Radio Future ISO.
 3. Press **Play**.
 
 **macOS:** the first time, open **System Settings → Privacy & Security** and press **Open Anyway** beside Jet2.
@@ -48,7 +48,7 @@ Put `.mp3`, `.flac` or `.wav` files in `custom/music`. **N** or a click of the r
 **Online** on the title screen. **T** opens the chat.
 
 - **/race** or **/race highway**: a race. **/tag**: a Tagger's Tag where you stand. **J** or **D-pad down** joins.
-- **/bet 100** before an event starts, **/bet** to match. Best bettor takes the pot.
+- **/bet AMOUNT** before an event starts (any amount you have), **/bet** to match. Best bettor takes the pot.
 - Cash buys characters and graffiti.
 
 

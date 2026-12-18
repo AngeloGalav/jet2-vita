@@ -17,40 +17,21 @@ extern "C" int HostCurrentDrawAction(void ** vtable) {
 	return draw ? (int)draw->m_ActID : -1;
 }
 
-// Widescreen's HUD (host/device.cpp): the side of the window that what the action being drawn draws keeps to. Only
-// the HUD of play moves: to the left edge the trick names, the count of tricks, the combo's multiplication and the
-// score; to the right edge the health gauge, the cans with their boost mark, the counts under them and the speed gauge.
-// -1 left, 1 right, 2 the side it is drawn on (the counter that the windows of both sides use), 0 everything else,
-// which stays 4:3. Nothing moves with a second player's camera: each player's HUD is in their own part of the screen.
-// Known by the class's name, once a vtable.
-#include <typeinfo>
-#include <string.h>
-#include <unordered_map>
-extern "C" int HostHudSide(void) {
-	CActBase * draw = g_hostDrawAction;
-	if (!draw || !g_lpActMan) return 0;
+// Widescreen's HUD (Hud/HudEdge.hpp): how far a part of the HUD of play is drawn from where the disc has it, to its
+// side of the window (-1 left, 1 right). The host says how much wider than the 4:3 picture the window is on each
+// side, on the 640x480 picture, and nothing in a menu or on a target that is not the window's.
+#include "../Hud/HudEdge.hpp"
+extern "C" float HostHudBar(void);   // host/device.cpp
+extern "C" float HostWindowBar(void);
+float HudWindowDx(int side) { return (float)side * HostWindowBar(); }
+float HudDx(int side) {
+	float bar = HostHudBar();
+	if (bar <= 0.0f || !g_lpActMan) return 0.0f;
 	int cameras = 0;
 	for (int id = 0x4C; id <= 0x4F; id++)   // eACTID_PLAYERCAMERA_MIN to _MAX
 		if (g_lpActMan->GetAction((eACTID)id)) cameras++;
-	if (cameras > 1) return 0;
-	// an effect model of the window's own (its parts 7 and 8, beside the cans) goes with the cans; one elsewhere stays
-	if (!strcmp(typeid(*draw).name(), "struct CEffectModel"))
-		return draw->m_lpParent && !strcmp(typeid(*draw->m_lpParent).name(), "struct CMissionWindow") ? 1 : 0;
-	static std::unordered_map<void *, int> known;
-	void * vtable = *(void **)draw;
-	auto it = known.find(vtable);
-	if (it != known.end()) return it->second;
-	static const struct { const char * name; int side; } hud[] = {
-		{ "struct CTrickName", -1 }, { "struct CNumberCounter", -1 }, { "struct CCounterWindow", -1 }, { "struct CScoreCounter", -1 },
-		{ "struct CFillBar", 1 }, { "struct CTickGauge", 1 }, { "struct CCanCounter", 1 }, { "struct CEntryPictures", 1 },
-		{ "struct CNumberPair", 1 }, { "struct CSlotGlyphs_MAYBE", 1 }, { "struct CSummaryGlyphs_MAYBE", 1 },
-		{ "struct CDigitCounter", 2 },
-	};
-	const char * name = typeid(*draw).name();
-	int side = 0;
-	for (auto & h : hud) if (!strcmp(name, h.name)) side = h.side;
-	known[vtable] = side;
-	return side;
+	if (cameras > 1) return 0.0f;
+	return (float)side * (bar + (bar < HUD_NEARER ? bar : HUD_NEARER));
 }
 
 // The action whose draw list is being drawn, or 0: what tells one draw of a model from another's (host/device.cpp, DLAA)
