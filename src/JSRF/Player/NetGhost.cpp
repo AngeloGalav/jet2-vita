@@ -204,6 +204,15 @@ static void FillPose(Motion * pose, const NetGhostState & state) {
 	}
 }
 
+// The pose of one who sent none (a bot that stands, tools/netbots.cpp --crowd): the character's own dance, the one of a
+// player who has stood a long time (state 3, animation 0xDA), round and round at its 30 frames a second, each from its
+// own frame. FALSE if the character has none
+static BOOL DancePose(ProgressMesh * meshes, Motion * pose, Motion * dance, int i) {
+	if (dance == NULL || dance->frames < 2) return FALSE;
+	PoseTreeAtTime(meshes, pose, 0, dance, (float)fmod(GetTickCount() * 0.03 + i * 37.0, (double)(dance->frames - 1)));
+	return TRUE;
+}
+
 // The stand-in's tick, in place of CPlayer::Exec1Default
 void NetGhostPose(CPlayer * player) {
 	for (int i = 0; i < GHOSTS; i++) {
@@ -226,7 +235,8 @@ void NetGhostPose(CPlayer * player) {
 			if (g.pose != NULL) PoseTreeAtTime(player->currentPlayerFiles[0]->meshes, g.pose, 0, player->pose, 0.0f);
 		}
 		if (g.pose != NULL) {
-			FillPose(g.pose, g.state);
+			if (g.state.bones > 0 || !DancePose(player->currentPlayerFiles[0]->meshes, g.pose, player->animationFiles[g_playerAnimEntries[0xDA].fileIndex], i))
+				FillPose(g.pose, g.state);
 			player->SetEventPose(g.pose, 0.0f, 0.0f);
 			player->requestedAnimation = player->eventAnimation;
 			player->UpdatePose();
@@ -292,7 +302,7 @@ void NetGhostNameplate(CPlayer * player) {
 		}
 }
 
-// The players shown as plain models: a bot, or a player for whom the game had no slot left. Each is the character's
+// The players shown as plain models: one, player or bot, for whom the game had no slot left. Each is the character's
 // models (the files NetGhostsTick has read) in the pose its game sent, put where it is, and no more: no collision, no
 // lock-on point, no hair or cloth. They are drawn from this game's own player's draw list (CPlayer::DrawListDefault,
 // pass 5, which is always there in play), in the view of its camera, the way CPlayer::DrawPlayer draws a player's body
@@ -313,14 +323,8 @@ void NetGhostPlainModels(CPlayer * player) {
 			if (g.plainPose == NULL) continue;
 			PoseTreeAtTime(body->meshes, g.plainPose, 0, base, 0.0f);
 		}
-		if (g.state.bones > 0) FillPose(g.plainPose, g.state);
-		else {
-			// no pose sent (a bot that stands, tools/netbots.cpp --crowd): the character's own dance, the one of a
-			// player who has stood a long time (state 3), round and round at its 30 frames a second, each from its own frame
-			Motion * dance = (Motion *)FileGet(eFILETYPE_PLAYER, g.character, 4, g_playerAnimEntries[0xDA].fileIndex);
-			if (dance != NULL && dance->frames > 1)
-				PoseTreeAtTime(body->meshes, g.plainPose, 0, dance, (float)fmod(GetTickCount() * 0.03 + i * 37.0, (double)(dance->frames - 1)));
-		}
+		if (g.state.bones > 0 || !DancePose(body->meshes, g.plainPose, (Motion *)FileGet(eFILETYPE_PLAYER, g.character, 4, g_playerAnimEntries[0xDA].fileIndex), i))
+			FillPose(g.plainPose, g.state);
 		PushMatrix();
 		SetTranslateTransformedCoord(g.state.position);
 		RotateX(g.state.angles[0]);

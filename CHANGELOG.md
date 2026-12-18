@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.9.9 (2026-12-18)
+
+- **Online:** a bot that stands still does its own character's dance.
+
 ## v0.9.8 (2026-12-18)
 
 - **Hide the HUD:** H hides the names over other players, a second press hides the HUD instead, a third hides both, and a fourth brings it all back.
