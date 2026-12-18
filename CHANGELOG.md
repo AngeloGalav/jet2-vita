@@ -14,6 +14,7 @@
 - **Your gang is for good:** a character picks its gang once, when it is made, and goes straight into the world as that gang's own skater. The skater select comes once you have bought another.
 - **Blank walls:** a wall nobody has sprayed online is bare, without the story's rival graffiti on it. 
 - **No saving online:** Save does nothing in the online world, so it cannot overwrite your story saves. Your cash, characters, graffiti and gang are kept by the server.
+- **Fixed:** in an online City Rush, anyone in third place or lower got Invincibility from every item box. Each place now has its own mix of items, as in a four-player VS race.
 - **Cans are shared:** a can someone picks up is gone for everyone until it comes back.
 - **During an event** the world's graffiti cannot be sprayed and the gang war, cash and reputation are hidden.
 - **Lock-on with free look** locks on to what you are looking at.

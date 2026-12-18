@@ -239,6 +239,16 @@ void NetDoorsMission(MissionBin * bin, UINT missionId) {
 		bin->multipleControllers = FALSE;
 		bin->professorKMode = 1;
 		memset(bin->pad_0x24, 0, sizeof bin->pad_0x24);
+		// The items of a City Rush are by the racer's place, from its file (CPlayer::rollVsItem): eight weights for each
+		// of four places. The disc has a file for two, for three and for four players, and an arena is made of the two
+		// players' one, which has none for the third and the fourth: they had Invincibility every time. A race of the
+		// world has any number, so it has the four players' (mssn2002, the same on every track), whose every place has its own.
+		if (s_arenas[arena].chapter == 20) {
+			static const BYTE items[4][8] = {   // crosshair, invincibility, mine, bomb, three bombs, invisible, a can, twenty cans
+				{ 0, 0, 15, 25, 0, 30, 30, 0 }, { 0, 25, 10, 25, 10, 15, 0, 15 }, { 0, 35, 10, 20, 10, 0, 0, 25 }, { 0, 40, 0, 10, 10, 0, 0, 40 },
+			};
+			memcpy(bin->playerItemWeights, items, sizeof items);
+		}
 		HostLog("doors: mission 9,%u is the arena of %u,%u", NumberOf(missionId), s_arenas[arena].chapter, s_arenas[arena].versus);
 	} else if (IsGarage(missionId) && bin->coordinates.offset.p != s_places && bin->coordinates.count == 18) {
 		// coming back: skating in through the three openings
