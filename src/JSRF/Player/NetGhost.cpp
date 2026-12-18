@@ -313,7 +313,14 @@ void NetGhostPlainModels(CPlayer * player) {
 			if (g.plainPose == NULL) continue;
 			PoseTreeAtTime(body->meshes, g.plainPose, 0, base, 0.0f);
 		}
-		FillPose(g.plainPose, g.state);
+		if (g.state.bones > 0) FillPose(g.plainPose, g.state);
+		else {
+			// no pose sent (a bot that stands, tools/netbots.cpp --crowd): the character's own dance, the one of a
+			// player who has stood a long time (state 3), round and round at its 30 frames a second, each from its own frame
+			Motion * dance = (Motion *)FileGet(eFILETYPE_PLAYER, g.character, 4, g_playerAnimEntries[0xDA].fileIndex);
+			if (dance != NULL && dance->frames > 1)
+				PoseTreeAtTime(body->meshes, g.plainPose, 0, dance, (float)fmod(GetTickCount() * 0.03 + i * 37.0, (double)(dance->frames - 1)));
+		}
 		PushMatrix();
 		SetTranslateTransformedCoord(g.state.position);
 		RotateX(g.state.angles[0]);
