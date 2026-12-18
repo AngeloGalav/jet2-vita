@@ -751,6 +751,16 @@ void Receive(double now) {
 			std::vector<int> guests;
 			for (int n = r.u8(); n > 0 && r.ok; n--) guests.push_back(r.u8());
 			if (!r.ok || phase > EVENT_RESULTS || race >= (int)(sizeof RACES / sizeof *RACES) || kind > EVENT_TAG || mission > 99) break;
+			// One who is out of a Tagger's Tag is out of the event, a moment after they fell: they go back to the world
+			// (Mission/NetRace.cpp) and do not wait for the others. The server keeps their place in it, and their bet.
+			{
+				static int outId = -1;
+				static double outAt;
+				if (kind == EVENT_TAG && phase >= EVENT_PLAY && me >= 0 && (racers[me].flags & RACER_OUT)) {
+					if (outId != id) outId = id, outAt = now;
+					if (now - outAt >= 3.0) me = -1;
+				}
+			}
 			// (the earliest end heard of a phase is the one that was the least on its way)
 			if (phase == s_event.phase && id == s_event.id && phase != EVENT_PLAY) until = std::min(until, s_event.until);
 			if (phase != s_event.phase) Log("the event is in phase %d, this player %s", phase, me < 0 ? "not in it" : "in it");
