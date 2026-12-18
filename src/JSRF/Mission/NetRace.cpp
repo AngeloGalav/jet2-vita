@@ -24,7 +24,9 @@ extern "C" int  HostNetState(void);   // host/online.cpp, as the rest
 extern "C" int  HostNetEvent(int * mission, float * left, int * racers, int * me);
 extern "C" int  HostNetEventGrid(void);
 extern "C" int  HostNetEventKind(void);        // 0 a race, 1 a Tagger's Tag
-extern "C" int  HostNetTagMine(int * tags, int * tagged, int * safe);
+extern "C" int  HostNetTagMine(int * outs, int * left, int * out);
+extern "C" int  HostNetTagRacer(int index, int * left, int * out);
+void NetHudBar(float x, float y, float width, float height, float part, DWORD colour);   // Hud/GangWar.cpp
 extern "C" int  HostNetEventBet(int * stake, int * bets, int * mine);
 extern "C" int  HostNetEventLaps(void);
 extern "C" int  HostNetTrack(int mission);
@@ -40,7 +42,9 @@ extern void HostLog(const char * format, ...);
 float TextStringWidth(float scaleFactor, char * text);
 
 static struct { BOOL away, placing; UINT mission; float at[3]; int angle; int to; BOOL there; } s_back;   // where this player was, and where they went
-static struct { int tags, tagged; double tagAt, taggedAt; } s_tag;   // a Tagger's Tag: this player's count, and when it last went up
+// A Tagger's Tag: how many this player put out and when the last, what their back had left, when it was last sprayed
+// and when the player last said so, and whether they are out
+static struct { int outs, left, out; double outAt, hitAt, voiceAt; } s_tag;
 static double s_go;        // the clock at the start
 static unsigned s_time;    // this player's, once done
 
@@ -110,24 +114,40 @@ static void TestRacer(CMission * running, CPlayerInput * input, CPlayer * me) {
 
 // A Tagger's Tag, each tick of it in its stage: nobody is held; everyone has cans to begin with, and one who was tagged
 // is told so by the count the server keeps (the game's own of a hit: the voice, the flash, and no harm)
-static void TagTick(CPlayer * me, int phase, float left) {
-	int tags = 0, tagged = 0, safe = 0;
-	HostNetTagMine(&tags, &tagged, &safe);
+static void TagTick(CPlayer * me, int phase, float left, UINT mission, int at) {
+	int outs = 0, mine = 1000, out = 0;
+	HostNetTagMine(&outs, &mine, &out);
+	double now = HostGameSeconds();
 	if (phase <= COUNT) {
-		s_go = HostGameSeconds() + left;
-		s_tag.tags = s_tag.tagged = 0;
-		s_tag.tagAt = s_tag.taggedAt = 0.0;
+		s_go = now + left;
+		s_tag.outs = s_tag.out = 0;
+		s_tag.left = 1000;
+		s_tag.outAt = s_tag.hitAt = s_tag.voiceAt = 0.0;
 		if (me->cans < 10) me->cans = 10;
 		return;
 	}
-	if (phase != PLAY) return;
-	if (tags > s_tag.tags) s_tag.tagAt = HostGameSeconds();
-	if (tagged > s_tag.tagged) {
-		s_tag.taggedAt = HostGameSeconds();
-		me->dealDamage_MAYBE(0, 1, 1, 0);
-		HostLog("tag: this player was tagged, %d times now", tagged);
+	if (phase != PLAY && phase != RESULTS) return;   // (the last one out is told so with the results)
+	if (outs > s_tag.outs) s_tag.outAt = now;
+	if (mine < s_tag.left) {   // being sprayed: the voice of it as each spray begins
+		if (now - s_tag.hitAt > 1.0 && !out) me->PlayReactionVoice1();
+		s_tag.hitAt = now;
 	}
-	s_tag.tags = tags, s_tag.tagged = tagged;
+	if (out) {
+		// out, as the versus game has it: down until the game is over, and then the stage is come into again
+		CPlayerInput * input = Input();
+		if (!s_tag.out) HostLog("tag: this player is out");
+		if (input != NULL && me->movementState != MOVESTATE_DEAD) input->state = 11;
+		if (!s_back.away) {
+			s_back.mission = mission;
+			s_back.at[0] = me->position.x, s_back.at[1] = me->position.y, s_back.at[2] = me->position.z;
+			s_back.angle = (int)me->angleY;
+			s_back.away = TRUE;
+			s_back.placing = FALSE;
+			s_back.to = at;
+			s_back.there = TRUE;
+		}
+	}
+	s_tag.outs = outs, s_tag.left = mine, s_tag.out = out;
 }
 
 // Each tick of play in a stage of the world (NetDoorsExit): the number of the mission to go to, or -1
@@ -153,7 +173,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 	BOOL racing = mine >= 0 && phase >= TRAVEL;
 	BOOL tag = phase != NONE && HostNetEventKind() == 1;
 	// (the Garage is one place, whichever of its missions the game is in: Player/NetGhost.cpp)
-	int at = tag && (mission == 94 || mission == 95 || mission == 97) ? 0 : (int)mission;
+	int at = (tag || (s_back.away && s_back.to == 0)) && (mission == 94 || mission == 95 || mission == 97) ? 0 : (int)mission;
 	if (tag) {
 		if (racing && phase <= COUNT && at != track) {
 			if (!s_back.away) {
@@ -170,7 +190,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 			return track;
 		}
 		if (racing && at == track) {
-			TagTick(me, phase, left);
+			TagTick(me, phase, left, mission, at);
 			return -1;
 		}
 	}
@@ -190,7 +210,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 			HostLog("race: to the track, place %d", *place);
 			return track;
 		}
-		if (s_back.away && !racing && (HostNetTrack((int)mission) || (int)mission == s_back.to)) {
+		if (s_back.away && !racing && (HostNetTrack((int)mission) || at == s_back.to)) {
 			// (another event has begun already)
 		} else {
 			return -1;
@@ -277,14 +297,14 @@ void NetRaceHud() {
 		Centred(150.0f, 3.0f, YELLOW, text);
 	}
 	if (tag) {
-		// the time left and everyone's tags, the most first; and what just happened to this player
+		// the time left, and what everyone's back has left, the best first; and what just happened to this player
 		double now = HostGameSeconds();
-		if (phase == PLAY && s_tag.taggedAt != 0.0 && now - s_tag.taggedAt < 1.5) {
-			strcpy(text, "TAGGED!");
+		if (s_tag.out) {
+			strcpy(text, "TAGGED OUT!");
 			Centred(190.0f, 1.6f, 0xFFFF5040, text);
-		} else if (phase == PLAY && s_tag.tagAt != 0.0 && now - s_tag.tagAt < 1.5) {
-			strcpy(text, "TAG!");
-			Centred(190.0f, 1.6f, YELLOW, text);
+		} else if (phase == PLAY && s_tag.outAt != 0.0 && now - s_tag.outAt < 2.0) {
+			strcpy(text, "TAGGED THEM OUT!");
+			Centred(190.0f, 1.4f, YELLOW, text);
 		}
 		HostForceHudSide(-1);
 		float y = 70.0f;
@@ -298,9 +318,16 @@ void NetRaceHud() {
 			unsigned time = 0;
 			if (i >= 8 && i != mine) continue;   // (the first eight, and this player wherever they stand)
 			if (!HostNetEventRacer(i, name, sizeof name, &tags, &time)) break;
-			sprintf(text, "%d  %s  %d", i + 1, name, tags);
-			At(24.0f, y, 0.55f, i == mine ? YELLOW : WHITE, text);
+			int part = 1000, out = 0;
+			HostNetTagRacer(i, &part, &out);
+			if (out) sprintf(text, "%d  %s  OUT", i + 1, name);
+			else sprintf(text, "%d  %s", i + 1, name);
+			At(24.0f, y, 0.55f, i == mine ? YELLOW : out ? 0xFF909090 : WHITE, text);
 			y += 17.0f;
+			if (!out) {
+				NetHudBar(40.0f, y, 150.0f, 7.0f, part / 1000.0f, part <= 300 ? 0xFFFF5040 : i == mine ? 0xFFFFD020 : 0xFFE0E0E0);
+				y += 13.0f;
+			}
 		}
 		HostForceHudSide(0);
 		return;

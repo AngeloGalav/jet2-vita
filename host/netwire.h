@@ -15,7 +15,7 @@
 namespace wire {
 
 const uint32_t MAGIC = 0x3153324A;   // "J2S1"
-const int PROTOCOL = 7;
+const int PROTOCOL = 8;
 const int DEFAULT_PORT = 52277;
 const size_t HEADER = 12, SEALED = 8 + 16, MAX_PACKET = 1200, MAX_BODY = MAX_PACKET - HEADER - SEALED;
 const size_t HELLO_SIZE = 160;       // a HELLO is padded to this, so that no answer is longer than what was asked
@@ -102,8 +102,8 @@ const int RIVAL_FILL = 4, RIVALS_MOST = 28;
 // pickups and its own bombs: one tells what became of its own, the server tells the others of the place, and each of
 // them does the same to its own. kind 1: a pickup taken (a: the mission's list, b: which of it). 2: a bomb or a mine
 // went off at a place; victim is the slot of the player it went off at, 0 for nobody. 3: a mine was laid at a place.
-// 4: a Tagger's Tag (below): the player sprayed the tag on the back of another, victim, which the server counts and
-// tells nobody of.
+// 4: a Tagger's Tag (below): the player sprayed the tag on the back of another, victim: at[0] frames of paint, of the
+// at[1] that back takes in all. The server keeps what each back has left, and tells everyone with the event.
 // 5: the player buys something with their cash (below): a is what kind of thing, b which.
 enum { ITEM_TAKEN = 1, ITEM_BLAST, ITEM_MINE, ITEM_TAGGED, ITEM_BUY };
 struct Item { uint8_t kind, a, b, victim; float at[3]; };
@@ -396,13 +396,15 @@ inline int RaceOfMission(int mission) {   // by the mission's number in chapter 
 		if (RACES[i].mission == mission) return i;
 	return -1;
 }
-// A Tagger's Tag (/tag) is played in any stage of the world, the one its starter is in: whoever joined comes there, and
-// for three minutes each has a tag on their back for the others to spray, as in the versus game. A back sprayed full is
-// a point, counted by the server (ITEM_TAGGED), and its player cannot be tagged again for TAG_SAFE seconds. Of a
-// racer then: lap is the tags they made, section how often they were tagged, RACER_SAFE that they cannot be now.
+// A Tagger's Tag (/tag) is the versus game's, played in any stage of the world, the one its starter is in: whoever
+// joined comes there, and each has a tag on their back for the others to spray. A back has as many frames of paint
+// to take as its character has in the versus game, whoever sprays it (the server keeps the count: ITEM_TAGGED), and
+// its player is out when it is full. The last one in has won; when the time is up, the one whose back has the most
+// left. Of a racer then: lap is how many they put out, section what their back has left in thousandths, RACER_OUT
+// that they are out.
 enum { EVENT_RACE, EVENT_TAG };
-const int TAG_SAFE = 5, TAG_MINUTES = 3;
-enum { RACER_THERE = 1, RACER_DONE = 2, RACER_SAFE = 4, RACER_BET = 8 };   // (BET: they are in the event's bet)
+const int TAG_MINUTES = 3;
+enum { RACER_THERE = 1, RACER_DONE = 2, RACER_OUT = 4, RACER_BET = 8 };   // (BET: they are in the event's bet)
 struct Racer { uint8_t slot, flags, lap; uint16_t section; uint32_t time; };   // in the order they stand; time: milliseconds, once done
 
 // ---- sealing ----

@@ -1325,27 +1325,43 @@ void HostNetBuy(int kind, int which) {
 int HostNetEventKind(void) { return Connected() && s_event.phase != EVENT_NONE ? s_event.kind : 0; }
 
 // Whether another player, by their place among the ghosts, has a tag on their back for this one to spray: 0 no (no
-// game of it, or one of them is not in it), 1 yes, 2 not now (it has not begun, or they were tagged a moment ago)
+// game of it, or one of them is not in it), 1 yes, 2 not now (it has not begun, or one of the two is out)
 int HostNetTagTarget(int ghost) {
 	if (!Connected() || s_event.kind != EVENT_TAG || s_event.phase < EVENT_COUNT || s_event.phase > EVENT_PLAY || s_event.me < 0) return 0;
 	if (ghost < 0 || ghost >= 28 || !s_remotes[ghost].slot) return 0;
 	for (const Racer & racer : s_event.racers)
-		if (racer.slot == s_remotes[ghost].slot) return s_event.phase == EVENT_PLAY && !(racer.flags & RACER_SAFE) ? 1 : 2;
+		if (racer.slot == s_remotes[ghost].slot)
+			return s_event.phase == EVENT_PLAY && !((racer.flags | s_event.racers[s_event.me].flags) & RACER_OUT) ? 1 : 2;
 	return 0;
 }
 
-// This player sprayed that one's tag full
-void HostNetTagged(int ghost) {
-	if (HostNetTagTarget(ghost) != 1) return;
-	s_itemsOut.push_back({ ++s_itemNumber, Item{ ITEM_TAGGED, 0, 0, (uint8_t)s_remotes[ghost].slot, { 0, 0, 0 } } });
-	Log("this player tagged the player of slot %d", s_remotes[ghost].slot);
+// What that player's back has left, in thousandths, as the server has it; -1: they are in no game of it with this one
+int HostNetTagLeft(int ghost) {
+	if (HostNetTagTarget(ghost) == 0) return -1;
+	for (const Racer & racer : s_event.racers)
+		if (racer.slot == s_remotes[ghost].slot) return racer.flags & RACER_OUT ? 0 : racer.section;
+	return -1;
 }
 
-// This player's own in it: the tags they made, how often they were tagged, and whether they cannot be now. 0: not in one
-int HostNetTagMine(int * tags, int * tagged, int * safe) {
+// This player sprayed that one's tag: so many frames of paint, of the so many it takes
+void HostNetTagged(int ghost, float sprayed, float most) {
+	if (HostNetTagTarget(ghost) != 1) return;
+	s_itemsOut.push_back({ ++s_itemNumber, Item{ ITEM_TAGGED, 0, 0, (uint8_t)s_remotes[ghost].slot, { sprayed, most, 0 } } });
+}
+
+// This player's own in it: how many they put out, what their back has left in thousandths, and whether they are out.
+// 0: not in one
+int HostNetTagMine(int * outs, int * left, int * out) {
 	if (!Connected() || s_event.kind != EVENT_TAG || s_event.phase == EVENT_NONE || s_event.me < 0) return 0;
 	const Racer & mine = s_event.racers[s_event.me];
-	*tags = mine.lap, *tagged = mine.section, *safe = (mine.flags & RACER_SAFE) != 0;
+	*outs = mine.lap, *out = (mine.flags & RACER_OUT) != 0, *left = *out ? 0 : mine.section;
+	return 1;
+}
+
+// A racer of the event by their standing: what HostNetTagMine says of this player
+int HostNetTagRacer(int index, int * left, int * out) {
+	if (index < 0 || index >= (int)s_event.racers.size()) return 0;
+	*out = (s_event.racers[index].flags & RACER_OUT) != 0, *left = *out ? 0 : s_event.racers[index].section;
 	return 1;
 }
 

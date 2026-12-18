@@ -70,7 +70,8 @@ struct Ghost {
 	BOOL            apart;       // it has been clear of this game's player since it came: until then neither meets the other
 	BOOL            tag;         // made with a tag on its back, for a Tagger's Tag (below)
 	BOOL            tagSet;      // the tag is as that game has it
-	int             tagTold;     // ticks since this player sprayed it full and said so
+	float           tagSeen, tagOwed;   // what it had left a tick ago, and what this player sprayed off it and has yet to say
+	int             tagSent, tagQuiet;  // ticks since that was last said, and since this player last sprayed it
 };
 static Ghost s_ghosts[GHOSTS];
 
@@ -347,10 +348,13 @@ void NetGhostPlainModels(CPlayer * player) {
 #include "../Stage/CSysTagManager.hpp"
 #include "../Stage/CSysBoxRegionManager.hpp"
 extern "C" int  HostNetTagTarget(int ghost);   // host/online.cpp
-extern "C" void HostNetTagged(int ghost);
+extern "C" void HostNetTagged(int ghost, float sprayed, float most);
+extern "C" int  HostNetTagLeft(int ghost);
 extern "C" int  HostPlayerPlace(const float * at, int angleY);   // Player/CPlayer.cpp
-static const float TAG_PAINT = 45.0f;   // the frames of spray a back takes (the versus game's take a character's five seconds or so)
 
+// The tag on a stand-in's back in a Tagger's Tag: the versus game's own, with as much paint to take as its character
+// has there. What this player sprays off it is told to the server, a few times a second, and what the server says is
+// left (everyone's spray) is what it has here. Off while it cannot be sprayed: before the start, and once either is out.
 static void TagTick(int i, Ghost & g, int target) {
 	if (!g.tag || g.player == NULL) return;
 	UINT slot = (UINT)g.holder->stateID - eACTID_SOMEPLAYERSTATE_MIN;
@@ -359,46 +363,46 @@ static void TagTick(int i, Ghost & g, int target) {
 	if (tag == NULL) return;
 	if (!g.tagSet) {
 		g.tagSet = TRUE;
-		tag->team = 7;
-		tag->stamina = tag->maxStamina = TAG_PAINT;
+		tag->team = 7;   // (not this player's, whose team the stand-in is of)
+		g.tagSeen = tag->stamina;
+		g.tagOwed = 0.0f;
+		g.tagQuiet = 0;
 	}
-	static const char * test = getenv("JSRF_TEST_TAG");   // (a test: every back is sprayed full after so many ticks)
+	float theirs = HostNetTagLeft(i) * tag->maxStamina / 1000.0f;   // (the server's)
+	if (target != 1) {
+		if (g_lpTagManager.IsTagActive(g.player->backTagId)) g_lpTagManager.SetTagActive(g.player->backTagId, FALSE);
+		if (theirs > 0.0f && tag->stamina <= 0.0f) tag->frontTagState = (DWORD)-1, tag->rivalOwners = (DWORD)-1;
+		tag->stamina = g.tagSeen = theirs;
+		g.tagOwed = 0.0f;
+		return;
+	}
+	static const char * test = getenv("JSRF_TEST_TAG");   // (a test: a third of every back is sprayed each so many ticks)
 	static int ticks;
-	if (test && target == 1 && g.tagTold == 0 && ++ticks >= atoi(test)) ticks = 0, tag->stamina = 0.0f;
-	static const char * spray = getenv("JSRF_TEST_TAGSPRAY");   // (a test: this player is put behind each back and sprays it)
-	if (spray && target == 1 && g.tagTold == 0) {
+	if (test && ++ticks >= atoi(test)) ticks = 0, tag->stamina = tag->stamina > tag->maxStamina / 3.0f ? tag->stamina - tag->maxStamina / 3.0f : 0.0f;
+	static const char * spray = getenv("JSRF_TEST_TAGSPRAY");   // (a test: this player is put behind each back, to spray it)
+	if (spray) {
 		CPlayer * me = PlayerOfState(eACTID_SOMEPLAYERSTATE_MIN);
 		float turn = g.state.angles[1] * 3.14159265f / 32768.0f, back = (float)atof(spray);
 		float at[3] = { g.state.position[0] - sinf(turn) * back, g.state.position[1], g.state.position[2] - cosf(turn) * back };
-		if (me != NULL) {
-			HostPlayerPlace(at, g.state.angles[1]);
-			me->autoskateSpraying_MAYBE = 1;
-			if (me->frameCounter % 60 == 0) {
-				HostLog("tag test: the back has %.0f of %.0f frames of paint left, cans %d", tag->stamina, tag->maxStamina, me->cans);
-				HostLog("tag test: tag %x active %d team %d; mine: query %x, team %d, can %d, in %d; box %.0f %.0f %.0f to %.0f %.0f %.0f, me %.0f %.0f %.0f, ghost %.0f %.0f %.0f",
-					tag->id, tag->active, tag->team, me->tagQuery.tagID, me->team, me->hasSprayCan, someVecsDirectionCheck(&me->position, tag->volume.points),
-					tag->volume.points[0].x, tag->volume.points[0].y, tag->volume.points[0].z, tag->volume.points[3].x, tag->volume.points[3].y, tag->volume.points[3].z,
-					me->position.x, me->position.y, me->position.z, g.state.position[0], g.state.position[1], g.state.position[2]);
-			}
-		}
+		if (me != NULL) HostPlayerPlace(at, g.state.angles[1]);
 	}
-	if (target == 1 && g.tagTold == 0) {
-		g.player->PlaceBackTag();
-		if (tag->stamina <= 0.0f) {
-			HostNetTagged(i);
-			g.tagTold = 1;
-		}
-		return;
+	g.player->PlaceBackTag();
+	float sprayed = g.tagSeen - tag->stamina;
+	if (sprayed > 0.0f) g.tagOwed += sprayed, g.tagQuiet = 0;
+	else g.tagQuiet++;
+	if (g.tagOwed > 0.0f && ++g.tagSent >= 6) {
+		HostNetTagged(i, g.tagOwed, tag->maxStamina);
+		static int said;
+		if (said++ % 4 == 0) HostLog("tag: this player sprayed %.0f frames off a back of %.0f, which has %.0f left", g.tagOwed, tag->maxStamina, tag->stamina);
+		g.tagOwed = 0.0f;
+		g.tagSent = 0;
 	}
-	// off: they are safe, or the server has yet to say so (which it does not when another's spray came first, or this
-	// one's word was lost: the tag is new again a while after)
-	if (g_lpTagManager.IsTagActive(g.player->backTagId)) g_lpTagManager.SetTagActive(g.player->backTagId, FALSE);
-	if (target == 2 || (g.tagTold != 0 && ++g.tagTold > 180)) {
-		g.tagTold = 0;
-		tag->stamina = tag->maxStamina;
-		tag->frontTagState = (DWORD)-1;
-		tag->rivalOwners = (DWORD)-1;
+	// the server's count: never more than it says, and just what it says once this player's own spray has reached it
+	if (tag->stamina > theirs || g.tagQuiet > 45) {
+		if (theirs > 0.0f && tag->stamina <= 0.0f) tag->frontTagState = (DWORD)-1, tag->rivalOwners = (DWORD)-1;
+		tag->stamina = theirs;
 	}
+	g.tagSeen = tag->stamina;
 }
 
 static BOOL Alive(Ghost & g) {
@@ -435,7 +439,7 @@ static void Remove(Ghost & g) {
 	g.player = NULL;
 	g.input = NULL;
 	g.tag = g.tagSet = FALSE;
-	g.tagTold = 0;
+	g.tagSent = g.tagQuiet = 0;
 	if (g.pose != NULL) operator delete(g.pose);
 	g.pose = NULL;
 }

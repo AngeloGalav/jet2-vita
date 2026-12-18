@@ -23,6 +23,7 @@ extern "C" void HostNetItemAt(int kind, const float at[3], int ghost);
 extern "C" int  HostNetItemNext(int * a, int * b, float at[3], int * mine);
 extern void HostLog(const char * format, ...);
 BOOL NetDoorsOnTrack();                                                // NetDoors.cpp
+BOOL NetDoorsInWorld();
 int  NetGhostNear(const D3DVECTOR * at, float within, BOOL bots);      // Player/NetGhost.cpp
 CPlayer * NetRivalPlayer(int index);
 
@@ -44,7 +45,7 @@ static void Keep(CProjectile * projectile) {
 // A pickup of this game's was taken (PickupList::Exec1Default): only this game's player takes any
 void NetItemTaken(PickupList * list, UINT item) {
 	CMission * mission = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
-	if (mission == NULL || mission->pickupListsAllocated == NULL || !NetDoorsOnTrack()) return;
+	if (mission == NULL || mission->pickupListsAllocated == NULL || !NetDoorsInWorld()) return;   // (the cans of any stage)
 	for (UINT i = 0; i < mission->layout->pickupLists.count; i++)
 		if ((int)mission->pickupListsAllocated[i] > 0 && g_lpActMan->GetAction((eACTID)mission->pickupListsAllocated[i]) == list) {
 			HostNetItemTaken((int)i, (int)item);
@@ -104,7 +105,7 @@ void NetItemsTick(CPlayer * me) {
 	float at[3];
 	CMission * mission = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
 	while ((kind = HostNetItemNext(&a, &b, at, &mine)) != 0) {
-		if (mission == NULL || !NetDoorsOnTrack()) continue;
+		if (mission == NULL || !NetDoorsInWorld() || (kind != TAKEN && !NetDoorsOnTrack())) continue;
 		D3DVECTOR place = { at[0], at[1], at[2] }, none = { 0.0f, 0.0f, 0.0f };
 		switch (kind) {
 		case TAKEN: {
@@ -113,7 +114,8 @@ void NetItemsTick(CPlayer * me) {
 			if (list == NULL || (UINT)b >= list->count || !list->allocatedPickups[b].visible) break;
 			Pickup & pickup = list->allocatedPickups[b];
 			pickup.visible = FALSE;
-			pickup.hideFrames = pickup.type == 5 ? 120 : 7200;
+			// (for as long as the game's own: PickupList::Exec1Default)
+			pickup.hideFrames = pickup.type == 5 ? 120 : pickup.type <= 1 && g_lpActMan->GetGlobal((eGLOBAL)0x19F) ? g_lpActMan->GetGlobal((eGLOBAL)0x19F) * 60 : 7200;
 			HostLog("items: another player took pickup %d of list %d", b, a);
 			break;
 		}

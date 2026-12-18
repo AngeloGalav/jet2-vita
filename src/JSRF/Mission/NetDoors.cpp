@@ -810,6 +810,12 @@ void * NetDoorsRivalRoute(int index) {
 	return bin != NULL && bin->playerPaths.count > 1 ? (Route *)bin->playerPaths.offset.p + 1 : NULL;
 }
 
+// Whether the game is in a stage of the online world, a track or not
+BOOL NetDoorsInWorld() {
+	CMission * mission = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
+	return mission != NULL && mission->missionId >> 16 == CHAPTER;
+}
+
 BOOL NetDoorsOnTrack() {
 	CMission * mission = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
 	if (mission == NULL || mission->missionId >> 16 != CHAPTER) return FALSE;

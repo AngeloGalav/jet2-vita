@@ -131,6 +131,25 @@ void NetGangMenu(CGraffitiMenu * menu, BOOL board) {
 
 // The confirm button on a graffiti of the board that is not this player's (CGraffitiEditor): bought, if they can pay.
 // The server takes the cash and says so; the cell is theirs to pick once it has.
+// A bar of the HUD, so much of it full: a Tagger's Tag's (Mission/NetRace.cpp), what a back has left
+void NetHudBar(float x, float y, float width, float height, float part, DWORD colour) {
+	for (int stage = 0; stage < 2; stage++) {
+		if (g_texIndexPerStage[stage] != -1) {
+			g_texIndexPerStage[stage] = -1;
+			g_pMGameGLInterface->setTextureByIndex(stage, -1);
+		}
+	}
+	part = part < 0.0f ? 0.0f : part > 1.0f ? 1.0f : part;
+	g_quadBatch->SetScale(1.51f, 0);
+	ScreenVertex back[2] = { { x - 1.0f, y - 1.0f, 0xC0000000, 0.0f, 0.0f, 0.0f }, { x + width + 1.0f, y + height + 1.0f, 0xC0000000, 0.0f, 1.0f, 1.0f } };
+	g_quadBatch->DrawQuad(back, 1);
+	if (part > 0.0f) {
+		ScreenVertex bar[2] = { { x, y, colour, 0.0f, 0.0f, 0.0f }, { x + width * part, y + height, colour, 0.0f, 1.0f, 1.0f } };
+		g_quadBatch->DrawQuad(bar, 1);
+	}
+	g_quadBatch->SetScale(5.0f, 0);
+}
+
 void NetGraffitiBuy(int tag) {
 	if (HostNetGraffitiId() == 0 || HostNetOwnsTag(tag) || HostNetCash() < HostNetTagPrice(tag)) return;
 	static double asked;   // (once for a press: the answer takes a moment)
