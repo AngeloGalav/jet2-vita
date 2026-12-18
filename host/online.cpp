@@ -231,6 +231,9 @@ int s_entryKey;                // 1 Enter, 2 Esc: for the menu
 struct Paint { uint16_t owner[PAINT_MARKS]; uint8_t gang[PAINT_MARKS]; uint32_t revision; };
 Paint s_paint[PAINT_TAGS];
 uint32_t s_paintRevision;
+int s_persona;                    // which of this game's players of the world it joins as (netwire.h's PERSONAS),
+struct Persona { int which, gang, cash, reputation; };
+std::vector<Persona> s_personas;  // and all of them, as ACCEPT said
 int s_gang;                       // this player's gang (netwire.h): told with their choice of graffiti, and kept by the server
 struct Spray { uint32_t number; uint16_t tag; uint8_t mark, gang; };
 std::deque<Spray> s_sprays;
@@ -430,6 +433,7 @@ void SendJoin() {
 	w.str(JET2_VERSION);
 	w.bytes(secret, 32);
 	w.str(s_ownName);
+	w.u8((uint8_t)s_persona);
 	Send(JOIN, w);
 	crypto_wipe(secret, 32);
 	crypto_wipe(w.data, sizeof w.data);
@@ -580,7 +584,15 @@ void Receive(double now) {
 				known[g] = r.u8() != 0;
 				GetChoice(r, choice[g]);
 			}
-			if (!r.ok || !slot || !painter || gang > GANGS) break;
+			int persona = r.u8();
+			std::vector<Persona> personas;
+			for (int n = r.u8(); n > 0 && r.ok; n--) {
+				Persona one;
+				one.which = r.u8(), one.gang = r.u8(), one.cash = (int)r.u32(), one.reputation = r.u16();
+				if (one.which < PERSONAS && one.gang <= GANGS && personas.size() < (size_t)PERSONAS) personas.push_back(one);
+			}
+			if (!r.ok || !slot || !painter || gang > GANGS || persona >= PERSONAS) break;
+			s_persona = persona, s_personas = personas;
 			if (!s_again) {   // (connected again, this player is in the gang they have here)
 				s_gang = gang;
 				s_ownChosen = false;
@@ -945,6 +957,21 @@ void HostNetConnect(void) {
 }
 
 void HostNetCancel(void) { Leave(); }
+
+// This game's players of the world (netwire.h's PERSONAS; Menu/NetLobby.cpp): the one it is connected as; each of
+// them by its place in the list, 0 past the last; and connecting again as another
+int HostNetPersona(void) { return s_persona; }
+int HostNetPersonas(int index, int * which, int * gang, int * cash, int * reputation) {
+	if (!Connected() || index < 0 || index >= (int)s_personas.size()) return 0;
+	*which = s_personas[index].which, *gang = s_personas[index].gang, *cash = s_personas[index].cash, *reputation = s_personas[index].reputation;
+	return 1;
+}
+void HostNetPersonaPick(int which) {
+	if (which < 0 || which >= PERSONAS || which == s_persona) return;
+	Leave();
+	s_persona = which;
+	HostNetConnect();
+}
 
 // 0 closed, 2 connecting, 3 connected, 5 failed: what the menu and the game ask (host/start.cpp: an online game has
 // no scenes)
@@ -1323,6 +1350,8 @@ int HostNetEventBet(int * stake, int * bets, int * mine) {
 int HostNetCash(void) { return Connected() && s_accountKnown ? (int)s_account.cash : -1; }
 int HostNetOwnsCharacter(int character) { return !Connected() || OwnsCharacter(s_account, character, s_gang); }   // (their gang's alone until it is known)
 int HostNetGangCharacter(void) { return GangCharacter(s_gang); }
+// Whether their gang's own is the one character this player has: there is then none to choose (host/start.cpp)
+int HostNetOneCharacter(void) { return Connected() && s_accountKnown && (s_account.characters & ~(1u << GangCharacter(s_gang))) == 0; }
 int HostNetOwnsTag(int tag) { return !Connected() || !s_accountKnown || OwnsTag(s_account, tag, s_gang); }
 int HostNetCharacterPrice(int character) { return CharacterPrice(character); }
 int HostNetTagPrice(int tag) { return TagPrice(tag); }

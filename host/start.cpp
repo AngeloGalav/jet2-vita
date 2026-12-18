@@ -84,6 +84,7 @@ extern "C" void HostNetJoinGang(int gang);
 extern "C" void HostNetWorld(void);
 extern "C" int HostNetWorldGraffiti(void);
 extern "C" int HostNetGangCharacter(void);   // host/online.cpp
+extern "C" int HostNetOneCharacter(void);
 extern "C" void HostStartOnline(int mission) {
 	s_startOnline = 1;
 	s_startMission = mission;
@@ -125,7 +126,8 @@ void HostSkipToMission() {
 			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_SPAWNPOS, 0);
 			// (the choice of a character begins on their gang's own, which every player has: host/netwire.h)
 			g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHARID_P1, (unsigned)HostNetGangCharacter());
-			if (s_startStraight) {   // (JSRF_START=online: not by way of the choice of a character)
+			// (JSRF_START=online: not by way of the choice of a character. Nor has one who has their gang's own alone any to choose)
+			if (s_startStraight || HostNetOneCharacter()) {
 				g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_MISSION, s_startMission);
 				g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHARID_P1, (unsigned)HostNetGangCharacter());
 			}

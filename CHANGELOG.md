@@ -9,8 +9,10 @@
 - **Events use the VS mode's own HUD,** and City Rush is three laps on the six VS tracks, as in VS mode.
 - **Reputation:** the number over every player's name. +10 for winning an event against another player, plus your gang's share of the world (38% is +38), plus 10 for every stage your gang holds completely.
 - **Players are solid, as in VS mode:** every other skater, bots included, can be bumped into, and a boost dash knocks them down.
-- **Your gang is for good:** you pick it once, the first time you come online. Everyone picks again with this version.
-- **Blank walls:** a wall nobody has sprayed online is bare, without the story's rival graffiti on it. The world's graffiti starts empty with this version.
+- **A new world:** the online world starts from zero with this version: no graffiti, no gangs, no players.
+- **Characters:** Online now asks which of your characters to play, up to three, with **+ New character** under them. Each has its own gang, cash, reputation and unlocks.
+- **Your gang is for good:** a character picks its gang once, when it is made, and goes straight into the world as that gang's own skater. The skater select comes once you have bought another.
+- **Blank walls:** a wall nobody has sprayed online is bare, without the story's rival graffiti on it. 
 - **No saving online:** Save does nothing in the online world, so it cannot overwrite your story saves. Your cash, characters, graffiti and gang are kept by the server.
 - **Cans are shared:** a can someone picks up is gone for everyone until it comes back.
 - **During an event** the world's graffiti cannot be sprayed and the gang war, cash and reputation are hidden.

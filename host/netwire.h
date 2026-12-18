@@ -239,6 +239,9 @@ inline uint64_t PictureHash(const uint8_t * bytes, size_t size) {
 // gang's to spray (a player has those they bought: the cash, below); each gang has one of each size for its own, which
 // its players have from the start (SignatureTag).
 const int GANGS = 3;   // 1 to 3; 0: none
+// A player of the world is one of the PERSONAS their game's secret has there: each has a gang of its own, picked once,
+// and its own cash, reputation and graffiti. A game says which it joins as (JOIN), and is told of them all (ACCEPT).
+const int PERSONAS = 3;
 struct Gang { const char * name, * the; uint32_t colour; };   // (the: in a sentence)
 const Gang GANG[GANGS + 1] = {
 	{ "No gang", "no gang", 0xFFFFFF }, { "Poison Jam", "Poison Jam", 0xE868FF },

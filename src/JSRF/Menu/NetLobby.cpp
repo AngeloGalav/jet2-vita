@@ -30,6 +30,9 @@ int  HostNetNameDone(void);
 int  HostNetNameKey(void);                  // 1 Enter, 2 Esc pressed while the name is typed
 int  HostNetGang(void);                      // the gang this player is in; 0: none yet
 void HostNetJoinGang(int gang);
+int  HostNetPersona(void);                   // this game's players of the world (host/netwire.h's PERSONAS)
+int  HostNetPersonas(int index, int * which, int * gang, int * cash, int * reputation);
+void HostNetPersonaPick(int which);
 int  HostNetGangShare(int stage, float share[4]);
 const char * HostGangName(int gang, int sentence);
 unsigned HostGangColour(int gang);
@@ -46,10 +49,31 @@ enum { GANGS = 3 };
 static BOOL s_joined;     // the gang is picked, and the game may begin
 static int  s_cursor;     // the gang under the cursor; 0: not asked yet
 static int  s_direction;  // up (-1) or down (1) held
-// (a gang is picked once: a player who has one in this world is in it for good)
+// The characters: this game's players of the world (host/netwire.h's PERSONAS), each with its gang, cash and
+// reputation. Once connected, one who has any picks which to play, or a new one while there is room; the game connects
+// again as that one if it is another than it connected as. One who has none yet begins their first.
+enum { PERSONAS = 3 };
+static BOOL s_chosen;     // the character is picked
+static int  s_want = -1;  // the one the game connects again as; -1: none
+static int  s_row;        // the row under the cursor
+struct LobbyCharacter { int which, gang, cash, reputation; };
+static int Characters(LobbyCharacter list[PERSONAS]) {
+	int count = 0;
+	LobbyCharacter one;
+	for (int i = 0; count < PERSONAS && HostNetPersonas(i, &one.which, &one.gang, &one.cash, &one.reputation); i++)
+		if (one.gang != 0) list[count++] = one;
+	return count;
+}
+static BOOL Choosing() {
+	if (!s_open || s_chosen || HostNetState() != 3) return FALSE;
+	LobbyCharacter list[PERSONAS];
+	if (s_want >= 0 ? HostNetPersona() == s_want : Characters(list) == 0) s_chosen = TRUE;
+	return !s_chosen && s_want < 0;
+}
+// (a gang is picked once: a character who has one in this world is in it for good)
 static BOOL Picking() {
-	if (s_open && !s_joined && HostNetState() == 3 && HostNetGang() != 0) s_joined = TRUE;
-	return s_open && !s_joined && HostNetState() == 3;
+	if (s_open && s_chosen && !s_joined && HostNetState() == 3 && HostNetGang() != 0) s_joined = TRUE;
+	return s_open && s_chosen && !s_joined && HostNetState() == 3;
 }
 
 BOOL NetLobbyAvailable() { return HostNetOnlineAvailable() != 0; }
@@ -102,6 +126,9 @@ int NetLobbyStart() {
 void NetLobbyShow() {
 	s_open = TRUE;
 	s_joined = FALSE;
+	s_chosen = FALSE;
+	s_want = -1;
+	s_row = 0;
 	s_cursor = 0;
 	playSound(eSFXFILE_SYS, 0, NULL);
 	if (HostNetHasName()) HostNetConnect();
@@ -137,7 +164,32 @@ BOOL NetLobbyInput() {
 		}
 		return TRUE;
 	}
-	if (Picking()) {
+	if (Choosing()) {
+		HostCrossMenu();
+		LobbyCharacter list[PERSONAS];
+		int count = Characters(list), rows = count < PERSONAS ? count + 1 : count;
+		if (s_row >= rows) s_row = 0;
+		int direction = (in.heldButtonMask & 0x1000) || in.lStickY <= -0.5f ? -1 : (in.heldButtonMask & 0x2000) || in.lStickY >= 0.5f ? 1 : 0;
+		if (direction != 0 && direction != s_direction) {
+			s_row = (s_row + direction + rows) % rows;
+			playSound(eSFXFILE_SYS, 3, NULL);
+		}
+		s_direction = direction;
+		if (choose) {
+			int want = 0;
+			if (s_row < count) want = list[s_row].which;
+			else   // a new one: the first that is none of theirs yet
+				for (BOOL taken = TRUE; taken && want < PERSONAS; want += taken) {
+					taken = FALSE;
+					for (int i = 0; i < count; i++) taken |= list[i].which == want;
+				}
+			if (want == HostNetPersona()) s_chosen = TRUE;
+			else s_want = want, HostNetPersonaPick(want);
+			s_cursor = 0;
+			playSound(eSFXFILE_SYS, 0, NULL);
+			return TRUE;
+		}
+	} else if (Picking()) {
 		HostCrossMenu();
 		if (s_cursor == 0) s_cursor = HostNetGang() != 0 ? HostNetGang() : 1;
 		int direction = (in.heldButtonMask & 0x1000) || in.lStickY <= -0.5f ? -1 : (in.heldButtonMask & 0x2000) || in.lStickY >= 0.5f ? 1 : 0;
@@ -199,6 +251,23 @@ void NetLobbyOverlay() {
 		Text(70.0f, 210.0f, 0xFFFFFFFF, 0.5f, "YOUR NAME:");
 		Text(70.0f, 236.0f, 0xFFFFA000, 0.8f, name);
 		Text(70.0f, 312.0f, 0xFFFFFFFF, 0.5f, "ENTER / A OK    ESC / B Back");
+		return;
+	}
+	if (Choosing()) {
+		LobbyCharacter list[PERSONAS];
+		int count = Characters(list);
+		Text(210.0f, 170.0f, 0xFFFFFFFF, 0.6f, "Your characters");
+		for (int row = 0; row <= count && row < PERSONAS + (count == PERSONAS ? 0 : 1); row++) {
+			float y = 200.0f + 26.0f * row;
+			if (row == count && count == PERSONAS) break;
+			DWORD colour = (row == s_row ? 0xFF000000 : 0x70000000) | (row < count ? HostGangColour(list[row].gang) : 0xFFFFFF);
+			if (row == s_row) Text(70.0f, y, colour, 0.7f, ">");
+			if (row == count) { Text(96.0f, y, colour, 0.7f, "+ New character"); break; }
+			Text(96.0f, y, colour, 0.7f, HostGangName(list[row].gang, FALSE));
+			sprintf(text, "$$%d   Reputation: %d", list[row].cash, list[row].reputation);
+			Text(340.0f, y + 3.0f, colour, 0.55f, text);
+		}
+		Text(70.0f, 312.0f, 0xFFFFFFFF, 0.5f, "A Play    X Change name    B Back");
 		return;
 	}
 	if (Picking() && s_cursor != 0) {
