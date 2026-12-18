@@ -299,7 +299,9 @@ struct Options {
 	bool vsync = false, hdr = false;
 	bool cameraRecenter = true;   // freelook gives the camera back to the game once the view is left alone (PlayerCameraModes)
 	int stickSens = 100, stickDead = 20;   // the right stick's turn rate and both sticks' dead zone, percent
-	bool hrtf = false;        // jsrf.ini's hrtf, kept as it is: no setting now (the 3D sounds are panned, host/sound.cpp)
+	// what the sound is made for (host/sound.cpp's Output): jsrf.ini's speakers=, a word of s_outputs or "custom" (the
+	// player's own speakers, which jsrf.ini's speakerlist= places)
+	std::string speakers = "auto";
 	int customMusic = 1;      // the songs in custom/music (host/music.cpp): 0 off, 1 mixed with the game's, 2 only them
 	// the game's own sound settings, jsrf.ini's as well as the save's (host/window.cpp's HostSoundSetting): the volumes,
 	// percent, and the music shuffle (0 normal, 1 the chapter's songs, 2 all of them); the game's own when new
@@ -360,7 +362,10 @@ static Options Read() {
 		else if (!strcmp(line, "msaa")) o.msaa = value;
 		else if (!strcmp(line, "renderscale")) o.scale = value;
 		else if (!strcmp(line, "vsync")) o.vsync = value != 0;
-		else if (!strcmp(line, "hrtf")) o.hrtf = value != 0;
+		else if (!strcmp(line, "speakers")) {
+			o.speakers = equals + 1;
+			while (!o.speakers.empty() && (o.speakers.back() == '\n' || o.speakers.back() == '\r')) o.speakers.pop_back();
+		}
 		else if (!strcmp(line, "custommusic")) o.customMusic = value < 0 ? 0 : value > 2 ? 2 : value;
 		else if (!strcmp(line, "musicvolume")) o.musicVolume = value < 0 ? 0 : value > 100 ? 100 : value;
 		else if (!strcmp(line, "effectvolume")) o.effectVolume = value < 0 ? 0 : value > 100 ? 100 : value;
@@ -374,7 +379,7 @@ static Options Read() {
 			(line[0] == 'p' ? o.pad : o.keys) = text;
 		}
 		else if (!strcmp(line, "dlaa")) o.dlaa = value != 0;
-		else if (!strcmp(line, "renderer") || !strcmp(line, "visibilitylist")) {}   // settings there are no more: not kept
+		else if (!strcmp(line, "renderer") || !strcmp(line, "visibilitylist") || !strcmp(line, "hrtf")) {}   // settings there are no more: not kept
 		else {
 			if (whole.empty() || whole.back() != '\n') whole += '\n';
 			o.others.push_back(whole);
@@ -400,10 +405,10 @@ static bool Write(const Options & o) {
 	if (!file) return false;
 	fprintf(file, "width=%d\nheight=%d\nfullscreen=%d\nlogic=%d\nfarplane=%d\nobjectdistance=%d\nstart=%d\n"
 	              "character=%d\nfreelook=%d\nnofog=%d\nanisotropy=%d\n"
-	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\nmouselook=%d\nmousesens=%d\nhrtf=%d\ncustommusic=%d\ncamerarecenter=%d\nsticksens=%d\nstickdead=%d\n"
+	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\nmouselook=%d\nmousesens=%d\nspeakers=%s\ncustommusic=%d\ncamerarecenter=%d\nsticksens=%d\nstickdead=%d\n"
 	              "musicvolume=%d\neffectvolume=%d\nmusicshuffle=%d\n", o.width, o.height, o.fullscreen,
 	        o.logic, o.draw, o.objects, o.start, o.character, o.freeLook, o.noFog, o.anisotropy,
-	        o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens, o.hrtf, o.customMusic, o.cameraRecenter, o.stickSens, o.stickDead,
+	        o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens, o.speakers.c_str(), o.customMusic, o.cameraRecenter, o.stickSens, o.stickDead,
 	        o.musicVolume, o.effectVolume, o.musicShuffle);
 	if (o.missionChapter >= 0) fprintf(file, "mission=%d,%d\n", o.missionChapter, o.missionNumber);
 	if (!o.pad.empty()) fprintf(file, "pad=%s\n", o.pad.c_str());
@@ -955,7 +960,7 @@ static const float BOX_H = H - BOX_Y - PLAY_GAP - PLAY_H - MARGIN;
 // What the window shows, each an index into its list (s_modes, s_logics, ...) or 0 and 1
 static struct Settings {
 	int resolution, fullscreen, logic, vsync, hdr, msaa, scale, anisotropy, draw, objects, fog,
-	    camera, mouseSens, stickSens, stickDead, start, character, language, hrtf, customMusic,
+	    camera, mouseSens, stickSens, stickDead, start, character, language, output, customMusic,
 	    musicVolume, effectVolume, musicShuffle;   // the volumes in steps of 5%
 } s_set;
 // The anti-aliasing list's last entry, after the MSAA ones: the temporal anti-aliasing, DLAA on Windows (an RTX card)
@@ -1018,6 +1023,15 @@ static std::wstring Number(const wchar_t * format, int a, int b = 0) {
 }
 static std::wstring OnOff(int i) { return i ? L"On" : L"Off"; }
 static std::wstring CustomMusicText(int i) { return i == 2 ? L"Only" : i == 1 ? L"Mixed" : L"Off"; }
+// What the sound is made for, as host/sound.cpp's Output has them: whatever the system's device is, headphones,
+// two speakers, or speakers about the listener. After them, where jsrf.ini has it, the player's own speakers
+// (speakers=custom).
+static const struct { const char * word; const wchar_t * name; } s_outputs[] = {
+	{ "auto", L"Auto" }, { "headphones", L"Headphones" }, { "stereo", L"Stereo Speakers" }, { "5.1", L"5.1" }, { "7.1", L"7.1" },
+};
+static const int OUTPUTS = (int)std::size(s_outputs);
+static bool s_ownSpeakers;   // jsrf.ini came with speakers=custom: the list has it too
+static std::wstring OutputText(int i) { return i >= 0 && i < OUTPUTS ? s_outputs[i].name : L"Custom"; }
 static std::wstring VolumeText(int i) { return Number(L"%d%%", i * 5); }
 static std::wstring ShuffleText(int i) { return i == 2 ? L"Shuffle All Music" : i == 1 ? L"Shuffle Chapter Music" : L"Normal"; }
 static std::wstring ResolutionText(int i) {
@@ -1067,7 +1081,8 @@ static void BuildPages() {
 		{ L"Freelook", &s_set.camera, 3, CameraText, 0, 12 },
 		{ L"Mouse Sensitivity", &s_set.mouseSens, SENS_MOST, MouseSensText, IT_SENS },
 		{ L"Stick Sensitivity", &s_set.stickSens, 79, StickSensText, IT_LOOK },
-		{ L"Music Volume", &s_set.musicVolume, 21, VolumeText, 0, 12 },   // the game's own sound settings
+		{ L"Sound Output", &s_set.output, OUTPUTS + s_ownSpeakers, OutputText, 0, 12 },
+		{ L"Music Volume", &s_set.musicVolume, 21, VolumeText },   // the game's own sound settings
 		{ L"Effect Volume", &s_set.effectVolume, 21, VolumeText },
 		{ L"Music Shuffle", &s_set.musicShuffle, 3, ShuffleText },
 		{ L"Custom Music", &s_set.customMusic, 3, CustomMusicText },   // the songs in custom/music, beside the game
@@ -1761,7 +1776,9 @@ static void LoadSettings(const Options & o) {
 	s.fullscreen = o.fullscreen;
 	for (int i = 0; i < (int)std::size(s_logics); i++) if (s_logics[i] == o.logic) s.logic = i;
 	s.vsync = o.vsync;
-	s.hrtf = o.hrtf;
+	for (int i = 0; i < OUTPUTS; i++) if (o.speakers == s_outputs[i].word) s.output = i;
+	s_ownSpeakers = o.speakers == "custom";
+	if (s_ownSpeakers) s.output = OUTPUTS;
 	s.customMusic = o.customMusic;
 	s.musicVolume = (o.musicVolume + 2) / 5;
 	s.effectVolume = (o.effectVolume + 2) / 5;
@@ -1826,7 +1843,7 @@ static bool Save(Options & o, int & start) {
 	o.msaa = s_samples[o.dlaa ? DLAA - 1 : s.msaa];   // (under DLAA, the most MSAA: what a card without it draws with)
 	o.scale = s_scales[s.scale];
 	o.vsync = s.vsync != 0;
-	o.hrtf = s.hrtf != 0;
+	o.speakers = s.output < OUTPUTS ? s_outputs[s.output].word : "custom";
 	o.customMusic = s.customMusic;
 	o.musicVolume = s.musicVolume * 5;
 	o.effectVolume = s.effectVolume * 5;

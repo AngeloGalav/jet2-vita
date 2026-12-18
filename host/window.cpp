@@ -230,7 +230,13 @@ static void ReadOptions() {
 		else if (!strcmp(line, "msaa")) g_options.msaa = value;
 		else if (!strcmp(line, "renderscale")) g_options.renderScale = value;
 		else if (!strcmp(line, "vsync")) g_options.vsync = value != 0;
-		else if (!strcmp(line, "hrtf")) g_options.hrtf = value != 0;
+		else if (!strcmp(line, "speakers") || !strcmp(line, "speakerlist")) {
+			char text[sizeof g_options.speakerList];
+			snprintf(text, sizeof text, "%s", equals + 1);
+			text[strcspn(text, "\r\n")] = 0;
+			if (line[8]) memcpy(g_options.speakerList, text, sizeof text);
+			else g_options.speakers = std::max(HostSoundOutputOf(text), 0);   // (a word that is none here: auto)
+		}
 		else if (!strcmp(line, "custommusic")) g_options.customMusic = std::clamp(value, 0, 2);
 		else if (!strcmp(line, "musicvolume")) g_options.musicVolume = std::clamp(value, 0, 100);
 		else if (!strcmp(line, "effectvolume")) g_options.effectVolume = std::clamp(value, 0, 100);
@@ -538,7 +544,7 @@ extern "C" void HostSoundSettingSet(int which, int value) {
 // 0 update rate, 1 draw distance, 2 object draw distance, 3 unused, 4 fog, 5 anisotropic filtering, 6 anti-aliasing,
 // 7 render scale, 8 vsync, 9 HDR, 10 HDR's white; and the Game page's camera: 11 freelook (the right stick's and the
 // mouse's), 12 the camera mode (what the mouse turns: Free the camera alone, Locked the skater with it), 13 the
-// mouse's sensitivity; 14 the sound's HRTF (no row now: the 3D sounds are panned, host/sound.cpp); 15 the custom music (Off, Mixed, Only: host/music.cpp); and
+// mouse's sensitivity; 14 the sound's output (what the 3D sounds are placed for: host/sound.cpp's Output); 15 the custom music (Off, Mixed, Only: host/music.cpp); and
 // HDR's other settings: 16 the display's peak (0 is what the display says), 17 the HUD's white (0 is the game's),
 // 18 the highlights' strength (0 off) and 19 the colours (0 original, 1 vivid); and the camera's 20 recentring (off, the
 // view stays where the player left it), 21 the right stick's sensitivity and 22 its dead zone. Each takes effect at once and is written to jsrf.ini.
@@ -663,10 +669,15 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		g_options.stickDead = std::clamp(g_options.stickDead + direction, 0, 60);
 		SetIniValue("stickdead", g_options.stickDead);
 		break;
-	case 14:
-		g_options.hrtf = !g_options.hrtf;
-		SetIniValue("hrtf", g_options.hrtf);
+	case 14: {   // the sound's output: those there are here, then the player's own speakers where jsrf.ini lists them
+		int count = HostSoundOutputs() + (g_options.speakerList[0] != 0);
+		int at = std::min(g_options.speakers, HostSoundOutputs());
+		at = (at + direction + count) % count;
+		g_options.speakers = at < HostSoundOutputs() ? at : HostSoundOutputOwn();
+		HostSetIniText("speakers", HostSoundOutputWord(g_options.speakers));
+		HostSoundOutputChanged();
 		break;
+	}
 	case 15:
 		g_options.customMusic = (g_options.customMusic + direction + 3) % 3;
 		SetIniValue("custommusic", g_options.customMusic);
@@ -733,7 +744,7 @@ extern "C" void HostGraphicsText(int item, char * text, int size) {
 	case 13: snprintf(text, size, "%d%%", g_options.mouseSens); break;
 	case 21: snprintf(text, size, "%d%%", g_options.stickSens); break;
 	case 22: snprintf(text, size, "%d%%", g_options.stickDead); break;
-	case 14: snprintf(text, size, g_options.hrtf ? "On" : "Off"); break;
+	case 14: HostSoundOutputText(text, size); break;
 	case 15: snprintf(text, size, g_options.customMusic == 2 ? "Only" : g_options.customMusic == 1 ? "Mixed" : "Off"); break;
 	case 16:
 		if (g_options.hdrPeak) snprintf(text, size, "%d nits", g_options.hdrPeak);

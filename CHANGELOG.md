@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.9.10 (2026-12-18)
+
+- **Sound Output:** a new setting, in the launcher and in Settings: Auto, Headphones, Stereo Speakers, 5.1 or 7.1. Auto goes by your sound device.
+- **Headphones:** sound effects are placed all around you, ahead, behind and above, not only left to right.
+- **5.1 and 7.1:** sound effects come from the speakers around you.
+- **Italian**, with a European disc.
+- A new game in French, German or Spanish no longer crashes.
+
 ## v0.9.9 (2026-12-18)
 
 - **Online:** a bot that stands still does its own character's dance.

@@ -1,16 +1,24 @@
 // DirectSound as the Xbox has it, on a model of the console's sound chip (the MCPX) that feeds waveOut:
 //
-//   voices -> mix bins -> the global processor running the game's effects image -> the stereo downmix -> the device
+//   voices -> mix bins -> the global processor running the game's effects image -> the output's channels -> the device
+//   3D voices, each placed by where it is (host/spatial.cpp) ----------------------^
 //
 // The voice processor mixes every playing buffer into 32 bins of 32 samples a frame (1500 frames a second), with the
 // volume, pitch, headroom and 3D mathematics of DirectSound 4134 (Jet2Decomp/src/XDK/DSound). The global processor is a
 // DSP56300 (dsp56300.h) that runs dsstdfx.bin, the program the game downloads: its reverb, its crosstalk and mixing
-// stages, whatever it holds, instruction by instruction. The six speaker bins it leaves are folded to stereo with
-// the encode processor's weights (AC3Dolby6.asm).
+// stages, whatever it holds, instruction by instruction. The six speaker bins it leaves and the 3D voices, each a
+// sound with a direction, are brought to the output there is: two speakers, headphones, or speakers about the
+// listener (the Output section, and host/spatial.cpp).
 //
 // A buffer's play cursor is where the mixer is, which the streaming code (CRI's ADX) writes behind.
 #include <windows.h>
 #include <mmsystem.h>
+#ifdef _WIN32
+#include <mmreg.h>
+#include <objbase.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+#endif
 #include <process.h>
 #include <math.h>
 #include <float.h>
@@ -26,6 +34,7 @@
 #include "host.h"
 #include "dsp56300.h"
 #include "video.h"
+#include "spatial.h"
 #ifndef _WIN32
 #include <SDL3/SDL.h>
 #endif
@@ -150,7 +159,7 @@ struct Buffer {
 	Vector3 normPos;
 	double magPos = 0;
 	float thetaS = 0;
-	float lateral = 0;  // how far to the listener's right the source is, -1 (left) to 1 (right): its pan
+	float where[3] = {};  // its direction from the listener, to the right, up and ahead: its place (host/spatial.cpp)
 	LONG distanceVolume = 0, coneVolume = 0, frontVolume = 0, rearVolume = 0, dopplerPitch = 0;
 	LONG sourceDirect = 0, sourceDirectHF = 0, sourceRoom = 0, sourceRoomHF = 0;
 	int directIir = 0, reverbIir = 0;
@@ -172,6 +181,7 @@ struct Buffer {
 	float gains[8] = {};
 	bool gainsSet = false;
 	float directState = 0, reverbState = 0;
+	spatial::Source place;
 	// the ADPCM block decoded last
 	long long block = -1;
 	SHORT decoded[64][2];
@@ -199,7 +209,8 @@ struct Locked {
 Listener3DParameters s_listener = { sizeof(Listener3DParameters), {}, {}, { 0.0f, 0.0f, 1.0f }, { 0.0f, 1.0f, 0.0f }, 1.0f, 1.0f, 1.0f };
 I3dl2Listener s_listenerI3dl2 = { -1000, -100, 0.0f, 1.49f, 0.83f, -2602, 0.007f, 200, 0.011f, 100.0f, 100.0f, 5000.0f };
 DWORD s_listenerMask;
-Vector3 s_listenerRight = { 1.0f, 0.0f, 0.0f };
+// the listener's own axes, each of length one: to the right, up and ahead
+Vector3 s_listenerRight = { 1.0f, 0.0f, 0.0f }, s_listenerUp = { 0.0f, 1.0f, 0.0f }, s_listenerAhead = { 0.0f, 0.0f, 1.0f };
 
 // ---------------------------------------------------------------- the global processor
 
@@ -577,13 +588,25 @@ void ReverbCalculate(ReverbParams & d, const I3dl2Listener & p) {
 	d.longReverbFeedbackDelay *= 4;
 }
 
+float Magnitude(const Vector3 & v) { return (float)sqrt((double)(v.x * v.x + v.y * v.y + v.z * v.z)); }
+
 // CMcpxAPU::Commit3dSettings: the listener's orientation, and its reverb to the effect in the image. Returns the
 // mask it covered.
 DWORD CommitListener() {
 	DWORD mask = s_listenerMask;
 	if (mask & 0x26) {
+		// The game's listener is the camera: ahead is where it looks and the top is always the world's, which is at
+		// a right angle to that only while the camera looks level. To the right is across the two, and up across
+		// that and ahead.
 		const Vector3 & f = s_listener.orientFront, & t = s_listener.orientTop;
-		s_listenerRight = { f.z * t.y - f.y * t.z, f.x * t.z - f.z * t.x, f.y * t.x - f.x * t.y };
+		Vector3 right = { f.z * t.y - f.y * t.z, f.x * t.z - f.z * t.x, f.y * t.x - f.x * t.y };
+		float ahead = Magnitude(f), across = Magnitude(right);
+		if (ahead > 0.0f && across > 0.0f) {
+			s_listenerAhead = { f.x / ahead, f.y / ahead, f.z / ahead };
+			s_listenerRight = { right.x / across, right.y / across, right.z / across };
+			const Vector3 & a = s_listenerAhead, & r = s_listenerRight;
+			s_listenerUp = { a.y * r.z - a.z * r.y, a.z * r.x - a.x * r.z, a.x * r.y - a.y * r.x };
+		}
 	}
 	if ((mask & CALC_I3DL2LISTENER) && s_reverbIndex != NOT_USED) {
 		if (GetEffectData(s_reverbIndex, 0, &s_reverb, 0x118)) {
@@ -608,8 +631,6 @@ LONG RatioToPitch(float ratio) { return lrintf(4096.0f * log2f(ratio)); }
 
 LONG CalculatePitch(DWORD frequency) { return frequency == RATE ? 0 : RatioToPitch((float)frequency * (1.0f / RATE)); }
 
-float Magnitude(const Vector3 & v) { return (float)sqrt((double)(v.x * v.x + v.y * v.y + v.z * v.z)); }
-
 // CHrtfSource::Calculate3d over the functions of CFullHrtfSource
 void Calculate3d(Buffer & b, DWORD mask) {
 	const Buffer3DParameters & s = b.params3D;
@@ -631,10 +652,24 @@ void Calculate3d(Buffer & b, DWORD mask) {
 		}
 	}
 	if (mask & CALC_LEFTRIGHT) {
-		// where the source is from left to right: its direction along the listener's right, for its pan
-		const Vector3 & n = b.normPos, & r = s_listenerRight;
-		float dotRight = r.x * n.x + r.z * n.z + r.y * n.y;
-		b.lateral = b.magPos != 0.0 && dotRight == dotRight ? std::clamp(dotRight, -1.0f, 1.0f) : 0.0f;
+		// The source's direction on the listener's axes, of length one, which places it (host/spatial.cpp). Within
+		// CLOSE metres of the listener it is shorter, down to nothing at the listener's own place: a sound has less
+		// of a direction the nearer it is, and the camera, which is the listener, goes through things. (The XDK does
+		// the same to a sound in surround speakers within half a metre, CalcFrontRearGains.) The metres are the
+		// game's units by the distance factors, as the doppler shift has them: the game's listener has 0.1.
+		constexpr float CLOSE = 0.5f;
+		const Vector3 & n = b.normPos;
+		float x = s_listenerRight.x * n.x + s_listenerRight.y * n.y + s_listenerRight.z * n.z;
+		float y = s_listenerUp.x * n.x + s_listenerUp.y * n.y + s_listenerUp.z * n.z;
+		float z = s_listenerAhead.x * n.x + s_listenerAhead.y * n.y + s_listenerAhead.z * n.z;
+		float length = sqrtf(x * x + y * y + z * z);
+		float metres = (float)b.magPos * s.distanceFactor * s_listener.distanceFactor;
+		if (b.magPos != 0.0 && length > 0.0f && length == length && metres == metres) {
+			float scale = std::min(metres > 0.0f ? metres / CLOSE : 1.0f, 1.0f) / length;
+			b.where[0] = x * scale, b.where[1] = y * scale, b.where[2] = z * scale;
+		} else {
+			b.where[0] = b.where[1] = b.where[2] = 0.0f;
+		}
 	}
 	if (mask & CALC_DISTANCE) {
 		float rolloff = s_listener.rolloffFactor * s.rolloffFactor;
@@ -757,7 +792,7 @@ void Commit3d(Buffer & b) {
 		Calculate3d(b, mask);
 		if (mask & CALC_I3DL2SOURCE) CalculateI3dl2Source(b, (float)b.magPos);
 	} else {
-		b.lateral = 0.0f;   // its 3D off: in the middle
+		b.where[0] = b.where[1] = b.where[2] = 0.0f;   // its 3D off: it has no direction
 	}
 	b.parameterMask &= ~mask;
 	ConvertVolumes(b);
@@ -981,16 +1016,19 @@ void Prime(Buffer & b, const Region & r) {
 
 float Attenuation(WORD value) { return value >= 0xFFF ? 0.0f : powf(10.0f, value / (64.0f * -20.0f)); }
 
-// A frame of one voice into the bins.
-// A 3D sound goes to the left and right as it is (after the low pass of its occlusion), by an equal-power pan of
-// where it is from left to right, in place of the console's path: a filter of its direction to each ear (the XDK's
-// HRTF, 31 taps of 8 bits that dull everything: the top octave of a sound straight ahead by 15 dB, all above 2 kHz of
-// one behind by 20 or more), then the image's crosstalk canceller, and both ears into the centre as well, which left
-// some 9 dB between the sides and a comb from the ears' delays. Its distance, cone, doppler, occlusion and reverb are
-// the game's, as they were. PAN_LEVEL keeps a sound as loud as the console's path left it, measured over the same
-// play: one in front 0.348, all of a run 0.398.
-constexpr float PAN_LEVEL = 0.37f;
-void MixVoice(Buffer & b, float bins[BINS][FRAME]) {
+// A frame of one voice: into the bins, and a 3D voice's own sound into the output's channels.
+// A 3D sound is one channel with a direction (after the low pass of its occlusion), which host/spatial.cpp places for
+// the output there is, in place of the console's path for the four bins of its ears: a filter of its direction to each
+// ear (the XDK's HRTF, 31 taps of 8 bits that dull everything: the top octave of a sound straight ahead by 15 dB, all
+// above 2 kHz of one behind by 20 or more), then the image's crosstalk canceller, and both ears into the centre as
+// well, which left some 9 dB between the sides and a comb from the ears' delays. Its distance, cone, doppler,
+// occlusion and reverb are the game's, as they were, and its send to the reverb goes through the bins.
+// OBJECT_LEVEL keeps a sound as loud as the console's path left it. Against that path, measured over the same play, a
+// sound panned into the front bins wants 0.37 (one in front 0.348, all of a run 0.398); the effects image passes the
+// front bins on to the surround ones at half, which the fold to two speakers adds at -3 dB, 1.354 times in all; and a
+// placed sound goes past the image: 0.37 times 1.354.
+constexpr float OBJECT_LEVEL = 0.5f;
+void MixVoice(Buffer & b, float bins[BINS][FRAME], float placed[spatial::MAX_CHANNELS][FRAME]) {
 	Region region = RegionOf(b);
 	if (!region.total) return;
 	if (!b.primed) Prime(b, region);
@@ -1042,7 +1080,7 @@ void MixVoice(Buffer & b, float bins[BINS][FRAME]) {
 	}
 	for (int i = count; i < FRAME; i++) source[0][i] = source[1][i] = 0.0f;
 
-	// a 3D voice: the low pass of its occlusion (PAN_LEVEL has the rest), and of its send to the reverb
+	// a 3D voice: the low pass of its occlusion (OBJECT_LEVEL has the rest), and of its send to the reverb
 	bool spatial = Is3D(b);
 	float direct[FRAME], reverb[FRAME];
 	if (spatial) {
@@ -1059,26 +1097,35 @@ void MixVoice(Buffer & b, float bins[BINS][FRAME]) {
 		float target = 0.0f;
 		BYTE bin = 0;
 		const float * from = source[(slot % b.channels) & 1];
-		if (slot < b.mixBinCount) {
+		bool place = false;
+		if (spatial && slot < 4) {
+			// the console's four ear bins (the front pair and the rear) are one sound here, at the level of the first,
+			// placed by where it is
+			if (slot) continue;
+			place = true;
+			if (b.mixBinCount) target = Attenuation(b.volumeRegisters[0]) * 0.5f * OBJECT_LEVEL;   // (the bins' headroom of one bit)
+		} else if (slot < b.mixBinCount) {
 			bin = b.mixBins[slot];
 			int headroom = bin == BIN_SUBMIX ? 0 : 1;
 			target = Attenuation(b.volumeRegisters[slot]) / (float)(1 << headroom);
-			if (spatial && slot < 4) {
-				// the console's ear bins: the front pair (slots 0 and 2, bins 6 and 7) straight to the left and right,
-				// by an equal-power pan of the source's place from left to right; the rear pair is silent (no surround)
-				if (slot & 1) continue;
-				float angle = (b.lateral + 1.0f) * (float)(PI / 4);
-				bin = slot == 0 ? 0 : 1;
-				from = direct;
-				target *= PAN_LEVEL * (slot == 0 ? cosf(angle) : sinf(angle));
-			} else if (spatial) {
-				from = bin == BIN_I3DL2 ? reverb : source[0];
-			}
+			if (spatial) from = bin == BIN_I3DL2 ? reverb : source[0];
 		}
 		float gain = b.gainsSet ? b.gains[slot] : target;
 		b.gains[slot] = target;
-		if (gain == 0.0f && target == 0.0f) continue;
+		if (gain == 0.0f && target == 0.0f) {
+			if (place) b.place.generation = 0;   // silent: it begins again when it is heard
+			continue;
+		}
 		float delta = (target - gain) * (1.0f / FRAME);
+		if (place) {
+			float sound[FRAME];
+			for (int i = 0; i < FRAME; i++) {
+				gain += delta;
+				sound[i] = direct[i] * gain;
+			}
+			spatial::Render(b.place, sound, b.where, placed);
+			continue;
+		}
 		float * to = bins[bin];
 		for (int i = 0; i < FRAME; i++) {
 			gain += delta;
@@ -1107,11 +1154,13 @@ inline int32_t To24(float v) {
 
 inline int32_t From24(uint32_t v) { return (int32_t)(v << 8) >> 8; }
 
-// A frame of 32 samples to out, left and right. The voices are mixed with the mixer's lock held, the effects run
-// with the processor's.
+// A frame of 32 samples of each of the output's channels to out. The voices are mixed with the mixer's lock held, the
+// effects run with the processor's.
 void Frame(float * out) {
-	static float bins[BINS][FRAME];
+	static float bins[BINS][FRAME], mix[spatial::MAX_CHANNELS][FRAME];
+	const int channels = spatial::Current().channels;
 	memset(bins, 0, sizeof bins);
+	memset(mix, 0, sizeof mix);
 	while (s_waiting) SwitchToThread();
 	// JSRF_MUSICONLY=1, for tests of the music: only the streams of CRI's player are heard (16-bit stereo PCM with the
 	// controls of frequency and volume, 0x20 and 0x80: the music and the spoken lines), none of the sound effects, nor a
@@ -1121,12 +1170,12 @@ void Frame(float * out) {
 	for (Buffer * b : s_buffers) {
 		if (!b->playing || !b->data || (b->flags & SUBMIX)) continue;
 		if (musicOnly && (b->tag != 1 || b->channels != 2 || (b->flags & 0xA0) != 0xA0)) continue;
-		MixVoice(*b, bins);
+		MixVoice(*b, bins, mix);
 		if (s_statsOn) (Is3D(*b) ? s_stats.voices3D : s_stats.voices)++;
 	}
 	LeaveCriticalSection(&s_lock);
 	ProcessorLocked processor;
-	int32_t speakers[6][FRAME];
+	static float speakers[6][FRAME];
 	bool ran = false;
 	if (s_gpLoaded && !s_gpFailed) {
 		ServiceStateLoad();
@@ -1141,7 +1190,7 @@ void Frame(float * out) {
 		s_gp->interrupts &= ~0x80u;
 		if (s_gp->Call(PROCESS_FRAME, FRAME_BUDGET)) {
 			for (int bin = 0; bin < 6; bin++)
-				for (int i = 0; i < FRAME; i++) speakers[bin][i] = From24(x[bin * FRAME + i]) * 2;
+				for (int i = 0; i < FRAME; i++) speakers[bin][i] = (float)From24(x[bin * FRAME + i]) * (2.0f / 8388608.0f);
 			ran = true;
 		} else {
 			s_gpFailed = true;
@@ -1150,40 +1199,36 @@ void Frame(float * out) {
 		s_stats.instructions += s_gp->executed - before;
 	}
 	if (!ran) {
-		// no image: the default program sends the six speaker bins as they are. After a failure the 3D bins go to
-		// the front speakers, so nothing falls silent.
+		// no image: the default program sends the six speaker bins as they are
 		for (int bin = 0; bin < 6; bin++)
-			for (int i = 0; i < FRAME; i++) {
-				float v = bins[bin][i];
-				if (s_gpFailed && bin == 0) v += (bins[6][i] + bins[8][i]) * 0.5f;
-				if (s_gpFailed && bin == 1) v += (bins[7][i] + bins[9][i]) * 0.5f;
-				speakers[bin][i] = To24(v * 0.5f) * 2;   // with the same room as through the processor
-			}
+			for (int i = 0; i < FRAME; i++) speakers[bin][i] = bins[bin][i];
 	}
-	// the encode processor's stereo downmix: the centre and a surround at -3 dB to each side, the low frequency
-	// channel left out. The console limits the sum to 24 bits, which a loud moment clips; here the sum keeps its
-	// size (the speakers may be up to twice full scale, above) and a limiter that looks 64 samples ahead turns it
-	// down over the peak instead.
-	constexpr int64_t FULL = 0x7FFFFF, HALF_POWER = 0x5A8279;
+	// The game's six channels join the placed sounds in the output's (two speakers and headphones have them folded as
+	// the encode processor folds them: the centre and a surround at -3 dB to each side, the low frequency channel left
+	// out). The console limits the sum to 24 bits, which a loud moment clips; here the sum keeps its size and a limiter
+	// that looks 64 samples ahead turns every channel down over the peak of the loudest instead.
+	spatial::Bed(speakers, mix);
 	constexpr int AHEAD = 64;
 	constexpr float CEILING = 0.98f;
-	static float delayed[AHEAD][2], wanted[AHEAD], limiterGain = 1.0f;
+	static float delayed[AHEAD][spatial::MAX_CHANNELS], wanted[AHEAD], limiterGain = 1.0f;
 	static int limiterAt;
 	static bool limiterReady;
+	static int limiterChannels;
+	if (channels != limiterChannels) {   // another output: what waits is of the last one's channels
+		memset(delayed, 0, sizeof delayed);
+		limiterChannels = channels;
+	}
 	if (!limiterReady) {
 		for (float & w : wanted) w = 1.0f;
 		limiterReady = true;
 	}
 	for (int i = 0; i < FRAME; i++) {
-		int64_t centre = speakers[2][i] * HALF_POWER;
-		int64_t left = speakers[0][i] * FULL + centre + speakers[4][i] * HALF_POWER;
-		int64_t right = speakers[1][i] * FULL + centre + speakers[5][i] * HALF_POWER;
-		float l = (float)((left + (1 << 22)) >> 23) * (1.0f / 8388608.0f), r = (float)((right + (1 << 22)) >> 23) * (1.0f / 8388608.0f);
-		float peak = std::max(fabsf(l), fabsf(r));
-		out[i * 2] = delayed[limiterAt][0];
-		out[i * 2 + 1] = delayed[limiterAt][1];
-		delayed[limiterAt][0] = l;
-		delayed[limiterAt][1] = r;
+		float peak = 0.0f;
+		for (int c = 0; c < channels; c++) {
+			out[i * channels + c] = delayed[limiterAt][c];
+			delayed[limiterAt][c] = mix[c][i];
+			peak = std::max(peak, fabsf(mix[c][i]));
+		}
 		wanted[limiterAt] = peak > CEILING ? CEILING / peak : 1.0f;
 		limiterAt = (limiterAt + 1) % AHEAD;
 		float lowest = 1.0f;
@@ -1191,12 +1236,11 @@ void Frame(float * out) {
 		// down within the look-ahead, back up over a tenth of a second
 		if (lowest < limiterGain) limiterGain += (lowest - limiterGain) * 0.12f;
 		else limiterGain += (lowest - limiterGain) * 0.0002f;
-		out[i * 2] = std::clamp(out[i * 2] * limiterGain, -1.0f, 1.0f);
-		out[i * 2 + 1] = std::clamp(out[i * 2 + 1] * limiterGain, -1.0f, 1.0f);
+		for (int c = 0; c < channels; c++) out[i * channels + c] = std::clamp(out[i * channels + c] * limiterGain, -1.0f, 1.0f);
 		if (s_statsOn && limiterGain < 0.999f) s_stats.limited++;
 	}
 	if (s_statsOn) {
-		for (int i = 0; i < FRAME * 2; i++) s_stats.peak = std::max(s_stats.peak, fabsf(out[i]));
+		for (int i = 0; i < FRAME * channels; i++) s_stats.peak = std::max(s_stats.peak, fabsf(out[i]));
 		for (int bin = 0; bin < BINS; bin++)
 			for (int i = 0; i < FRAME; i++) s_stats.peakBins[bin] = std::max(s_stats.peakBins[bin], fabsf(bins[bin][i]));
 		s_stats.frames++;
@@ -1205,9 +1249,11 @@ void Frame(float * out) {
 
 FILE * s_capture;
 DWORD s_captured;
+int s_captureChannels;
 
 void CaptureHeader() {
-	DWORD bytes = s_captured * 8;
+	WORD channels = (WORD)(s_captureChannels ? s_captureChannels : 2);
+	DWORD bytes = s_captured * 4 * channels;
 	struct {
 		char riff[4];
 		DWORD size;
@@ -1218,25 +1264,35 @@ void CaptureHeader() {
 		WORD align, bits;
 		char data[4];
 		DWORD dataSize;
-	} header = { { 'R', 'I', 'F', 'F' }, 36 + bytes, { 'W', 'A', 'V', 'E' }, { 'f', 'm', 't', ' ' }, 16, 3, 2, RATE, RATE * 8, 8, 32,
-		{ 'd', 'a', 't', 'a' }, bytes };
+	} header = { { 'R', 'I', 'F', 'F' }, 36 + bytes, { 'W', 'A', 'V', 'E' }, { 'f', 'm', 't', ' ' }, 16, 3, channels, RATE,
+		(DWORD)RATE * 4 * channels, (WORD)(4 * channels), 32, { 'd', 'a', 't', 'a' }, bytes };
 	fseek(s_capture, 0, SEEK_SET);
 	fwrite(&header, sizeof header, 1, s_capture);
 	fseek(s_capture, 0, SEEK_END);
 	fflush(s_capture);
 }
 
-// A block of the output.
+// A block of the output: BLOCK samples of each of its channels.
 void Mix(float * out) {
+	const int channels = spatial::Current().channels;
 	LARGE_INTEGER start, end, frequency;
 	QueryPerformanceCounter(&start);
-	for (int frame = 0; frame < FRAMES_A_BLOCK; frame++) Frame(out + frame * FRAME * 2);
+	for (int frame = 0; frame < FRAMES_A_BLOCK; frame++) Frame(out + frame * FRAME * channels);
 	QueryPerformanceCounter(&end);
 	QueryPerformanceFrequency(&frequency);
 	if (s_capture) {
-		fwrite(out, sizeof(float), BLOCK * 2, s_capture);
-		s_captured += BLOCK;
-		if (s_captured % RATE < (DWORD)BLOCK) CaptureHeader();
+		if (!s_captureChannels) s_captureChannels = channels;
+		if (channels != s_captureChannels) {
+			// the file is of the channels it began with
+			HostLog("sound: the output has %d channels now, and JSRF_SOUNDDUMP's file ends", channels);
+			CaptureHeader();
+			fclose(s_capture);
+			s_capture = nullptr;
+		} else {
+			fwrite(out, sizeof(float), (size_t)BLOCK * channels, s_capture);
+			s_captured += BLOCK;
+			if (s_captured % RATE < (DWORD)BLOCK) CaptureHeader();
+		}
 	}
 	if (s_statsOn) {
 		s_stats.seconds += (double)(end.QuadPart - start.QuadPart) / frequency.QuadPart;
@@ -1252,16 +1308,182 @@ void Mix(float * out) {
 	}
 }
 
+// ---------------------------------------------------------------- the output
+
+// What the sound is made for, which jsrf.ini's speakers= names by a word: whatever the system's own device is,
+// headphones, two speakers, or speakers about the listener, each such set as the channel mask Windows has for it
+// (spatial::FromMask says where each speaker of a mask stands). After them, custom: the player's own speakers, each
+// channel's place as jsrf.ini's speakerlist= has them (spatial::Parse), which is the one way to speakers above the
+// listener: none of the sets has them.
+struct Output {
+	const char * word, * name;
+	uint32_t mask;
+};
+const Output OUTPUTS[] = {
+	{ "auto", "Auto", 0 }, { "headphones", "Headphones", 0x3 }, { "stereo", "Stereo Speakers", 0x3 }, { "5.1", "5.1", 0x3F },
+	{ "7.1", "7.1", 0x63F } };
+constexpr int OUTPUT_AUTO = 0, OUTPUT_HEADPHONES = 1, OUTPUT_COUNT = (int)std::size(OUTPUTS), OUTPUT_OWN = OUTPUT_COUNT;   // (own: speakers=custom)
+
+volatile LONG s_outputAsked;   // the setting changed: the mixer looks at once
+char s_outputName[32];         // what the sound is made for now, as spatial::Describe says it
+bool s_outputOther;            // and that it is not what was asked for, which the device did not take
+
+#ifdef _WIN32
+// The system's default output device as it is set up: the channel mask of its speakers, its channels above that
+// (<< 32), whether it is headphones (bit 40, by what Windows says the device is: a headset or headphones of their own
+// device, where a pair plugged into the speakers' socket is speakers to it), and bit 41, that there is one. A thread
+// of its own asks every second, so that the mixer never waits for the answer.
+volatile LONG64 s_device;
+
+LONG64 AskDevice() {
+	static const PROPERTYKEY formFactor = { { 0x1da5d803, 0xd492, 0x4edd, { 0x8c, 0x23, 0xe0, 0xc0, 0xff, 0xee, 0x7f, 0x0e } }, 0 };
+	IMMDeviceEnumerator * enumerator = nullptr;
+	IMMDevice * device = nullptr;
+	IAudioClient * client = nullptr;
+	IPropertyStore * store = nullptr;
+	WAVEFORMATEX * format = nullptr;
+	LONG64 found = 0;
+	if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void **)&enumerator)) &&
+	    SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device)) &&
+	    SUCCEEDED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void **)&client)) &&
+	    SUCCEEDED(client->GetMixFormat(&format)) && format) {
+		DWORD mask = format->wFormatTag == WAVE_FORMAT_EXTENSIBLE && format->cbSize >= 22 ? ((WAVEFORMATEXTENSIBLE *)format)->dwChannelMask : 0;
+		found = (LONG64)1 << 41 | (LONG64)(format->nChannels & 0xFF) << 32 | mask;
+		if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, &store))) {
+			PROPVARIANT value;
+			PropVariantInit(&value);
+			if (SUCCEEDED(store->GetValue(formFactor, &value)) && value.vt == VT_UI4 && (value.ulVal == Headphones || value.ulVal == Headset))
+				found |= (LONG64)1 << 40;
+			PropVariantClear(&value);
+		}
+	}
+	if (format) CoTaskMemFree(format);
+	if (store) store->Release();
+	if (client) client->Release();
+	if (device) device->Release();
+	if (enumerator) enumerator->Release();
+	return found;
+}
+
+unsigned __stdcall DeviceThread(void *) {
+	CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+	for (;;) {
+		Sleep(1000);
+		InterlockedExchange64(&s_device, AskDevice());
+	}
+}
+#endif
+
+// The output to make: what speakers= asks for, or with auto what the system's device is, headphones where the system
+// says so of a device of two channels (one of more, a headset that takes 7.1, places the sound itself).
+spatial::Layout WantedOutput() {
+	static const uint32_t usual[9] = { 0, 0x4, 0x3, 0xB, 0x33, 0x3B, 0x3F, 0x70F, 0x63F };   // SDL's speakers for a count of channels
+	spatial::Layout layout;   // two speakers
+	int asked = g_options.speakers;
+	if (asked == OUTPUT_OWN && spatial::Parse(g_options.speakerList, layout)) return layout;
+	if (asked == OUTPUT_HEADPHONES) layout.kind = spatial::HEADPHONES;
+	if (asked > OUTPUT_HEADPHONES && asked < OUTPUT_COUNT) return spatial::FromMask(OUTPUTS[asked].mask);
+	if (asked != OUTPUT_AUTO) return layout;
+	uint32_t channels = 2, mask = 0;
+	bool headphones = false;
+#ifdef _WIN32
+	LONG64 device = s_device;
+	if (!(device >> 41 & 1)) return layout;
+	mask = (uint32_t)device;
+	channels = (uint32_t)(device >> 32 & 0xFF);
+	headphones = (device >> 40 & 1) != 0;
+#else
+	SDL_AudioSpec spec;
+	if (!SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr)) return layout;
+	channels = spec.channels;
+#endif
+	uint32_t bits = 0;
+	for (uint32_t m = mask & 0x3FFFF; m; m &= m - 1) bits++;
+	if (bits != channels || (mask & ~0x3FFFFu)) mask = channels <= 8 ? usual[channels] : 0;
+	if (channels <= 2 || !mask) {
+		if (headphones) layout.kind = spatial::HEADPHONES;
+		return layout;
+	}
+	return spatial::FromMask(mask);
+}
+
+// The device: BLOCKS blocks of the output's channels, 32-bit float (the 24 bits of the console's mix are kept
+// whole), or 16-bit where the device takes no float.
+float s_samples[BLOCKS][BLOCK * spatial::MAX_CHANNELS];
+#ifdef _WIN32
+SHORT s_samples16[BLOCKS][BLOCK * spatial::MAX_CHANNELS];
+struct Device {
+	HWAVEOUT handle = nullptr;
+	HANDLE done = nullptr;
+	bool pcm16 = false;
+	WAVEHDR headers[BLOCKS] = {};
+};
+
+bool OpenDevice(Device & d, const spatial::Layout & layout) {
+	for (int pcm = 0; pcm < 2; pcm++) {
+		WORD bytes = pcm ? 2 : 4, channels = (WORD)layout.channels;
+		WAVEFORMATEXTENSIBLE format = {};
+		format.Format = { (WORD)(pcm ? WAVE_FORMAT_PCM : 3 /* WAVE_FORMAT_IEEE_FLOAT */), channels, RATE, (DWORD)RATE * channels * bytes,
+			(WORD)(channels * bytes), (WORD)(bytes * 8), 0 };
+		if (layout.kind == spatial::SPEAKERS) {
+			// more than a pair: the format that says which speaker each channel is for (none, for the player's own)
+			format.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+			format.Format.cbSize = 22;
+			format.Samples.wValidBitsPerSample = format.Format.wBitsPerSample;
+			format.dwChannelMask = layout.mask;
+			format.SubFormat = { pcm ? 1u : 3u, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
+		}
+		if (waveOutOpen(&d.handle, WAVE_MAPPER, &format.Format, (DWORD_PTR)d.done, 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) continue;
+		d.pcm16 = pcm != 0;
+		for (int i = 0; i < BLOCKS; i++) {
+			d.headers[i] = {};
+			d.headers[i].lpData = pcm ? (LPSTR)s_samples16[i] : (LPSTR)s_samples[i];
+			d.headers[i].dwBufferLength = (DWORD)BLOCK * channels * bytes;
+			waveOutPrepareHeader(d.handle, &d.headers[i], sizeof(WAVEHDR));
+			d.headers[i].dwFlags |= WHDR_DONE;
+		}
+		return true;
+	}
+	d.handle = nullptr;
+	return false;
+}
+
+void CloseDevice(Device & d) {
+	if (!d.handle) return;
+	waveOutReset(d.handle);
+	for (WAVEHDR & header : d.headers) waveOutUnprepareHeader(d.handle, &header, sizeof(WAVEHDR));
+	waveOutClose(d.handle);
+	d.handle = nullptr;
+}
+#else
+// SDL's device, 32-bit float as on Windows. What is queued and not yet played is kept to the same depth.
+struct Device {
+	SDL_AudioStream * stream = nullptr;
+};
+
+bool OpenDevice(Device & d, const spatial::Layout & layout) {
+	SDL_AudioSpec format = { SDL_AUDIO_F32, layout.channels, RATE };
+	d.stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &format, nullptr, nullptr);
+	if (d.stream) SDL_ResumeAudioStreamDevice(d.stream);
+	return d.stream != nullptr;
+}
+
+void CloseDevice(Device & d) {
+	if (d.stream) SDL_DestroyAudioStream(d.stream);
+	d.stream = nullptr;
+}
+#endif
+
 unsigned __stdcall MixerThread(void *) {
 #ifdef __APPLE__
 	// (Windows' THREAD_PRIORITY_TIME_CRITICAL, which the posix SetThreadPriority only remembers: the mix is late on an
 	// efficiency core under load)
 	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 #endif
-	// JSRF_MUTE=1 (tools/test.py): no device, as without one; the mixer still runs at its pace
+	// JSRF_MUTE=1 (tools/test.py): no device, as without one; the mixer still runs at its pace, for the output asked for
 	bool muted = getenv("JSRF_MUTE") && atoi(getenv("JSRF_MUTE"));
-	bool silent = muted;
-	static float samples[BLOCKS][BLOCK * 2];
+	bool silent = true;
+	Device device;
 #ifdef _WIN32
 	// the multimedia scheduler's Pro Audio class keeps this thread running on time when other work is heavy, and
 	// Windows 11 does not throttle it with the window in the background
@@ -1270,67 +1492,89 @@ unsigned __stdcall MixerThread(void *) {
 		DWORD task = 0;
 		if (set) set("Pro Audio", &task);
 	}
-	HANDLE done = CreateEventA(nullptr, FALSE, FALSE, nullptr);
-	// 32-bit float to the device: the 24 bits of the console's mix are kept whole
-	WAVEFORMATEX format = { 3 /* WAVE_FORMAT_IEEE_FLOAT */, 2, RATE, RATE * 8, 8, 32, 0 };
-	HWAVEOUT device = nullptr;
-	bool pcm16 = false;
-	if (!silent && waveOutOpen(&device, WAVE_MAPPER, &format, (DWORD_PTR)done, 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) {
-		format = { WAVE_FORMAT_PCM, 2, RATE, RATE * 4, 4, 16, 0 };
-		pcm16 = true;
-		silent = waveOutOpen(&device, WAVE_MAPPER, &format, (DWORD_PTR)done, 0, CALLBACK_EVENT) != MMSYSERR_NOERROR;
-	}
-	static SHORT samples16[BLOCKS][BLOCK * 2];
-	WAVEHDR headers[BLOCKS] = {};
-	if (!silent)
-		for (int i = 0; i < BLOCKS; i++) {
-			headers[i].lpData = pcm16 ? (LPSTR)samples16[i] : (LPSTR)samples[i];
-			headers[i].dwBufferLength = pcm16 ? sizeof samples16[i] : sizeof samples[i];
-			waveOutPrepareHeader(device, &headers[i], sizeof(WAVEHDR));
-			headers[i].dwFlags |= WHDR_DONE;
-		}
+	device.done = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+	CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+	InterlockedExchange64(&s_device, AskDevice());
+	CloseHandle((HANDLE)_beginthreadex(nullptr, 0, DeviceThread, nullptr, 0, nullptr));
 #else
-	// SDL's device, 32-bit float as on Windows. What is queued and not yet played is kept to the same depth.
-	SDL_AudioStream * stream = nullptr;
-	if (!silent) {
-		SDL_AudioSpec format = { SDL_AUDIO_F32, 2, RATE };
-		if (SDL_InitSubSystem(SDL_INIT_AUDIO)) stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &format, nullptr, nullptr);
-		if (stream) SDL_ResumeAudioStreamDevice(stream);
-		else {
-			HostLog("sound: no device (%s)", SDL_GetError());
-			silent = true;
-		}
+	if (!muted && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+		HostLog("sound: no device (%s)", SDL_GetError());
+		muted = true;
 	}
 #endif
-	LARGE_INTEGER frequency, last;
+	// The output is made for what is wanted (WantedOutput) and the device opened for it, or for two speakers when it
+	// does not take that. Without a device the sound is still made, and the cursors move at a device's pace.
+	spatial::Layout wanted;
+	bool first = true;
+	auto apply = [&]() {
+		CloseDevice(device);
+		spatial::Layout layout = wanted;
+		bool opened = !muted && OpenDevice(device, layout);
+		bool other = !muted && !opened && layout.kind == spatial::SPEAKERS;
+		if (other) {
+			layout = spatial::Layout();
+			opened = OpenDevice(device, layout);
+		}
+		spatial::Configure(layout);
+		silent = !opened;
+		char name[32], asked[32];
+		spatial::Describe(layout, name, sizeof name);
+		spatial::Describe(wanted, asked, sizeof asked);
+		{
+			Locked lock;
+			memcpy(s_outputName, name, sizeof name);
+			s_outputOther = other;
+		}
+		if (other) HostLog("sound: the device does not take %s (%d channels): the output is %s", asked, wanted.channels, name);
+		else HostLog("sound: the output is %s%s%s", name, g_options.speakers == OUTPUT_AUTO ? ", as the system's device is" : "",
+			muted ? " (no device)" : opened ? "" : " (the device did not open)");
+	};
+	LARGE_INTEGER frequency, last, looked;
 	QueryPerformanceFrequency(&frequency);
 	QueryPerformanceCounter(&last);
+	looked = last;
 	double owed = 0;
 	int depth = FIRST_DEPTH;
+	int starved = 0, wakes = 0, worstDone = 0;
+	LARGE_INTEGER reported = {};
 	for (;;) {
+		// what is wanted may be another output now: the setting changed, or the system's device did (looked at once a second)
+		LARGE_INTEGER now;
+		QueryPerformanceCounter(&now);
+		if (first || InterlockedExchange(&s_outputAsked, 0) || (double)(now.QuadPart - looked.QuadPart) / frequency.QuadPart >= 1.0) {
+			looked = now;
+			spatial::Layout layout = WantedOutput();
+			if (first || !spatial::Same(layout, wanted)) {
+				wanted = layout;
+				apply();
+				QueryPerformanceCounter(&last);
+				wakes = 0;   // (a device just opened has every block to fill, and has not run dry)
+			}
+			first = false;
+		}
+		const int channels = spatial::Current().channels;
 		if (silent) {
 			// without a device the cursors still have to move, at the device's pace
 			Sleep(5);
-			LARGE_INTEGER now;
 			QueryPerformanceCounter(&now);
 			owed = std::min(owed + (double)(now.QuadPart - last.QuadPart) / frequency.QuadPart * RATE, (double)BLOCK * 8);
 			last = now;
-			for (; owed >= BLOCK; owed -= BLOCK) Mix(samples[0]);
+			for (; owed >= BLOCK; owed -= BLOCK) Mix(s_samples[0]);
 			continue;
 		}
 #ifndef _WIN32
-		while (SDL_GetAudioStreamQueued(stream) <= (int)((depth - 1) * sizeof samples[0])) {
-			Mix(samples[0]);
-			SDL_PutAudioStreamData(stream, samples[0], sizeof samples[0]);
+		const int blockBytes = BLOCK * channels * (int)sizeof(float);
+		while (SDL_GetAudioStreamQueued(device.stream) <= (depth - 1) * blockBytes) {
+			Mix(s_samples[0]);
+			SDL_PutAudioStreamData(device.stream, s_samples[0], blockBytes);
 		}
 		Sleep(1);
 #else
 		// the device ran dry when every block was done before this wake: a hole in the sound
+		WAVEHDR * headers = device.headers;
 		{
 			int done = 0;
 			for (int i = 0; i < depth; i++) done += (headers[i].dwFlags & WHDR_DONE) != 0;
-			static int starved, wakes, worstDone;
-			static LARGE_INTEGER reported;
 			wakes++;
 			worstDone = std::max(worstDone, done);
 			if (done == depth && wakes > BLOCKS + 2) {
@@ -1340,8 +1584,6 @@ unsigned __stdcall MixerThread(void *) {
 					HostLog("sound underrun: the device ran dry, the queue is %d ms now", depth * 10);
 				}
 			}
-			LARGE_INTEGER now;
-			QueryPerformanceCounter(&now);
 			if (!reported.QuadPart) reported = now;
 			if ((now.QuadPart - reported.QuadPart) / (double)frequency.QuadPart >= 5) {
 				if (starved) HostLog("sound underrun: the device ran dry %d times in 5 s (%d wakes, at most %d of %d blocks waiting)", starved, wakes, worstDone, depth);
@@ -1352,12 +1594,12 @@ unsigned __stdcall MixerThread(void *) {
 		for (int i = 0; i < depth; i++)
 			if (headers[i].dwFlags & WHDR_DONE) {
 				headers[i].dwFlags &= ~WHDR_DONE;
-				Mix(samples[i]);
-				if (pcm16)
-					for (int s = 0; s < BLOCK * 2; s++) samples16[i][s] = (SHORT)lrintf(std::clamp(samples[i][s], -1.0f, 1.0f) * 32767.0f);
-				waveOutWrite(device, &headers[i], sizeof(WAVEHDR));
+				Mix(s_samples[i]);
+				if (device.pcm16)
+					for (int s = 0; s < BLOCK * channels; s++) s_samples16[i][s] = (SHORT)lrintf(std::clamp(s_samples[i][s], -1.0f, 1.0f) * 32767.0f);
+				waveOutWrite(device.handle, &headers[i], sizeof(WAVEHDR));
 			}
-		WaitForSingleObject(done, 20);
+		WaitForSingleObject(device.done, 20);
 #endif
 	}
 }
@@ -1369,6 +1611,7 @@ void Start() {
 	BuildSinc();
 	// JSRF_SOUNDSTATS=1: the mix's levels and cost to the log every two seconds; JSRF_SOUNDDUMP=file: the output as a WAV
 	s_statsOn = getenv("JSRF_SOUNDSTATS") && atoi(getenv("JSRF_SOUNDSTATS"));
+	// (of the output's channels, as many as it has when the file begins)
 	if (const char * path = getenv("JSRF_SOUNDDUMP")) {
 		s_capture = fopen(path, "wb");
 		if (s_capture) CaptureHeader();
@@ -1386,6 +1629,43 @@ void Once(const char * what) {
 }
 
 }  // namespace
+
+// The Sound Output setting (host/window.cpp has it for the settings and jsrf.ini): how many outputs there are to
+// choose here, the number of the player's own speakers (which is past them), the word jsrf.ini's speakers= has for
+// one, the one a word names (or -1), the setting as the settings show it ("Auto (Headphones)", "7.1"), and that it
+// changed.
+int HostSoundOutputs() { return OUTPUT_COUNT; }
+int HostSoundOutputOwn() { return OUTPUT_OWN; }
+const char * HostSoundOutputWord(int output) { return output == OUTPUT_OWN ? "custom" : output >= 0 && output < OUTPUT_COUNT ? OUTPUTS[output].word : "auto"; }
+int HostSoundOutputOf(const char * word) {
+	for (int i = 0; i < OUTPUT_COUNT; i++)
+		if (!strcmp(word, OUTPUTS[i].word)) return i;
+	return strcmp(word, "custom") ? -1 : OUTPUT_OWN;
+}
+void HostSoundOutputText(char * text, int size) {
+	char name[32] = "";
+	bool other = false;
+	if (s_started) {
+		Locked lock;
+		memcpy(name, s_outputName, sizeof name);
+		other = s_outputOther;
+	}
+	int asked = g_options.speakers;
+	if (asked == OUTPUT_AUTO) snprintf(text, size, name[0] ? "Auto (%s)" : "Auto", name);
+	else if (asked == OUTPUT_OWN) snprintf(text, size, other ? "Custom (the device has %s)" : "Custom (%s)", name);
+	else if (asked > 0 && asked < OUTPUT_COUNT) snprintf(text, size, other ? "%s (the device has %s)" : "%s", OUTPUTS[asked].name, name);
+	else snprintf(text, size, "Stereo Speakers");
+#ifdef _WIN32
+	// Windows takes more channels than the device is set up with and folds them itself
+	LONG64 device = s_device;
+	int has = (int)(device >> 32 & 0xFF);
+	if (!other && s_started && (device >> 41 & 1) && has < spatial::Current().channels) {
+		size_t length = strlen(text);
+		snprintf(text + length, size - length, has == 2 ? " (the device is stereo)" : " (the device has %d channels)", has);
+	}
+#endif
+}
+void HostSoundOutputChanged() { InterlockedExchange(&s_outputAsked, 1); }
 
 static int s_directSound;
 
@@ -1499,6 +1779,7 @@ HRESULT __stdcall IDirectSoundBuffer_Play(Buffer * b, DWORD, DWORD, DWORD flags)
 		b->primed = false;
 		b->gainsSet = false;
 		b->directState = b->reverbState = 0;
+		b->place.generation = 0;
 		if (Is3D(*b)) {
 			b->parameterMask |= s_listenerMask;
 			Commit3d(*b);
