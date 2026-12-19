@@ -265,7 +265,7 @@ Picture * FindPicture(int size, uint64_t hash) {
 }
 
 // ---- the event (netwire.h), as the server says it stands ----
-struct { int phase, id, race, me; double until, heard; std::string by; std::vector<Racer> racers; int host; std::vector<int> guests; int kind, mission; uint32_t stake; int bets; } s_event;
+struct { int phase, id, race, me; double until, heard; std::string by; std::vector<Racer> racers; int host; std::vector<int> guests; int kind, mission; uint32_t stake; int bets, laps; } s_event;
 // The game's own racers that this game has for the race (netwire.h): what it tells of each
 struct GuestOut { bool is; GhostState state; int lap, section; uint32_t time; };
 GuestOut s_guestOut[RIVALS_MOST];
@@ -762,6 +762,7 @@ void Receive(double now) {
 			int host = r.u8();
 			std::vector<int> guests;
 			for (int n = r.u8(); n > 0 && r.ok; n--) guests.push_back(r.u8());
+			int laps = r.left ? r.u8() : race < RACE_COUNT ? RACES[race].laps : 1;   // (a server before 0.9.11 does not say)
 			if (!r.ok || phase > EVENT_RESULTS || race >= (int)(sizeof RACES / sizeof *RACES) || kind > EVENT_TAG || mission > 99) break;
 			// One who is out of a Tagger's Tag is out of the event, a moment after they fell: they go back to the world
 			// (Mission/NetRace.cpp) and do not wait for the others. The server keeps their place in it, and their bet.
@@ -778,7 +779,7 @@ void Receive(double now) {
 			if (phase != s_event.phase) Log("the event is in phase %d, this player %s", phase, me < 0 ? "not in it" : "in it");
 			if (id != s_event.id) s_eventLap = s_eventSection = 0, s_eventTime = 0;
 			if (host != s_event.host && host == s_slot) Log("this game has the game's own racers of the race, %d of them", (int)guests.size());
-			s_event = { phase, id, race, me, until, now, PlainText(by, NAME_MAX) ? by : "Someone", racers, host, guests, kind, mission, stake, bets };
+			s_event = { phase, id, race, me, until, now, PlainText(by, NAME_MAX) ? by : "Someone", racers, host, guests, kind, mission, stake, bets, std::max(1, laps) };
 			break;
 		}
 		case PIECEASK: SendPieces(r); break;
@@ -1411,12 +1412,12 @@ int HostNetTagRacer(int index, int * left, int * out) {
 	return 1;
 }
 
-int HostNetEventLaps(void) { return RACES[s_event.race].laps; }
+int HostNetEventLaps(void) { return std::max(1, s_event.laps); }
 // Whether a mission of chapter 9 is a race's track, which only a race leads to
 int HostNetTrack(int mission) { return RaceOfMission(mission) >= 0; }
 void HostNetEventTitle(char * text, int size) {
 	if (s_event.kind == EVENT_TAG) snprintf(text, size, "%s started a Tagger's Tag", s_event.by.c_str());
-	else snprintf(text, size, "%s started a City Rush at %s", s_event.by.c_str(), RACES[s_event.race].name);
+	else snprintf(text, size, "%s started a City Rush at %s, %d lap%s", s_event.by.c_str(), RACES[s_event.race].name, s_event.laps, s_event.laps == 1 ? "" : "s");
 }
 
 int HostNetEventRacer(int index, char * name, int size, int * lap, unsigned * time) {

@@ -12,6 +12,7 @@ long as it is played. The server keeps the score. */
 #include <stdlib.h>
 #include <string.h>
 #include "CMission.hpp"
+#include "CMissionOverlay.hpp"
 #include "RacePathManager.hpp"
 #include "../Event/Action.hpp"
 #include "../Event/CEventCamera.hpp"
@@ -114,7 +115,7 @@ static void TestRacer(CMission * running, CPlayerInput * input, CPlayer * me) {
 	HostLog("race: the game's own racer skates");
 }
 
-// A Tagger's Tag, each tick of it in its stage: nobody is held; everyone has cans to begin with, and one who was tagged
+// A Tagger's Tag, each tick of it in its stage: nobody is held; everyone begins with no cans, and one who was tagged
 // is told so by the count the server keeps (the game's own of a hit: the voice, the flash, and no harm)
 static BOOL s_tagHere;   // this player is in the stage of the Tagger's Tag they are in
 static void TagTick(CPlayer * me, int phase, float left, UINT mission, int at, int index, int racers) {
@@ -126,7 +127,7 @@ static void TagTick(CPlayer * me, int phase, float left, UINT mission, int at, i
 		s_tag.outs = s_tag.out = 0;
 		s_tag.left = 1000;
 		s_tag.outAt = s_tag.hitAt = s_tag.voiceAt = 0.0;
-		if (me->cans < 10) me->cans = 10;
+		me->cans = 0;   // everyone begins with none, as in a race, and finds them in the stage
 		// everyone who came to the stage for it comes in at its door: each goes to their own place on a ring about it
 		// as they arrive, so that nobody stands in another. And so does one who stands in another as the countdown begins.
 		static BOOL spread;
@@ -169,6 +170,29 @@ static void TagTick(CPlayer * me, int phase, float left, UINT mission, int at, i
 	s_tag.outs = outs, s_tag.left = mine, s_tag.out = out;
 }
 
+// Once the first of a race is in, the others have what is left of a minute (the server's: EventTick). It is shown by the
+// game's own countdown, the clock of its timed missions (CMissionClock's kind 2, which the overlay makes), which shows
+// the frames of the mission's timer and is red for the last thirty seconds
+static void LastMinute(BOOL on, float left) {
+	static BOOL shown;
+	static double end;
+	CMission * running = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
+	CMissionOverlay * overlay = (CMissionOverlay *)g_lpActMan->GetAction(eACTID_MISSIONOVERLAY);
+	if (!on && !shown) return;
+	if (running == NULL || overlay == NULL) { if (!on) shown = FALSE; return; }
+	if (on) {
+		// (the earliest end the server's packets tell of: the late ones would have it go back and forth)
+		double now = HostGameSeconds();
+		if (!shown || now + left < end) end = now + left;
+		running->m_dwOnscreenTimerFrames = end > now ? (DWORD)((end - now) * 60.0) : 0;
+		overlay->SetObjects(0x80000000, 0, 1);   // (nothing where it is made already)
+	} else {
+		running->m_dwOnscreenTimerFrames = 0;
+		overlay->SetObjects(0x80000000, 0, 0);
+	}
+	shown = on;
+}
+
 // Each tick of play in a stage of the world (NetDoorsExit): the number of the mission to go to, or -1
 void NetItemsTick(CPlayer * me);   // NetItems.cpp
 void NetRivalsTick(BOOL held, unsigned elapsed, int grid);
@@ -178,6 +202,13 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 	float left;
 	int phase = HostNetEvent(&track, &left, &racers, &mine);
 	CPlayerInput * input = Input();
+	{
+		char first[40];
+		int lap = 0;
+		unsigned time = 0;
+		BOOL in = phase == PLAY && mine >= 0 && (int)mission == track && HostNetEventKind() == 0 && HostNetEventRacer(0, first, sizeof first, &lap, &time) && time != 0;
+		LastMinute(in, left);
+	}
 	// the game's own racers, where this game has them (Player/NetGhost.cpp): none when it is in no race
 	NetRivalsTick(phase <= COUNT, phase >= PLAY ? (unsigned)((HostGameSeconds() - s_go) * 1000.0) : 0, HostNetEventGrid());
 	static BOOL held;

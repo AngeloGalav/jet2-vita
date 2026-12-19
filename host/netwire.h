@@ -87,16 +87,17 @@ inline bool PlainText(const std::string & text, size_t most, bool dollars = fals
 
 // ---- a player as the others see them ----
 // What one game tells the others of its player (src/JSRF/Player/NetGhost.cpp has the same)
-// The game's own racers in a race of the online world. A race with fewer players than RIVAL_FILL has the rest of the
-// game's own (as many as the track has routes for): the server names one racer's game their host, which makes them as
+// The game's own racers in a race of the online world. A race has RACE_FIELD racers: where
+// fewer players are in it the rest are the game's own (if the track has a route for them): the server names one racer's game their host, which makes them as
 // the versus race does, players of the game's own that skate the track's route, and tells the server of each as it tells
 // of its own player (GUESTS: how many are in the packet, then of each its number, its state, the lap, the section and
 // its time once done). The server gives each a slot, and to all the others they are players like any. The host is the racer whose
 // answers come back soonest; when it leaves, the next one takes them on from where they were.
-// /race takes how many are to race, players and the game's own together (/race 20, /race chuo 20): RIVAL_FILL where it
-// is not said. The game has 28 places for players beside its own four, which the game's own racers and the other
+// No more players than RACE_FIELD can join one. /race takes how many laps it is (/race 5, /race chuo 5): LAPS_USUAL
+// where it is not said, LAPS_MOST at the most, and one on a track that does not come round.
+// The game has 28 places for players beside its own four, which the game's own racers and the other
 // players of a host's game share.
-const int RIVAL_FILL = 4, RIVALS_MOST = 28;
+const int RACE_FIELD = 16, RIVALS_MOST = 28, LAPS_USUAL = 2, LAPS_MOST = 5;
 
 // What a player did with the things of a race, which the others in the place have to know of. Each game has its own
 // pickups and its own bombs: one tells what became of its own, the server tells the others of the place, and each of
@@ -339,15 +340,14 @@ template <class Paint> inline int Reputation(const Paint * paint, int gang, int 
 // begins with nothing (CASH_START), and has of the gang they are in its own character (GangCharacter) and its own
 // graffiti of each size (SignatureTag). The other characters and every other graffiti of the board are bought (ITEM_BUY),
 // dearer the later the story gives them; a graffiti bought is theirs in whatever gang they are. Cash comes of the war (a tag
-// made all one's gang's pays the one who finished it CASH_MARK for each of its marks) and of events: the winner of one
-// has CASH_WIN and CASH_RIVAL more for each other player in it (the game's own racers are not players), CASH_WIN_MOST at
-// the most: what the time it takes would pay in the war, however many are in it. The second of three players or more
-// has half of that and the third of four or more a quarter, in tens. Of two players or more, whoever else finished
-// the race, or was not the first out of the Tagger's Tag, has CASH_FINISH. And there are the bets.
+// made all one's gang's pays the one who finished it CASH_MARK for each of its marks) and of events. A race pays by
+// the lap (RacePrize): the more laps it has the more it pays, by the place among all who raced, the game's own racers
+// too, and something to everyone who stayed to its end; a Tagger's Tag pays what a race of TAG_LAPS laps does. And
+// there are the bets.
 // A bet (/bet 200, while an event gathers): the first names the stake, anyone else in the event may match it, and the
 // one of them who ends before the others who bet has it all, whoever won the event.
 const int YOYO = 6, CHARACTERS = 24, BOARD_TAGS = SIZES * 28;
-const uint32_t CASH_START = 0, CASH_MARK = 2, CASH_WIN = 100, CASH_RIVAL = 20, CASH_WIN_MOST = 300, CASH_FINISH = 20, CASH_MOST = 100000000;
+const uint32_t CASH_START = 0, CASH_MARK = 1, CASH_MOST = 100000000;
 enum { BUY_CHARACTER, BUY_TAG };
 struct Account { uint32_t cash, characters; uint8_t tags[(BOARD_TAGS + 7) / 8]; };
 
@@ -357,8 +357,8 @@ struct Account { uint32_t cash, characters; uint8_t tags[(BOARD_TAGS + 7) / 8]; 
 // whom those who run the game for time play: the Love Shockers and the Immortals are cheap, so that the best is not
 // for the rich alone, and Gum is the dearest of all
 inline int CharacterPrice(int character) {
-	static const uint16_t price[CHARACTERS] = { 300, 200, 3500, 400, 400, 600, 300, 1200, 500, 500, 700, 300, 1000, 1000,
-	                                            300, 1000, 1000, 1500, 3000, 1200, 700, 600, 2500, 2000 };
+	static const uint16_t price[CHARACTERS] = { 150, 100, 1750, 200, 200, 300, 150, 600, 250, 250, 350, 150, 500, 500,
+	                                            150, 500, 500, 750, 1500, 600, 350, 300, 1250, 1000 };
 	return character >= 0 && character < CHARACTERS ? price[character] : 0;
 }
 // The character a gang's players have from the start, who is the gang's own (Yoyo for one in no gang)
@@ -375,7 +375,7 @@ inline bool OwnsCharacter(const Account & a, int character, int gang) {
 inline bool FreeTag(int tag, int gang) {
 	return tag < 0 || tag >= BOARD_TAGS || (gang >= 1 && gang <= GANGS && SignatureTag(gang, tag / 28) == tag);
 }
-inline int TagPrice(int tag) { return tag < 0 || tag >= BOARD_TAGS ? 0 : 25 * (1 + tag / 28) + 5 * (tag % 28); }
+inline int TagPrice(int tag) { return tag < 0 || tag >= BOARD_TAGS ? 0 : (25 * (1 + tag / 28) + 5 * (tag % 28)) / 2; }
 inline bool OwnsTag(const Account & a, int tag, int gang) { return FreeTag(tag, gang) || (a.tags[tag >> 3] >> (tag & 7) & 1); }
 
 // ---- events ----
@@ -393,7 +393,7 @@ enum EventPhase : uint8_t {
 // of the versus game's City Rush (three laps, as its own missions say), the story's race down Dogenzaka Hill and the two of the Test Runs' Jet Dashes
 // that are a course of their own (Dogenzaka Hill's and Highway Zero's are those two tracks over again), which are run once
 // from one end to the other.
-struct Arena { int mission; const char * key, * name; int laps, grid, rivals; };   // rivals: how many of the game's own racers the track has routes for
+struct Arena { int mission; const char * key, * name; int laps, grid, rivals; };   // laps: the disc's own, 1 where the track does not come round (a race's are the event's: EVENT); rivals: how many of the game's own racers the track has routes for
 const Arena RACES[] = {
 	{ 82, "expo", "the Rokkaku Expo track", 3, 4, 3 },
 	{ 83, "sewage", "the Sewage Facility track", 3, 4, 3 },
@@ -406,6 +406,16 @@ const Arena RACES[] = {
 	{ 99, "dino", "Sky Dinosaurian Square (Jet Dash)", 1, 1, 0 },
 };
 const int RACE_COUNT = sizeof RACES / sizeof *RACES;
+// What a race pays a player who stayed to its end: the place they finished in, 0 if they did not finish. alone: no
+// other player was in it, only bots and the game's own racers. One who went less than RACE_IDLE in all of it only stood
+// there: nothing, and they are nobody's other player
+const float RACE_IDLE = 1000;
+inline uint32_t RacePrize(int place, bool alone, int laps) {
+	uint32_t lap = place == 0 ? 5 : place == 1 ? 25 : place == 2 ? 20 : place == 3 ? 15 : 10;
+	if (alone && lap > 15) lap = 15;   // (so that the second is not paid more than the first)
+	return lap * (uint32_t)laps;
+}
+const int TAG_LAPS = 2;   // a Tagger's Tag's prizes are those of a race of so many laps
 inline int RaceOfMission(int mission) {   // by the mission's number in chapter 9, or -1
 	for (int i = 0; i < RACE_COUNT; i++)
 		if (RACES[i].mission == mission) return i;

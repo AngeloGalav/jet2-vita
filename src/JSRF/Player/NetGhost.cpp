@@ -108,7 +108,9 @@ static UINT      s_bodyFrame;
 static int       s_bodyKind;
 static D3DVECTOR s_bodyMove;
 
+static void RivalBody(CPlayer * player, int kind);   // below
 void NetGhostBody(CPlayer * player, int kind) {
+	RivalBody(player, kind);
 	if (player->controllerIndex != 0 || player->colliderSphere1->partCnt == 0) return;
 	s_bodyPlayer = player;
 	s_bodyFrame = player->frameCounter;
@@ -609,8 +611,23 @@ static struct Rival {
 	eACTID state; CMission * mission; SomePerPlayerObjMember record; D3DVECTOR end;
 	int lap, section; BOOL taken; unsigned time;
 	Route route;                 // its own of the track's route, without the route's sections (below)
+	UINT bodyFrame; int bodyKind; D3DVECTOR bodyMove; BOOL body;   // what it gave the collisions, as s_bodyPlayer and those
 	D3DVECTOR stood; int still;  // where it was when it last went anywhere, and the ticks since
 } s_rivals[RIVALS];
+
+// One of them gave the collisions its body: the other games' players meet it, and their bombs hit it, as a player's
+CPlayer * NetRivalPlayer(int index);
+static void RivalBody(CPlayer * player, int kind) {
+	if (player->controllerIndex == 0 || player->colliderSphere1->partCnt == 0) return;
+	for (int i = 0; i < RIVALS; i++) {
+		if (NetRivalPlayer(i) != player) continue;
+		s_rivals[i].body = TRUE;
+		s_rivals[i].bodyFrame = player->frameCounter;
+		s_rivals[i].bodyKind = kind;
+		s_rivals[i].bodyMove = player->colliderSphere1->parts[0].offset;
+		return;
+	}
+}
 
 static void RemoveRival(Rival & rival) {
 	CMission * mission = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
@@ -678,6 +695,7 @@ void NetRivalsTick(BOOL held, unsigned elapsed, int grid) {
 			rival.route.sectionCount = 0;
 			rival.record.path = &rival.route;
 			rival.still = 0;
+			rival.body = FALSE;
 			rival.end = place.endPos;
 			rival.time = 0;
 			NetGhostState was;
@@ -748,6 +766,12 @@ void NetRivalsTick(BOOL held, unsigned elapsed, int grid) {
 		state.position[1] = player->position.y;
 		state.position[2] = player->position.z;
 		for (int a = 0; a < 3; a++) state.angles[a] = (&player->angleX)[a];
+		if (rival.body && player->frameCounter - rival.bodyFrame <= 1) {   // (without it nothing of the other games' touches it)
+			state.contact = 1 + rival.bodyKind;
+			state.move[0] = rival.bodyMove.x;
+			state.move[1] = rival.bodyMove.y;
+			state.move[2] = rival.bodyMove.z;
+		}
 		Motion * pose = player->pose;
 		if (pose != NULL && pose->frames > 0) {
 			state.bones = pose->bones < 48 ? pose->bones : 48;

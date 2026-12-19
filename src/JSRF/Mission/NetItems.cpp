@@ -102,7 +102,12 @@ static void Test(CPlayer * me) {
 // (CPlayer::FindPriorityContact) is told so once, and answers as it does for a boosting player met in a versus game:
 // whatever state the player is in then does with it what it does there (down on the ground, off a rail, out of the air).
 static BOOL s_rammed;
+static CPlayer * s_rammedRival;   // or one of the game's own racers that this game has
 BOOL NetItemRammed(CPlayer * player) {
+	if (s_rammedRival != NULL && player == s_rammedRival) {
+		s_rammedRival = NULL;
+		return TRUE;
+	}
 	if (!s_rammed || player != (CPlayer *)g_lpActMan->GetAction(eACTID_PLAYER_MIN)) return FALSE;
 	s_rammed = FALSE;
 	return TRUE;
@@ -119,6 +124,9 @@ void NetItemsTick(CPlayer * me) {
 			if (mine == 1) {
 				s_rammed = TRUE;
 				HostLog("items: this player was rammed");
+			} else if (mine >= 2) {
+				s_rammedRival = NetRivalPlayer(mine - 2);
+				HostLog("items: the game's own racer %d was rammed", mine - 2);
 			}
 			continue;
 		}
