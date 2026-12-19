@@ -339,7 +339,7 @@ template <class Paint> inline int Reputation(const Paint * paint, int gang, int 
 // begins with nothing (CASH_START), and has of the gang they are in its own character (GangCharacter) and its own
 // graffiti of each size (SignatureTag). The other characters and every other graffiti of the board are bought (ITEM_BUY),
 // dearer the later the story gives them; a graffiti bought is theirs in whatever gang they are. Cash comes of the war (a tag
-// made all one's gang's pays the one who finished it a dollar for each of its marks) and of events: the winner of one
+// made all one's gang's pays the one who finished it CASH_MARK for each of its marks) and of events: the winner of one
 // has CASH_WIN and CASH_RIVAL more for each other player in it (the game's own racers are not players), CASH_WIN_MOST at
 // the most: what the time it takes would pay in the war, however many are in it. The second of three players or more
 // has half of that and the third of four or more a quarter, in tens. Of two players or more, whoever else finished
@@ -347,7 +347,7 @@ template <class Paint> inline int Reputation(const Paint * paint, int gang, int 
 // A bet (/bet 200, while an event gathers): the first names the stake, anyone else in the event may match it, and the
 // one of them who ends before the others who bet has it all, whoever won the event.
 const int YOYO = 6, CHARACTERS = 24, BOARD_TAGS = SIZES * 28;
-const uint32_t CASH_START = 0, CASH_WIN = 100, CASH_RIVAL = 20, CASH_WIN_MOST = 300, CASH_FINISH = 20, CASH_MOST = 100000000;
+const uint32_t CASH_START = 0, CASH_MARK = 2, CASH_WIN = 100, CASH_RIVAL = 20, CASH_WIN_MOST = 300, CASH_FINISH = 20, CASH_MOST = 100000000;
 enum { BUY_CHARACTER, BUY_TAG };
 struct Account { uint32_t cash, characters; uint8_t tags[(BOARD_TAGS + 7) / 8]; };
 
