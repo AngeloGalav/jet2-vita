@@ -1,4 +1,7 @@
-// launcher.exe's version resource: the name, description and version Windows shows in the file's properties.
+// launcher.exe's icon (tools/icon.py makes it): Explorer's, its window's and the taskbar's.
+1 ICON "../art/jet2.ico"
+
+// Its version resource: the name, description and version Windows shows in the file's properties.
 // An exe without one is one antivirus models trust less. build.py passes the VERSION file's numbers as V1, V2, V3
 // and the whole of it as VS.
 #include <winver.h>

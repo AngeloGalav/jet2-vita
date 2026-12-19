@@ -1085,6 +1085,11 @@ def main():
         return missing
 
     args.append(str(commons_obj(env)))
+    # the icon
+    r = run(env, ['rc', '/nologo', f'/fo{OUT / "jet2.res"}', str(HOST / 'jet2.rc')])
+    if r.returncode:
+        sys.exit(r.stdout[-3000:])
+    args.append(str(OUT / 'jet2.res'))
     # a first link writes the map the aliases are found in, whatever it misses
     r = link(['/force:unresolved'])
     missing = unresolved(r)

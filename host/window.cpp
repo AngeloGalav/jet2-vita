@@ -11,10 +11,7 @@
 #ifdef _WIN32
 #include <dxgi1_6.h>
 #include "gpu.h"
-#include "titleicon.h"
 #endif
-
-std::wstring HostDataFolder();
 
 HostOptions g_options;
 HWND g_window;
@@ -391,16 +388,10 @@ void HostCreateWindow() {
 	wc.hInstance = GetModuleHandleA(nullptr);
 	wc.lpszClassName = "jsrf";
 	wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-	// the icon is the game's title image, made from the disc here (an exe that an older launcher wrote it into has it
-	// as resource 1)
-	wc.hIcon = LoadIconA(wc.hInstance, MAKEINTRESOURCEA(1));
+	wc.hIcon = LoadIconA(wc.hInstance, MAKEINTRESOURCEA(1));   // jet2.rc's
 	RegisterClassA(&wc);
 	g_window = CreateWindowExA(HostBackground() ? WS_EX_NOACTIVATE | WS_EX_APPWINDOW : 0, "jsrf", "Jet2", WS_OVERLAPPEDWINDOW,
 	                           CW_USEDEFAULT, CW_USEDEFAULT, 640, 480, nullptr, nullptr, wc.hInstance, nullptr);
-	if (!wc.hIcon && ReadTitleImage(HostDataFolder() + L"default.xbe")) {
-		SendMessageA(g_window, WM_SETICON, ICON_BIG, (LPARAM)TitleIcon(GetSystemMetrics(SM_CXICON)));
-		SendMessageA(g_window, WM_SETICON, ICON_SMALL, (LPARAM)TitleIcon(GetSystemMetrics(SM_CXSMICON)));
-	}
 	// the mouse's raw input, whether or not mouse look is on now: the pause screen's settings turn it on
 	RAWINPUTDEVICE mouse = { 1, 2, 0, g_window };   // the generic desktop page's mouse
 	RegisterRawInputDevices(&mouse, 1, sizeof mouse);

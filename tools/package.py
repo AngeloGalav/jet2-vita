@@ -217,11 +217,14 @@ def macos(hd):
     for lib in have.values():
         if '@loader_path' not in run('otool', '-l', str(lib)):
             run('install_name_tool', '-add_rpath', '@loader_path', str(lib))
+    (app / 'Resources').mkdir()
+    shutil.copy2(PORT / 'art/jet2.icns', app / 'Resources/jet2.icns')
     (app / 'Info.plist').write_text(f'''<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 	<key>CFBundleExecutable</key><string>launcher</string>
+	<key>CFBundleIconFile</key><string>jet2</string>
 	<key>CFBundleIdentifier</key><string>io.github.2jet2set.jet2</string>
 	<key>CFBundleName</key><string>Jet2</string>
 	<key>CFBundleDisplayName</key><string>Jet2</string>

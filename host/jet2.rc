@@ -1,0 +1,2 @@
+// Jet2.exe's icon: Explorer's, its window's and the taskbar's (tools/icon.py makes it).
+1 ICON "../art/jet2.ico"

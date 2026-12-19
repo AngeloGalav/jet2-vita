@@ -35,7 +35,7 @@ static const std::wstring & DataFolder() {
 	return folder;
 }
 
-// for the window's icon, of default.xbe (host/window.cpp)
+// for what looks for a file of the disc itself (host/net.cpp, host/online.cpp)
 std::wstring HostDataFolder() { return DataFolder(); }
 
 std::wstring HostCustomMusicFile(int n);   // host/music.cpp

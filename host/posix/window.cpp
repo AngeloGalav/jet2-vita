@@ -16,7 +16,7 @@
 #include "video.h"
 #include "gpu.h"
 #include "host.h"
-#include "titleicon.h"
+#include "icon.h"
 #include "sdlkeys.h"
 #ifdef __APPLE__
 // (the Objective-C runtime's own two, declared here: its headers' BOOL is not windows.h's)
@@ -24,7 +24,6 @@ extern "C" void * sel_registerName(const char * name);
 extern "C" void objc_msgSend(void);
 #endif
 
-std::wstring HostDataFolder();                                        // host/files.cpp
 extern "C" int HostNetKey(unsigned message, unsigned long long key);  // host/net.cpp: the chat's keys
 extern "C" int HostNetTyping(void);                                    // host/online.cpp: a line is being typed
 void HostReadOptions();                                               // host/window.cpp
@@ -228,17 +227,6 @@ bool gpu::DisplayHdr(HWND window, float * peak) {
 
 // ---- the window ----------------------------------------------------------------------------------------------------
 
-// The game's title image as an icon of one size (titleicon.h makes it as Windows' icons are: rows of blue, green, red
-// and alpha from the bottom up, after a header of 40 bytes)
-static SDL_Surface * IconSurface(int size) {
-	std::vector<BYTE> image = IconImage(size);
-	SDL_Surface * surface = SDL_CreateSurface(size, size, SDL_PIXELFORMAT_BGRA32);
-	if (!surface) return nullptr;
-	for (int y = 0; y < size; y++)
-		memcpy((BYTE *)surface->pixels + (size_t)y * surface->pitch, &image[40 + (size_t)(size - 1 - y) * size * 4], (size_t)size * 4);
-	return surface;
-}
-
 void HostResizeWindow();
 
 void HostCreateWindow() {
@@ -255,19 +243,7 @@ void HostCreateWindow() {
 	const SDL_WindowFlags background = HostBackground() ? SDL_WINDOW_NOT_FOCUSABLE : 0;
 	g_window = SDL_CreateWindow("Jet2", 640, 480, api | background | SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 	if (!g_window) HostFatal("SDL made no window: %s", SDL_GetError());
-	// the icon is the game's title image, made from the disc here: at each size a desktop may show it at
-	if (ReadTitleImage(HostDataFolder() + L"default.xbe")) {
-		if (SDL_Surface * icon = IconSurface(64)) {
-			for (int size : { 16, 32, 48, 128 }) {
-				if (SDL_Surface * other = IconSurface(size)) {
-					SDL_AddSurfaceAlternateImage(icon, other);
-					SDL_DestroySurface(other);
-				}
-			}
-			SDL_SetWindowIcon(Window(), icon);
-			SDL_DestroySurface(icon);
-		}
-	}
+	SetWindowIcon(Window());
 	HostResizeWindow();
 	SDL_ShowWindow(Window());
 	SDL_SyncWindow(Window());

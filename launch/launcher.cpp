@@ -21,7 +21,6 @@
 #include <algorithm>
 #include <string>
 #include <vector>
-#include "../host/titleicon.h"
 #include "../host/pads.h"
 #include "../host/modes.h"
 #define MUSICCACHE_ENCODER
@@ -47,6 +46,7 @@ namespace fs = std::filesystem;
 #pragma comment(lib, "gdiplus.lib")
 #else
 #include "../host/posix/sdlkeys.h"
+#include "../host/icon.h"
 #include <spawn.h>
 #include <signal.h>
 #include <sys/statvfs.h>
@@ -762,33 +762,6 @@ static std::wstring KeyName(int key) {
 	if (scan && GetKeyNameTextW((LONG)(scan << 16 | (extended ? 1 << 24 : 0)), text, 64)) return text;
 	swprintf(text, 64, L"Key %d", key);
 	return text;
-#endif
-}
-
-// The icon is the game's title image (host/titleicon.h), read from the player's unpacked disc and given to this window
-// as it runs. No executable is written: an antivirus takes an unsigned program that was changed on disk after it was
-// built for a threat and removes it (Windows Defender did, to a launcher that had written the icon into itself), so in
-// Explorer the three executables keep the plain icon. The game's window makes its icon the same way (host/window.cpp).
-static void GiveIcons(HWND window) {
-	wchar_t data[MAX_PATH];
-	if (s_title.empty() && !ReadTitleImage(GetEnvironmentVariableW(L"JSRF_DATA", data, MAX_PATH) ? std::wstring(data) + L"\\default.xbe" : s_folder + L"game\\default.xbe"))
-		return;
-#ifdef _WIN32
-	for (int big = 1; big >= 0; big--) {
-		int size = GetSystemMetrics(big ? SM_CXICON : SM_CXSMICON);
-		if (HICON icon = TitleIcon(size))
-			SendMessageW(window, WM_SETICON, big ? ICON_BIG : ICON_SMALL, (LPARAM)icon);
-	}
-#else
-	// (as the game's window has it, host/posix/window.cpp: the image is BGRA from the bottom up, after 40 bytes)
-	const int size = 256;
-	std::vector<BYTE> image = IconImage(size);
-	if (SDL_Surface * surface = SDL_CreateSurface(size, size, SDL_PIXELFORMAT_BGRA32)) {
-		for (int y = 0; y < size; y++)
-			memcpy((BYTE *)surface->pixels + (size_t)y * surface->pitch, &image[40 + (size_t)(size - 1 - y) * size * 4], (size_t)size * 4);
-		SDL_SetWindowIcon(s_sdl, surface);
-		SDL_DestroySurface(surface);
-	}
 #endif
 }
 
@@ -2096,7 +2069,6 @@ static void Posted(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
 		SetWindowTextW(window, L"Jet Set Radio Future");
 		LookForGame();
 		if (!lparam) {
-			GiveIcons(window);
 			FindMissions();
 			s_set.language = 0;
 			for (size_t i = 0; i < s_languagesHere.size(); i++) if (s_languagesHere[i] == 1) s_set.language = (int)i;
@@ -2291,8 +2263,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *, int show) {
 	wc.hInstance = instance;
 	wc.lpszClassName = L"jsrf launcher";
 	wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-	wc.hIcon = LoadIcon(wc.hInstance, MAKEINTRESOURCE(1));   // one a build gave it; GiveIcons sets the game's title image
-	if (!wc.hIcon) wc.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
+	wc.hIcon = LoadIcon(wc.hInstance, MAKEINTRESOURCE(1));   // launcher.rc's
 	RegisterClassW(&wc);
 	DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
 	s_width = (int)(W * s_scale + 0.5f);
@@ -2309,7 +2280,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t *, int show) {
 	SelectObject(s_memory, bitmap);
 	if (Shoot(bitmap)) return 0;
 	DragAcceptFiles(window, TRUE);
-	GiveIcons(window);
 	pads::Start();
 	SetTimer(window, 1, 33, nullptr);
 	StartMusic(window);   // the custom music's songs the cache lacks, from now, whatever the setting (one turned on later finds them done)
@@ -2506,7 +2476,7 @@ int main(int, char **) {
 	SDL_SetRenderLogicalPresentation(renderer, s_width, s_height, SDL_LOGICAL_PRESENTATION_LETTERBOX);
 #endif
 	SDL_Texture * texture = nullptr;
-	GiveIcons(s_window);
+	SetWindowIcon(s_sdl);
 	pads::Start();
 	StartMusic(s_window);   // the custom music's songs the cache lacks, from now, whatever the setting (one turned on later finds them done)
 	SDL_ShowWindow(s_sdl);
