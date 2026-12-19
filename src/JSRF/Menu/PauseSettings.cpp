@@ -132,6 +132,7 @@ static void Change(int direction) {
 // Reads the pad while the settings are open; FALSE when they are not, and the pause menu reads it.
 BOOL PauseSettingsInput() {
 	if (!s_open) return FALSE;
+	HostScreen("settings row=%d item=%d", s_selected, s_order[s_selected]);   // port: a test's script steps on it (host/script.cpp)
 	const Inputs & in = g_activeControllerInput_MAYBE;
 	if (in.pressedButtonMask & (0x40 | 8 | 2 | 4 | 1)) {   // Y, B, back, A or start: closed
 		s_open = FALSE;

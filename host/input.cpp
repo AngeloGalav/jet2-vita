@@ -315,7 +315,30 @@ double HostTestTime(const char * text);
 
 // JSRF_INPUT="start@20,a@24,up@30+5,a@p2,a@m1": presses for testing, at a time in seconds of the game's clock ("p2":
 // two seconds after play begins, "m1": one after the title's Load Game menu came up), held 0.1 s or the time after '+'.
+// A button by its name in a test's script, down on the pad
+static void Down(XPad & pad, const char * name) {
+	static const char * analog[8] = { "a", "b", "x", "y", "black", "white", "lt", "rt" };
+	for (int i = 0; i < 8; i++)
+		if (!strcmp(name, analog[i])) pad.analog[i] = 255;
+	if (!strcmp(name, "start")) pad.buttons |= 0x10;
+	if (!strcmp(name, "back")) pad.buttons |= 0x20;
+	if (!strcmp(name, "up")) pad.ly = 32767;
+	if (!strcmp(name, "down")) pad.ly = -32767;
+	if (!strcmp(name, "left")) pad.lx = -32767;
+	if (!strcmp(name, "right")) pad.lx = 32767;
+	if (!strcmp(name, "dup")) pad.buttons |= 1;
+	if (!strcmp(name, "ddown")) pad.buttons |= 2;
+	if (!strcmp(name, "dleft")) pad.buttons |= 4;
+	if (!strcmp(name, "dright")) pad.buttons |= 8;
+	if (!strcmp(name, "look") || !strcmp(name, "lookright")) pad.rx = 32767;
+	if (!strcmp(name, "lookleft")) pad.rx = -32767;
+	if (!strcmp(name, "lookup")) pad.ry = 32767;
+	if (!strcmp(name, "lookdown")) pad.ry = -32767;
+}
+
+const char * HostScriptButton();   // host/script.cpp: the button a script (JSRF_SCRIPT) holds now
 static void Scripted(XPad & pad) {
+	if (const char * held = HostScriptButton()) Down(pad, held);
 	static const char * script = getenv("JSRF_INPUT");
 	if (!script) return;
 	double now = HostGameSeconds();
@@ -327,23 +350,7 @@ static void Scripted(XPad & pad) {
 		// down from at until at + held, not at it, so that a press is as long at every update rate (the clock's steps are
 		// sums of 1/60 or 1/240: within a millionth)
 		if (now + 1e-6 < at || now + 1e-6 >= at + held) continue;
-		static const char * analog[8] = { "a", "b", "x", "y", "black", "white", "lt", "rt" };
-		for (int i = 0; i < 8; i++)
-			if (!strcmp(name, analog[i])) pad.analog[i] = 255;
-		if (!strcmp(name, "start")) pad.buttons |= 0x10;
-		if (!strcmp(name, "back")) pad.buttons |= 0x20;
-		if (!strcmp(name, "up")) pad.ly = 32767;
-		if (!strcmp(name, "down")) pad.ly = -32767;
-		if (!strcmp(name, "left")) pad.lx = -32767;
-		if (!strcmp(name, "right")) pad.lx = 32767;
-		if (!strcmp(name, "dup")) pad.buttons |= 1;
-		if (!strcmp(name, "ddown")) pad.buttons |= 2;
-		if (!strcmp(name, "dleft")) pad.buttons |= 4;
-		if (!strcmp(name, "dright")) pad.buttons |= 8;
-		if (!strcmp(name, "look") || !strcmp(name, "lookright")) pad.rx = 32767;
-		if (!strcmp(name, "lookleft")) pad.rx = -32767;
-		if (!strcmp(name, "lookup")) pad.ry = 32767;
-		if (!strcmp(name, "lookdown")) pad.ry = -32767;
+		Down(pad, name);
 	}
 }
 

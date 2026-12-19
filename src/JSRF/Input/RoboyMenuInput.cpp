@@ -614,6 +614,8 @@ void CRoboyMenuFull::PollController() {
 		}
 		return;
 	}
+	// port: what a test's script steps on (host/script.cpp)
+	HostScreen("garage page=%d item=%d", this->page, this->pages[this->page].selection);
 	if (g_activeControllerInput_MAYBE.pressedButtonMask & 4) {
 		this->SelectItem();
 		return;

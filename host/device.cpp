@@ -36,6 +36,7 @@ using Microsoft::WRL::ComPtr;
 
 void HostCreateWindow();
 void HostSkipToMission();
+void HostScriptTick();
 bool HostPlaying();
 // Aligned memory of the host's malloc (the runtime's _aligned_malloc has a heap of its own, anywhere in the 64-bit
 // address space, and the game is handed this memory: host/lowmem.cpp).
@@ -701,6 +702,7 @@ static void ReportFrameEnd(gpu::Texture * texture) {
 
 double HostGameSeconds();
 static bool s_shotNow;   // a shot is wanted of this frame (the last one, at JSRF_EXIT)
+void HostShotNow() { s_shotNow = true; }   // (a script's, host/script.cpp)
 
 double HostTestTime(const char * text);
 
@@ -999,6 +1001,7 @@ extern "C" int HostSkipDraw(void) {
 	// every tick, not only those drawn: at 240 Hz a hitch at boot left the one tick of the logos' load undrawn, and a
 	// test went into the intros
 	HostSkipToMission();
+	HostScriptTick();   // host/script.cpp: a test's script, a step at a time
 	Trace(s_ticks);   // the state after the ticks done
 	StateHash(s_ticks);
 	s_ticks++;

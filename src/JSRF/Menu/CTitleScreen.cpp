@@ -140,6 +140,11 @@ void CTitleScreen::Exec0Default() {
 		this->titleSprites->sprites[2]->alphaOverride = 0;
 		this->animFrame = (float)(*this->animation)->frames - 1.0f;
 	}
+	// port: what a test's script steps on (host/script.cpp)
+	// (its animation and what follows it, which start ends, and PRESS START)
+	if (this->state == 1 || this->state == 2 || this->state == 5 || this->state == 6) HostScreen("title:intro");
+	if (this->state == 3) HostScreen("title:press");
+	if (this->state == 4 && !PauseSettingsOpen() && !NetLobbyOpen()) HostScreen("title:menu cursor=%d saves=%d", this->menuCursor, this->saveExists);
 	(this->*g_titleStateExecs[this->state])();
 	this->frameCount++;
 }

@@ -324,6 +324,10 @@ static const char * const SEQUENCE_STEPS[] = {
 	"StartEndingSaveMenu", "WaitEndEndingSaveMenu", "ReturnFromEndingSaveMenu"
 };
 
+const char * HostStepName(int step) {
+	return step >= 0 && step < (int)(sizeof SEQUENCE_STEPS / sizeof *SEQUENCE_STEPS) ? SEQUENCE_STEPS[step] : "?";
+}
+
 bool HostPlaying();
 // Once a frame (host/device.cpp): a line in the log each time the game's flow changes (the main sequence's step, play
 // up or a menu over it) or the stage, mission or character does, so that a log says where the player was all along
@@ -359,6 +363,8 @@ bool HostStageUp() {
 	return false;
 }
 
+bool HostActionUp(unsigned id) { return g_lpActMan && g_lpActMan->GetAction((eACTID)id); }
+
 // Whether the HUD of play is up: a player's camera and no menu over it. Only then does widescreen move the HUD to the
 // window's edges; everywhere else the 2D stays where the 4:3 picture has it and only what covers the whole width
 // stretches, so a screen nobody has looked at in widescreen is not pulled apart.
@@ -380,7 +386,9 @@ static bool AutoScenes() {   // JSRF_AUTO=2: the scenes are played through, only
 	return play;
 }
 
+extern "C" void HostScreen(const char * format, ...);   // host/script.cpp
 extern "C" int HostSkipEvent(int startHeld) {
+	HostScreen("scene");   // (a scene that start, held, skips)
 	if (HostAutoSkip() && !AutoScenes()) return 1;
 	if (HostNetState() == 3) return 1;   // an online game has no scenes: nobody waits for one
 	double now = HostGameSeconds();

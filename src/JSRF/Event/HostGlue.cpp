@@ -98,3 +98,48 @@ extern "C" void HostGameState(void (*put)(const char * line)) {
 	put(line);
 	bytes("table", (const unsigned char *)&g_lpActMan->m_lpActTbl[from], 64 * (int)sizeof g_lpActMan->m_lpActTbl[0]);
 }
+
+// The mission's talk characters, for a test's script (host/script.cpp, "where" and "near talk"): the n-th in the
+// game's list, its number in the mission's file, its talk event (-1: none) and where its first entry stands; 0 past
+// the last. A character is talked to by the right trigger inside its outer box, and by itself inside its inner one (CTalkRegistry).
+#include "../Mission/RacePathManager.hpp"
+static TalkCharacterNode * TalkNode(int n) {
+	TalkCharacterNode * node = g_talkRegistry.characters;
+	while (node && n-- > 0) node = node->next;
+	return node;
+}
+extern "C" int HostTalkCharacter(int n, int * index, int * event, float * at) {
+	TalkCharacterNode * node = TalkNode(n);
+	if (!node) return 0;
+	*index = node->index;
+	*event = node->character.event;
+	at[0] = at[1] = at[2] = 0.0f;
+	if (node->entryCount && node->entries) {
+		at[0] = node->entries[0].matrix[12];
+		at[1] = node->entries[0].matrix[13];
+		at[2] = node->entries[0].matrix[14];
+	}
+	return 1;
+}
+// Whether a point is in the n-th's boxes: 2 its inner one, 1 its outer, 0 neither
+extern "C" int HostTalkInside(int n, const float * point) {
+	TalkCharacterNode * node = TalkNode(n);
+	if (!node) return 0;
+	D3DVECTOR p = { point[0], point[1], point[2] };
+	if (!node->character.boundsOnly_MAYBE && someVecsDirectionCheck(&p, node->character.bounds2)) return 2;
+	return someVecsDirectionCheck(&p, node->character.bounds) ? 1 : 0;
+}
+
+// The talk character the first player can talk to now, by its number in the mission's file: they stand in its outer
+// box, where the game shows the talk mark over it and the right trigger talks; -1 when there is none
+#include "../Player/CPlayer.hpp"
+extern "C" int HostTalkOffered(void) {
+	CPlayer * p = g_lpActMan ? (CPlayer *)g_lpActMan->GetAction(eACTID_PLAYER_MIN) : NULL;
+	if (!p || !p->talkTrigger.touched_MAYBE) return -1;
+	// (the trigger does not keep whose box it touched: the one the player stands in)
+	float at[3] = { p->position.x, p->position.y, p->position.z };
+	int n = 0;
+	for (TalkCharacterNode * node = g_talkRegistry.characters; node; node = node->next, n++)
+		if (HostTalkInside(n, at) == 1) return node->index;
+	return -1;
+}

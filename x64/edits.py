@@ -638,7 +638,8 @@ HOOKS = {
     # press moves on are moved on, as if A were pressed each tick (tools/test.py). The scenes also end when start is held
     # (HostSkipEvent: hold to skip).
     'JSRF/Input/PadHost.hpp': [('extern int g_controllerReconnected_MAYBE;',
-                                'extern int g_controllerReconnected_MAYBE;\nextern "C" int HostAutoSkip(void);\nextern "C" int HostSkipEvent(int startHeld);')],
+                                'extern int g_controllerReconnected_MAYBE;\nextern "C" int HostAutoSkip(void);\nextern "C" int HostSkipEvent(int startHeld);\n'
+                                'extern "C" void HostScreen(const char * format, ...);')],
     # A test that runs faster than the sound plays (JSRF_FAST) sees an ADX stream wait five seconds of its ticks for
     # room (error -2): the disc error is not shown for it (the x64 build has this in its own CTrtADXStreamManagerXbox)
     'JSRF/Sound/CTrtADXStreamManagerXbox.cpp': [
@@ -680,10 +681,45 @@ HOOKS = {
     'JSRF/Hud/CTextBox.cpp': [
         ('''		if (this->canSkip != 0
 			&& ((g_inputs[0].pressedButtonMask & 4)''', '''		if (this->canSkip != 0
-			&& (HostAutoSkip() || (g_inputs[0].pressedButtonMask & 4)'''),
+			&& ((HostScreen("text:writing"), HostAutoSkip()) || (g_inputs[0].pressedButtonMask & 4)'''),
         ('''			if (g_inputs[0].pressedButtonMask & 4) {
-				this->AdvanceLine();''', '''			if (HostAutoSkip() || (g_inputs[0].pressedButtonMask & 4)) {
+				this->AdvanceLine();''', '''			HostScreen("text:written line=%d of=%d %.200s", this->line, this->lineCount, this->buffer);
+			if (HostAutoSkip() || (g_inputs[0].pressedButtonMask & 4)) {
 				this->AdvanceLine();'''),
+    ],
+    # What a test's script steps on (host/script.cpp, JSRF_SCRIPT): each of these screens says, every tick it reads the
+    # pad, that it does and what is under its cursor. The save menu: its list of devices, of the three saves or the
+    # Yes and No (cursor 0 is Yes), whether it saves or loads, and which of the three saves are used.
+    'JSRF/Menu/CSaveMenu.cpp': [
+        ('''		if (this->inputEnabled_MAYBE) {
+			InputMenu();''', '''		if (this->inputEnabled_MAYBE) {
+			HostScreen("save:%s mode=%s cursor=%d used=%d%d%d", this->current == 0 ? "devices" : this->current == 1 ? "slots" : "confirm",
+			           this->mode == 0 ? "save" : "load", this->menus[this->current].cursor, this->slots[0].used == TRUE, this->slots[1].used == TRUE, this->slots[2].used == TRUE);
+			InputMenu();'''),
+    ],
+    # the logos: which of the four, coming in, shown (a press ends it) or going out, then the legal screen, which no
+    # press ends before seven seconds
+    'JSRF/Menu/Opening.cpp': [
+        ('''void Opening::Exec0Default() {
+	g_lpActMan->DrawChildren();''', '''void Opening::Exec0Default() {
+	if (this->logoDisplayState < 12) HostScreen("logos logo=%d %s", (int)this->logoDisplayState / 3, this->logoDisplayState % 3 == 0 ? "in" : this->logoDisplayState % 3 == 1 ? "shown" : "out");
+	else HostScreen("logos legal");
+	g_lpActMan->DrawChildren();'''),
+    ],
+    # a message box, with its words
+    'JSRF/Actor/CSysPortalManager.cpp': [
+        ('#include "../Hud/Timer.hpp"\n', '#include "../Hud/Timer.hpp"\nextern "C" void HostScreen(const char * format, ...);   // host/script.cpp\n'),
+        ('''	case 1:
+		if (this->controller >= 0) {
+			this->CheckOwnerPadInput();''', '''	case 1:
+		HostScreen("message %s", this->message ? this->message : "");
+		if (this->controller >= 0) {
+			this->CheckOwnerPadInput();'''),
+    ],
+    # a box of two choices (cursor 0 is the first, Yes)
+    'JSRF/Menu/CChoiceBox.cpp': [
+        ('void CChoiceBox::ReadChoiceAnyPad() {\n', 'void CChoiceBox::ReadChoiceAnyPad() {\n	HostScreen("choice cursor=%d", *this->choice);\n'),
+        ('void CChoiceBox::ReadChoiceInput() {\n', 'void CChoiceBox::ReadChoiceInput() {\n	HostScreen("choice cursor=%d", *this->choice);\n'),
     ],
     # The fixes a PC needs: on the Xbox they could not happen, or did nothing.
     # A cubic curve's point at 0 is a copy of 16 bytes at its key descriptor (the descriptor's addresses, read as
@@ -888,6 +924,11 @@ HOOKS = {
     # last (0x29), which no cell has, so the cursor starts on the first unlocked character; on x64 the DWORD index is
     # 4 GB past the array and the game crashed loading a save from the title. The same word here.
     'JSRF/Menu/CCharacterSelectOverlay.cpp': [
+        # (what a test's script steps on, as the save menu above)
+        ('''		} else {
+			this->State3();''', '''		} else {
+			HostScreen("character cursor=%d", this->cursor);
+			this->State3();'''),
         ('	this->character = someCharIdMapping[g_lpActMan->GetGlobal(eGLOBAL_CHARID_P1)];',
          '	UINT charId = g_lpActMan->GetGlobal(eGLOBAL_CHARID_P1);\n'
          '	extern BOOL NetCharacterMine(int character);\n'
