@@ -176,6 +176,8 @@ void CPauseScreen::DrawListCoveredPause(unsigned) {
 // Status: matching
 // Items of page 0 by mode: four items (two of them disabled in mode 0), or
 // two in mode 2 (the second disabled for kinds 2 and 8 of the pause options).
+extern "C" int HostNetState(void);          // host/online.cpp: 3 in the online world
+
 void CPauseScreen::FillPage0Items() {
 	switch (this->mode) {
 	case 0:
@@ -190,6 +192,8 @@ void CPauseScreen::FillPage0Items() {
 		this->pages[0].count = 4;
 		this->items[0] = (PauseItem *)operator new(4 * sizeof(PauseItem));
 		memcpy(this->items[0], g_pausePage0Items, 4 * sizeof(PauseItem));
+		// port: nothing is saved in the online world (Input/PauseScreenInput.cpp), so Save is dark there
+		if (HostNetState() == 3) this->items[0][1].enabled = FALSE;
 		this->pages[this->page].selection = 3;
 		break;
 	case 2:

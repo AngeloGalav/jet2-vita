@@ -654,6 +654,20 @@ HOOKS = {
         ('		if (g_SaveData.GetEventSeen(this->eventId) && (g_activeControllerInput_MAYBE.pressedButtonMask & 5)) {',
          '		if (HostSkipEvent(g_activeControllerInput_MAYBE.heldButtonMask & 1) || g_SaveData.GetEventSeen(this->eventId) && (g_activeControllerInput_MAYBE.pressedButtonMask & 5)) {'),
     ],
+    # A line that names a pad's button names the key instead for a player on the keyboard (MenuKeyText,
+    # src/JSRF/Menu/MenuKeys.cpp): "Press the B Button to go back." Where the game draws a line and where it measures one.
+    'JSRF/Hud/TextGlyphs.cpp': [
+        ('void drawText(float x, float y, float z, D3DCOLOR colour, float scaleX, float scaleY, char * str) {\n',
+         'char * MenuKeyText(char * text);\n'
+         'void drawText(float x, float y, float z, D3DCOLOR colour, float scaleX, float scaleY, char * str) {\n'
+         '	str = MenuKeyText(str);\n'),
+        ('void drawTextEx(float x, float y, float z, D3DCOLOR colour, float scaleX, float scaleY, char * str) {\n',
+         'void drawTextEx(float x, float y, float z, D3DCOLOR colour, float scaleX, float scaleY, char * str) {\n'
+         '	str = MenuKeyText(str);\n'),
+        ('float TextStringWidth(float scaleFactor, char * text) {\n',
+         'float TextStringWidth(float scaleFactor, char * text) {\n'
+         '	text = MenuKeyText(text);\n'),
+    ],
     # A glyph's rows of the font page half a texel inside its cell (src/JSRF/Hud/CTextRenderer.cpp has the same): the
     # cells touch and text is filtered, so the top row of pixels read half of the last row of the cell above, a line
     # over the s of "Immortals" (the bottom of the g above it on the page).
@@ -890,6 +904,18 @@ HOOKS = {
          '		drawText(320.0f - width, 416.0f, 1.1f, 0xFF000064, 0.8f, 0.8f, charNames[g_Language.Get()][someCharIdArray[this->cells[this->cursor].id]]);\n'
          '		extern void NetCharacterPrice(int character);\n'
          '		NetCharacterPrice(someCharIdArray[this->cells[this->cursor].id]);\n'),
+    ],
+    # the save points' character page online, as the garage's character select above: a character that is not the
+    # player's is dark, and what the one under the cursor costs is at the bottom (the buying is CPauseScreen::SelectItem's,
+    # src/JSRF/Input/PauseScreenInput.cpp)
+    'JSRF/Menu/CharacterPortraits.cpp': [
+        ('				if (menu->GetItemValue(1, i) == 0) {\n',
+         '				extern BOOL NetCharacterMine(int character);\n'
+         '				if (menu->GetItemValue(1, i) == 0 && NetCharacterMine(someCharIdArray[menu->GetItemId(1, i)])) {\n'),
+        ('		drawText(576.0f - width, 410.0f, 1.1f, 0xFFFFFFFF, 0.7f, 0.7f, g_backLineTexts[g_Language.Get()]);\n',
+         '		drawText(576.0f - width, 410.0f, 1.1f, 0xFFFFFFFF, 0.7f, 0.7f, g_backLineTexts[g_Language.Get()]);\n'
+         '		extern void NetCharacterPrice(int character);\n'
+         '		NetCharacterPrice(someCharIdArray[menu->GetItemId(1, menu->GetPageSelection(1))]);\n'),
     ],
     # The versus stages' effects (effect file 5) are read with the player effects of entry 25 of g_effectPaths, which has
     # 25: on the Xbox the word after the table, g_effectPathPtcl00_MAYBE's one path. Here the two are wherever the

@@ -17,6 +17,7 @@ by its constructor), so it is in PauseScreen.cpp. See that file.
 // port: the custom music (host/music.cpp): the garage's music list holds its songs after the game's, or alone
 extern "C" int HostCustomMusicMode(void);
 extern "C" int HostCustomMusicCount(void);
+extern "C" int HostNetState(void);   // host/online.cpp: 3 in the online world
 static int s_gameSongs = 30;   // how many of the list's first items are the game's songs (0x1E on), the rest custom (0x100 on)
 
 BOOL IsTitleSettingsShortcutActive();
@@ -41,6 +42,8 @@ CRoboyMenuFull::CRoboyMenuFull(CActBase * lpParent, eACTID ActID, eACTFLAG ActFl
 	memset(this->items, 0, sizeof(this->items));
 	this->items[0] = (RoboyMenuItem *)operator new(sizeof(g_roboyMenuRootItems));
 	memcpy(this->items[0], g_roboyMenuRootItems, sizeof(g_roboyMenuRootItems));
+	// port: Save is dark in the online world: nothing is saved there, and its Settings are the pause screen's
+	if (HostNetState() == 3) this->items[0][0].enabled = FALSE;
 	this->items[3] = (RoboyMenuItem *)operator new(13 * sizeof(RoboyMenuItem));
 	this->FillFlagItems();
 	this->items[13] = (RoboyMenuItem *)operator new(6 * sizeof(RoboyMenuItem));
@@ -62,6 +65,12 @@ CRoboyMenuFull::CRoboyMenuFull(CActBase * lpParent, eACTID ActID, eACTFLAG ActFl
 	this->FillStageItems();
 	this->page = g_lpActMan->GetGlobal((eGLOBAL)0x1A3);
 	this->pages[this->page].selection = g_lpActMan->GetGlobal((eGLOBAL)0x1A4);
+	// port: (the cursor does not begin on Save where it is dark)
+	if (this->page == 0) {
+		for (i = 0; i < 6 && !this->items[0][this->pages[0].selection].enabled; i++) {
+			this->pages[0].selection = (this->pages[0].selection + 1) % 6;
+		}
+	}
 	for (i = 0; i < 10; i++) {
 		this->timers[i].count = 0;
 		this->timers[i].delay = 15;

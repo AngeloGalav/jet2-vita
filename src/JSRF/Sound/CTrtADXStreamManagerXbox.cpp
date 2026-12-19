@@ -17,6 +17,15 @@ extern "C" int HostCustomMusicMode(void);
 extern "C" int HostCustomMusicCount(void);
 extern "C" int HostCustomMusicPath(int n, char * path, int size);
 extern "C" int HostMusicSkip(void);   // host/input.cpp: Next song was pressed since the last asking
+// port: the online world's music is a radio of its own: every song of the game shuffled, whatever the Music Shuffle
+// setting, with the custom music as its setting says. A stage's script asks for its one song there, which would play
+// over and over, and a script that ended the music is not followed by the scene that began it again, as nobody plays
+// scenes there: so every request for music in the world is the radio's (WORLD_RADIO), and the radio begins again
+// where the music has ended. A song picked on the garage's music page (setMusicPicked) plays once, and the radio goes on.
+extern "C" int HostNetState(void);    // host/online.cpp: 3 in the online world
+extern "C" int HostInStory(void);     // host/start.cpp: a game is being played, not the title
+double HostGameSeconds();             // host/device.cpp
+void HostGameEvent(const char * format, ...);   // host/log.cpp
 
 extern ePLAYERCHARID someCharIdArray[24];
 extern char ** charNames[5];
@@ -45,9 +54,16 @@ static const int CUSTOM_LIMIT = 400;      // the most custom songs a bag holds
 static const int GARAGE_RADIO = 0x6F;     // the request for the garage's own music (setGarageMusic)
 static const int NO_SONG = -2;            // a draw of the custom music set to Only with no custom song: no music
 static int s_silentRequest = -1;          // the setMusic number that drew NO_SONG, drawn again if the setting changes
+static const int WORLD_RADIO = 0x70;      // the request for the online world's music
+static BOOL s_picked;                     // the request being made is a song picked in the garage (setMusicPicked)
+static double s_quietSince = -1.0;        // when the online world's music was first found ended
+
+static BOOL InWorld() {
+	return HostNetState() == 3;
+}
 
 static int MusicShuffleMode() {
-	return g_SaveData.GetMusicShuffle();
+	return InWorld() ? 2 : (int)g_SaveData.GetMusicShuffle();
 }
 
 // The shuffle's own random numbers, seeded from the processor's clock at the first draw: the game's g_fRng starts the
@@ -64,7 +80,7 @@ static float ShuffleRandom() {
 
 // port: whether a song that ends is followed by another: the music shuffle is on, or the custom music is
 static int Shuffling() {
-	return MusicShuffleMode() != 0 || HostCustomMusicMode() != 0;
+	return MusicShuffleMode() != 0 || HostCustomMusicMode() != 0;   // (always in the online world)
 }
 
 static int DrawShuffledSong(MusicShuffleBag * bag, const int * songs, int count) {
@@ -776,6 +792,19 @@ void CTrtADXStreamManagerXbox::UpdateStreamStates() {
 		this->musicState = 0;
 		this->currentSongId = -1;
 	}
+	// port: the online world is not left without music: two seconds after it ended (a script's fade, a song that was
+	// not the radio's), with no jingle playing, the radio begins. Not while the custom music is Only and has no song.
+	if (InWorld() && HostInStory() && this->currentSongId == -1 && this->otherMusicStarting == 0 && this->jingleState == 0 &&
+	    this->streamFading[0] == 0 && this->streamFading[1] == 0 && s_silentRequest < 0) {
+		double now = HostGameSeconds();
+		if (s_quietSince < 0.0 || now < s_quietSince) s_quietSince = now;
+		else if (now - s_quietSince >= 2.0) {
+			s_quietSince = -1.0;
+			setMusic(WORLD_RADIO, 0);
+		}
+	} else {
+		s_quietSince = -1.0;
+	}
 	if (this->voiceLine1State == 1) {
 		if ((UINT)ADXT_GetNumSmplObuf(this->handles[2], 0) >= 0x2000) {
 			this->voiceLine1State = 2;
@@ -892,6 +921,19 @@ void setMusic(int id, UINT mode) {
 			StartJingle(id, mode);
 			return;
 		}
+		// port: in the online world every request is the radio's; a song picked in the garage is its next song
+		int picked = -1;
+		if (InWorld() && id != 0) {
+			if (s_picked) picked = id;
+			id = WORLD_RADIO;
+			// the radio's song plays on through the requests of the scripts (a stage begun, a respawn, a door)
+			if (picked < 0 && s_shuffleRequest == WORLD_RADIO && mgr->currentSongId >= 0 && mgr->currentSongId == s_shuffleSong) {
+				return;
+			}
+			if (picked >= 0 && picked == mgr->currentSongId) {
+				return;
+			}
+		}
 		if (id < 100 || id >= CUSTOM_SONG) {
 			mgr->sameSongAllowed_MAYBE = 0;
 		}
@@ -907,7 +949,21 @@ void setMusic(int id, UINT mode) {
 		int song = id;
 		BOOL shuffled = FALSE;
 		int custom = id >= CUSTOM_SONG ? 0 : HostCustomMusicMode();   // port: 0 for a song the garage picked, as a stage's or a pool's draw uses the setting
-		if (id >= CUSTOM_SONG) {
+		if (id == WORLD_RADIO) {
+			// port: the online world's radio: the song picked in the garage, else a draw of every song of the game, and
+			// of the custom music as its setting says
+			if (picked >= 0) {
+				song = picked;
+			} else if (custom != 0) {
+				int count;
+				const int * songs = AllMusicSongs(&count);
+				song = PickCustomSong(&s_customAllBag, songs, count);
+			} else {
+				song = PickAllMusicSong();
+			}
+			shuffled = TRUE;
+			mgr->sameSongAllowed_MAYBE = 0;
+		} else if (id >= CUSTOM_SONG) {
 			// port: a custom song picked in the garage plays as a picked song does, looping
 		} else if (id == GARAGE_RADIO) {
 			// port: the garage's own music, with the custom music on: the game's radio songs 0x1E to 0x3B and the custom ones
@@ -984,6 +1040,7 @@ void setMusic(int id, UINT mode) {
 			return;
 		}
 		s_silentRequest = -1;
+		if (id == WORLD_RADIO) HostGameEvent("music: the world's radio plays song %d", song);   // port: the flight recorder
 		s_shuffleSong = shuffled ? song : -1;
 		s_shuffleRequest = shuffled ? id : -1;
 		mgr->musicState = 1;
@@ -1000,6 +1057,14 @@ void setMusic(int id, UINT mode) {
 		mgr->SetWaitPlayStart((AdxType)mgr->musicAdxType, TRUE);
 		mgr->Play((AdxType)mgr->musicAdxType, song);
 	}
+}
+
+// port: a song picked on the garage's music page (Menu/GarageMusicPage.cpp): the song that plays, as setMusic has it;
+// in the online world it plays once and the world's radio goes on after it
+void setMusicPicked(int id) {
+	s_picked = TRUE;
+	setMusic(id, 0);
+	s_picked = FALSE;
 }
 
 // port: the garage's own music, the song saved as the garage's (the one picked on its music page, 0x1E until one is):

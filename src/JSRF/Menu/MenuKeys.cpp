@@ -55,3 +55,66 @@ void MenuKeyHints() {
 	drawText(41.0f, 463.0f, 1.05f, 0xC0000000, 0.5f, 0.5f, line);
 	drawText(40.0f, 462.0f, 1.05f, 0xFFFFFFFF, 0.5f, 0.5f, line);
 }
+
+// A text of the game that names a pad's button, for a player on the keyboard: "Press the B Button to go back." is
+// "Press Shift to go back." with the key they have for B. Every line the game draws and measures comes through here
+// (drawText, drawTextEx and TextStringWidth, x64/edits.py), so a line set by its width stays where it belongs. The
+// text itself on a pad, where no button is named, or where the button has no key. A box's text broken across lines
+// ("press the B $nbutton") is not one of these and stays.
+static BOOL Same(const char * text, const char * word) {   // text begins with word, whatever the case
+	for (; *word; text++, word++) {
+		char a = *text, b = *word;
+		if (a >= 'A' && a <= 'Z') a += 'a' - 'A';
+		if (b >= 'A' && b <= 'Z') b += 'a' - 'A';
+		if (a != b) return FALSE;
+	}
+	return TRUE;
+}
+
+static BOOL Letter(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c & 0x80); }
+
+char * MenuKeyText(char * text) {
+	// what is before the button's letter and what is behind it: English, then the European discs' languages
+	static const struct { const char * before, * behind; } forms[] = {
+		{ "the ", " button" }, { "", " button" }, { "le bouton ", "" }, { "bouton ", "" }, { "die ", "-Taste" }, { "", "-Taste" },
+		{ "el bot\xF3n ", "" }, { "bot\xF3n ", "" }, { "il pulsante ", "" }, { "pulsante ", "" }, { "il tasto ", "" }, { "tasto ", "" } };
+	static const char letters[] = "ABXY";   // the controls 0 to 3 (host/pads.h)
+	static char made[8][256];               // (a line is measured, then drawn, and several are up at once)
+	static int next;
+	if (text == NULL || g_lpActMan == NULL || HostKeyHint(KEY_A) == NULL) return text;
+	char * out = NULL;
+	size_t used = 0;
+	for (const char * p = text; *p; ) {
+		const char * key = NULL;
+		size_t length = 0;
+		if (p == text || !Letter(p[-1])) {
+			for (size_t f = 0; f < sizeof forms / sizeof forms[0] && key == NULL; f++) {
+				size_t before = strlen(forms[f].before), behind = strlen(forms[f].behind);
+				if (!Same(p, forms[f].before)) continue;
+				const char * at = strchr(letters, p[before]);
+				if (p[before] == 0 || at == NULL || !Same(p + before + 1, forms[f].behind) || Letter(p[before + 1 + behind])) continue;
+				if (before == 0 && behind == 0) continue;
+				key = HostKeyHint((int)(at - letters));
+				length = before + 1 + behind;
+			}
+		}
+		if (key != NULL && out == NULL) {   // the first button named: the text so far, into a buffer of its own
+			out = made[next++ & 7];
+			used = (size_t)(p - text);
+			if (used >= sizeof made[0] - 32) return text;
+			memcpy(out, text, used);
+		}
+		if (out == NULL) { p++; continue; }
+		if (used + (key ? strlen(key) : 1) >= sizeof made[0] - 1) return text;   // (too long a line: as it was)
+		if (key != NULL) {
+			memcpy(out + used, key, strlen(key));
+			used += strlen(key);
+			p += length;
+		} else {
+			out[used++] = *p++;
+		}
+	}
+	if (out == NULL) return text;
+	out[used] = 0;
+	return out;
+}

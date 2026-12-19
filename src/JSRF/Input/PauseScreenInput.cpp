@@ -13,6 +13,7 @@ void PauseSettingsShow();
 // port: Return to Title (Menu/PauseSettings.cpp); the words are CUncoveredPauseMenu.cpp's
 #include <stdio.h>
 extern "C" int HostNetState(void);   // host/online.cpp
+BOOL NetCharacterTake(int character);   // Hud/GangWar.cpp
 BOOL PauseTitleOffered();
 extern char ** g_uncoveredMenuTexts[5];
 extern void HostGameEvent(const char * format, ...);   // host/log.cpp
@@ -67,6 +68,10 @@ void CPauseScreen::SelectItem() {
 		playSound(eSFXFILE_SYS, 0, NULL);
 		break;
 	case 1:
+		// port: online, a character that is not the player's is bought by this press, if they can pay, and taken by
+		// the next, as in the garage's character select (Hud/GangWar.cpp; Menu/CharacterPortraits.cpp shows it dark,
+		// and what it costs)
+		if (!NetCharacterTake(someCharIdArray[this->items[1][this->pages[1].selection].id])) break;
 		g_lpActMan->SetGlobal((eGLOBAL)0x1AE, 1);
 		g_lpActMan->SetGlobal(eGLOBAL_SOMECHARID, someCharIdArray[this->items[1][this->pages[1].selection].id]);
 		this->flags |= 0x40000000;

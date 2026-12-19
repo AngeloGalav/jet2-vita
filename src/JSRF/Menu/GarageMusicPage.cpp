@@ -19,6 +19,7 @@ destructor (slot 0) and DrawListDefault (slot 3).
 // their song (0x1E on the game's, 0x100 on the custom); a custom song's credit reads CUSTOM MUSIC, and its title is cut at 24
 // characters, as long as the page's box is wide.
 extern "C" int HostCustomMusicTitle(int n, char * title, int size);
+void setMusicPicked(int id);   // Sound/CTrtADXStreamManagerXbox.cpp
 
 // the title of the song of an item, in the buffer of the slot (the song under the cursor, the song that plays)
 static char * SongTitle(CRoboyMenuFull * menu, int item, int slot) {
@@ -185,7 +186,7 @@ void CGarageMusicPage::Exec0Default() {
 			this->anim = this->opening;
 			this->playing = this->selected;
 			this->movable = TRUE;
-			setMusic(menu->ItemValue(5, this->selected), 0);
+			setMusicPicked(menu->ItemValue(5, this->selected));   // port: (the online world's radio goes on after it)
 			this->state = 1;
 		}
 		break;
