@@ -179,6 +179,14 @@ void NetDoorsMission(MissionBin * bin, UINT missionId) {
 		static const BYTE items[8] = { 0, 30, 0, 0, 0, 30, 10, 30 };
 		for (int place = 0; place < 4; place++) memcpy(bin->playerItemWeights + place * 8, items, sizeof items);
 	}
+	if (IsGarage(missionId)) {
+		// The story's Garage has the gang standing about it: every character the player has but their own, made with
+		// the player (CMD_SPAWNPLAYER's list of them, its fifth argument). The world's has none: who is there is a player
+		for (UINT i = 0; i < bin->immediateCmds.count; i++) {
+			Cmd * cmd = (Cmd *)bin->immediateCmds.offset.p + i;
+			if (cmd->header.opcode == CMD_SPAWNPLAYER) cmd->args[4].i = 0;
+		}
+	}
 	if (arena >= 0) {
 		// (an arena's own: the mission left and the one gone to are both there for a moment)
 		static Cmd starts[ARENAS][64], listens[ARENAS][1], blocks[ARENAS][1];
