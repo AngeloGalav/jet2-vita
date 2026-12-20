@@ -242,7 +242,7 @@ void NetDoorsMission(MissionBin * bin, UINT missionId) {
 		// (no lens flare, as in the versus race itself: its file has not the sun's pictures that a stage of the world's
 		// has, and the flare drew as a white box across Chuo Street)
 		bin->missionFlags[4] = 0x400;
-		bin->global19FValue_MAYBE = 30;   // a can taken on a track is back in half a minute (the versus missions' own: two)
+		bin->global19FValue_MAYBE = 2;   // a can taken on a track is back in two seconds, as a box of items is (the versus missions' own: two minutes)
 		bin->multipleControllers = FALSE;
 		bin->professorKMode = 1;
 		memset(bin->pad_0x24, 0, sizeof bin->pad_0x24);

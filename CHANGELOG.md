@@ -4,7 +4,7 @@
 
 - **Jet2 updates itself on macOS, Linux and Android**, as it does on Windows: when a new version is out, the launcher asks, installs it and starts again. Your saves and settings are kept. This version is the last you fetch yourself.
 - **Android:** the first time, your phone asks you to let Jet2 install apps. An app you made with **Make Android App** is told of the new version: update Jet2 on your computer and make the app again.
-- **Online:** the cans of a race are back 30 seconds after someone takes them, where it was two minutes.
+- **Online:** the cans of a race are back 2 seconds after someone takes them, where it was two minutes.
 - **Online:** a tag you finish for your gang pays you again after one minute, where it was thirty.
 
 ## v0.9.11 (2026-12-19)
