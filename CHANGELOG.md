@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.9.14 (2026-12-19)
+
+- **Online:** the Garage has only players in it: the gang no longer stands about.
+- **Online:** `/who` says who is where, stage by stage, and `/help` is a short list of the commands.
+
 ## v0.9.13 (2026-12-19)
 
 - **Online: /go STAGE** takes you to a stage of the world (`/go` lists them).
