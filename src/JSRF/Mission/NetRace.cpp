@@ -548,6 +548,18 @@ static void At(float x, float y, float scale, DWORD colour, char * text) {
 	drawText(x, y, 1.1f, colour, scale, scale, text);
 }
 
+// A row of a list: what comes before a racer's name, the name in that racer's own colour (HostNetEventRacerColour;
+// the row's where they have none) and what comes after it
+extern "C" unsigned HostNetEventRacerColour(int index);
+static void Row(float x, float y, float scale, DWORD colour, int racer, char * before, char * name, char * after) {
+	unsigned own = HostNetEventRacerColour(racer);
+	At(x, y, scale, colour, before);
+	x += TextStringWidth(scale, before);
+	At(x, y, scale, own ? (colour & 0xFF000000) | own : colour, name);
+	x += TextStringWidth(scale, name);
+	At(x, y, scale, colour, after);
+}
+
 static void Clock(char * text, unsigned ms) { sprintf(text, "%u:%02u.%02u", ms / 60000, ms / 1000 % 60, ms / 10 % 100); }
 
 void NetRaceHud() {
@@ -574,8 +586,10 @@ void NetRaceHud() {
 				if (!HostNetEventRacer(i, name, sizeof name, &lap, &time)) break;
 				if (time) Clock(clock, time);
 				else clock[0] = 0;
-				sprintf(text, "%d  %s  %s", i + 1, name, clock);
-				At(24.0f, 94.0f + 17.0f * (float)i, 0.55f, 0xFFFFFFFF, text);
+				char after[40];
+				sprintf(text, "%d  ", i + 1);
+				sprintf(after, "  %s", clock);
+				Row(24.0f, 94.0f + 17.0f * (float)i, 0.55f, 0xFFFFFFFF, i, text, name, after);
 			}
 		}
 		return;
@@ -646,9 +660,10 @@ void NetRaceHud() {
 			if (!HostNetEventRacer(i, name, sizeof name, &tags, &time)) break;
 			int part = 1000, out = 0;
 			HostNetTagRacer(i, &part, &out);
-			if (out) sprintf(text, "%d  %s  OUT", i + 1, name);
-			else sprintf(text, "%d  %s", i + 1, name);
-			At(24.0f, y, 0.55f, i == mine ? YELLOW : out ? 0xFF909090 : WHITE, text);
+			char after[8];
+			sprintf(text, "%d  ", i + 1);
+			strcpy(after, out ? "  OUT" : "");
+			Row(24.0f, y, 0.55f, i == mine ? YELLOW : out ? 0xFF909090 : WHITE, i, text, name, after);
 			y += 17.0f;
 		}
 		return;
@@ -675,8 +690,10 @@ void NetRaceHud() {
 		if (time) Clock(clock, time);
 		else if (phase == RESULTS) strcpy(clock, "did not finish");
 		else clock[0] = 0;
-		sprintf(text, "%d  %s  %s", i + 1, name, clock);
-		At(24.0f, y, 0.55f, i == mine ? YELLOW : WHITE, text);
+		char after[40];
+		sprintf(text, "%d  ", i + 1);
+		sprintf(after, "  %s", clock);
+		Row(24.0f, y, 0.55f, i == mine ? YELLOW : WHITE, i, text, name, after);
 		y += 17.0f;
 	}
 	if (mine >= 8 && phase == RESULTS) {   // (the first eight, and this player wherever they stand)
@@ -685,8 +702,10 @@ void NetRaceHud() {
 		if (HostNetEventRacer(mine, name, sizeof name, &lap, &time)) {
 			if (time) Clock(clock, time);
 			else clock[0] = 0;
-			sprintf(text, "%d  %s  %s", mine + 1, name, clock);
-			At(24.0f, y, 0.55f, YELLOW, text);
+			char after[40];
+			sprintf(text, "%d  ", mine + 1);
+			sprintf(after, "  %s", clock);
+			Row(24.0f, y, 0.55f, YELLOW, mine, text, name, after);
 		}
 	}
 }

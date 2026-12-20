@@ -160,7 +160,9 @@ float CTextRenderer::AddLatinGlyph(WORD c) {
 		row = cell / g_fontSheets[1].cols;
 		col = cell % g_fontSheets[1].cols;
 	}
-	if (page >= g_fontSheets[1].pages) {
+	// port: a character the font has no glyph of (a backslash, in a line of the chat) is a blank of a cell's width. The
+	// original went on with the entry before the table's first, whose numbers drew the sheet itself across the screen
+	if (page >= g_fontSheets[1].pages || entry == -1) {
 		cell = -1;
 		page = 0;
 	}
@@ -364,7 +366,7 @@ float CTextRenderer::LatinWidth(WORD c) {
 		page = (g_latinWidths[entry].glyph - 1) / g_fontSheets[1].perPage;
 		cell = (g_latinWidths[entry].glyph - 1) % g_fontSheets[1].perPage;
 	}
-	if (page < g_fontSheets[1].pages && cell != -1) {
+	if (entry != -1 && page < g_fontSheets[1].pages && cell != -1) {   // (port: none of it is a cell wide, as it is drawn)
 		if (g_latinWidths[entry].offset == -1) {
 			return g_fontSheets[1].cellWidth * this->scales[this->strIndex][0] * 0.76f;
 		}

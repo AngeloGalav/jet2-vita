@@ -658,6 +658,18 @@ HOOKS = {
     # A line that names a pad's button names the key instead for a player on the keyboard (MenuKeyText,
     # src/JSRF/Menu/MenuKeys.cpp): "Press the B Button to go back." Where the game draws a line and where it measures one.
     'JSRF/Hud/TextGlyphs.cpp': [
+        # (and a character the font has no glyph of is a blank: src/JSRF/Hud/CTextRenderer.cpp has the same)
+        ('''		if (page >= g_fontSheets[1].pages) {
+			cell = -1;
+			page = 0;
+		}
+		out->page = page;
+		out->sheet = 1;''', '''		if (page >= g_fontSheets[1].pages || entry == -1) {
+			cell = -1;
+			page = 0;
+		}
+		out->page = page;
+		out->sheet = 1;'''),
         ('void drawText(float x, float y, float z, D3DCOLOR colour, float scaleX, float scaleY, char * str) {\n',
          'char * MenuKeyText(char * text);\n'
          'void drawText(float x, float y, float z, D3DCOLOR colour, float scaleX, float scaleY, char * str) {\n'
@@ -923,7 +935,15 @@ HOOKS = {
         # the online world's arenas are versus missions' files (src/JSRF/Mission/NetDoors.cpp)
         ('\t\treadOk = this->BeginReadFromPath(missionBinPath, ', '\t\tNetDoorsPath(missionBinPath, this->missionId);\n\t\treadOk = this->BeginReadFromPath(missionBinPath, '),
         ('\t\treadOk = this->BeginReadFromPath(path, &this->missionDatFile);', '\t\tNetDoorsPath(path, this->missionDatId);\n\t\treadOk = this->BeginReadFromPath(path, &this->missionDatFile);'),
-        ('#include "Language.hpp"\n', '#include "Language.hpp"\nvoid NetDoorsPath(char * path, UINT missionId);\n#define memcmp(a, b, n) HostSignatureCompare(a, b, n)   // host/files.cpp\nextern "C" int __cdecl HostSignatureCompare(const void * a, const void * b, size_t bytes);\n')],
+        # a picture of the player's own in mods/graffiti is their graffiti of the size (host/textures.cpp HostModGraffiti),
+        # whatever is chosen in the game: not in a versus game, whose four are its four players'
+        ('\tUINT n = 0;\n\tif (!g_SaveData.GetCustomTagSelected(this->tagGangOrPlayer, (eTAGTYPE)this->tagSize, this->multiplayer)) {\n\t\tfor (UINT row = y * 32;',
+         '\tUINT n = 0;\n\tstatic DWORD s_modTag[0x10000];\n\tif (gang == 0 && !this->multiplayer && HostModGraffiti(size, s_modTag)) {\n'
+         '\t\tfor (UINT row = y * 32; row < (y + h) * 32; row++)\n\t\t\tfor (UINT col = x * 128; col < (x + w) * 128; col++) g_combinedImage[row * 1024 + col] = s_modTag[n++];\n'
+         '\t\tif (!g_SaveData.GetCustomTagSelected(this->tagGangOrPlayer, (eTAGTYPE)this->tagSize, this->multiplayer)) VirtualFree(this->tagFile, 0, MEM_RELEASE);\n'
+         '\t\treturn;\n\t}\n'
+         '\tif (!g_SaveData.GetCustomTagSelected(this->tagGangOrPlayer, (eTAGTYPE)this->tagSize, this->multiplayer)) {\n\t\tfor (UINT row = y * 32;'),
+        ('#include "Language.hpp"\n', '#include "Language.hpp"\nvoid NetDoorsPath(char * path, UINT missionId);\nextern "C" int HostModGraffiti(int size, void * out);\n#define memcmp(a, b, n) HostSignatureCompare(a, b, n)   // host/files.cpp\nextern "C" int __cdecl HostSignatureCompare(const void * a, const void * b, size_t bytes);\n')],
     # the bands with the names of the online world's own doors (src/JSRF/Mission/NetDoors.cpp)
     'JSRF/Mission/MissionWindowInterface.cpp': [('\t\t\tif (entry < 0x17) {', '\t\t\tif (entry < 0x17 || entry >= 0x100) {')],
     'JSRF/Graffiti/GraffitiTagSave.cpp': [('#include "../Input/PadHost.hpp"\n', '#include "../Input/PadHost.hpp"\n#define memcmp(a, b, n) HostSignatureCompare(a, b, n)   // host/files.cpp\nextern "C" int __cdecl HostSignatureCompare(const void * a, const void * b, size_t bytes);\n')],

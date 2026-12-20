@@ -118,6 +118,41 @@ static void NoteSay() {
 		}
 }
 
+#ifdef JET2_STATE
+// build.py --state: the runs there are, for host/rollback.cpp, which saves them all (kept with the pages' lock held)
+struct Run { char * base; size_t bytes; };
+const int RUNS = 1 << 16;
+Run s_runs[RUNS];
+int s_runCount;
+void RunTaken(char * base, size_t bytes) {
+	if (s_runCount < RUNS) s_runs[s_runCount++] = { base, bytes };
+}
+void RunGiven(char * base) {
+	for (int i = 0; i < s_runCount; i++)
+		if (s_runs[i].base == base) { s_runs[i] = s_runs[--s_runCount]; return; }
+}
+// The game's pointers are to be the same in every play of the same ticks, so the addresses of its runs are: a run
+// given back is kept (mapped, zeros) in s_parked, and the next run of its size is that one; a run that the system
+// was asked for is noted in s_fresh, and after the game is put back those are the ones taken, in the order they were
+// (s_pool), before the system is asked again.
+struct Runs {
+	Run runs[4096];
+	int count;
+	void Add(Run run) { if (count < 4096) runs[count++] = run; }
+	char * Take(size_t bytes) {
+		for (int i = 0; i < count; i++)
+			if (runs[i].bytes == bytes) {
+				char * base = runs[i].base;
+				for (int k = i; k + 1 < count; k++) runs[k] = runs[k + 1];
+				count--;
+				return base;
+			}
+		return nullptr;
+	}
+};
+Runs s_parked, s_parkedSaved, s_fresh, s_pool;
+#endif
+
 void * TakePages(size_t bytes) {
 	size_t size = (bytes + PIECE - 1) & ~(PIECE - 1);
 	if (!size || size > ((size_t)1 << 40)) return nullptr;
@@ -125,14 +160,27 @@ void * TakePages(size_t bytes) {
 	{
 	Locked locked(&s_pagesLock);
 	Reserve();
+	base = nullptr;
+#ifdef JET2_STATE
+	base = s_parked.Take(size);
+	if (!base && (base = s_pool.Take(size))) s_fresh.Add({ base, size });
+#endif
+	if (!base) {
 	char * raw = (char *)mmap(nullptr, size + PIECE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	if (raw == MAP_FAILED) return nullptr;
 	base = (char *)(((uintptr_t)raw + PIECE - 1) & ~(uintptr_t)(PIECE - 1));
 	if (base > raw) munmap(raw, (size_t)(base - raw));
 	if (base + size < raw + size + PIECE) munmap(base + size, (size_t)(raw + size + PIECE - (base + size)));
+#ifdef JET2_STATE
+	s_fresh.Add({ base, size });
+#endif
+	}
 	uint64_t piece = (uint64_t)(uintptr_t)base >> 16;
 	SetBits(s_taken, piece, size / PIECE, true);
 	SetBits(s_first, piece, 1, true);
+#ifdef JET2_STATE
+	RunTaken(base, size);
+#endif
 	}
 	Note(base, size);   // (said outside the locks: logging may allocate)
 	return base;
@@ -146,7 +194,12 @@ bool GivePages(void * base) {
 	uint64_t piece = (uint64_t)(uintptr_t)base >> 16;
 	SetBits(s_first, piece, 1, false);
 	SetBits(s_taken, piece, bytes / PIECE, false);
+#ifdef JET2_STATE
+	RunGiven((char *)base);
+	if (mmap(base, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == base) s_parked.Add({ (char *)base, bytes });
+#else
 	munmap(base, bytes);
+#endif
 	return true;
 }
 
@@ -315,6 +368,9 @@ BOOL KernelVirtualFree(void * address, SIZE_T bytes, DWORD type) {
 BOOL VirtualProtect(void * address, SIZE_T bytes, DWORD protect, DWORD * old) {
 	if (old) *old = PAGE_READWRITE;
 	int access = protect == PAGE_NOACCESS ? PROT_NONE : protect == PAGE_READONLY ? PROT_READ : PROT_READ | PROT_WRITE;
+#ifdef JET2_STATE
+	if (InArena(address)) access = PROT_READ | PROT_WRITE;   // (host/rollback.cpp writes the game's memory back, and what a page may do is not saved)
+#endif
 	char * from = (char *)((uintptr_t)address & ~(uintptr_t)4095);
 	size_t length = ((char *)address + bytes - from + 4095) & ~(size_t)4095;
 	return mprotect(from, length, access) == 0;
@@ -361,6 +417,52 @@ BOOL KernelHeapFree(HANDLE heap, DWORD, void * block) {
 	return TRUE;
 }
 BOOL HeapDestroy(HANDLE) { return TRUE; }
+
+#ifdef JET2_STATE
+// For host/rollback.cpp. The runs of the arena as they are now: how many, and up to `most` of them
+int HostStateRuns(void ** bases, size_t * sizes, int most) {
+	Locked locked(&s_pagesLock);
+	for (int i = 0; i < s_runCount && i < most; i++) bases[i] = s_runs[i].base, sizes[i] = s_runs[i].bytes;
+	return s_runCount;
+}
+// The game is saved: what follows is played again from here
+void HostStateMark(void) {
+	Locked locked(&s_pagesLock);
+	s_parkedSaved = s_parked;
+	s_fresh.count = s_pool.count = 0;
+}
+// The game is put back. A run of the saved game that was given back since is taken again (it is kept, as zeros), and
+// one taken since is no longer; then the runs to come are those of the play before, in their order
+bool HostStateRetake(void * base, size_t bytes) {
+	Locked locked(&s_pagesLock);
+	uint64_t piece = (uint64_t)(uintptr_t)base >> 16;
+	SetBits(s_taken, piece, bytes / PIECE, true);
+	SetBits(s_first, piece, 1, true);
+	RunTaken((char *)base, bytes);
+	return true;
+}
+void HostStateGive(void * base) {
+	Locked locked(&s_pagesLock);
+	size_t bytes = RunBytes(base);
+	if (!bytes) return;
+	uint64_t piece = (uint64_t)(uintptr_t)base >> 16;
+	SetBits(s_first, piece, 1, false);
+	SetBits(s_taken, piece, bytes / PIECE, false);
+	RunGiven((char *)base);
+	mmap(base, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+}
+void HostStateBack(void) {
+	Locked locked(&s_pagesLock);
+	s_parked = s_parkedSaved;
+	for (int i = 0; i < s_pool.count; i++) s_fresh.Add(s_pool.runs[i]);   // (those the play before did not get to)
+	s_pool = s_fresh;
+	s_fresh.count = 0;
+}
+// What the arena's heap keeps outside the arena: its lists
+void HostStateHeap(void ** lists, size_t * listsBytes, void ** listed, size_t * listedBytes) {
+	*lists = s_lists, *listsBytes = sizeof s_lists, *listed = s_listed, *listedBytes = sizeof s_listed;
+}
+#endif
 
 void GetSystemInfo(SYSTEM_INFO * information) {
 	memset(information, 0, sizeof *information);

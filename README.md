@@ -44,6 +44,11 @@ Or install the release's `android.apk` and pick an ISO that is on the phone. Kee
 Put `.mp3`, `.flac` or `.wav` files in `mods/music`. **N** or a click of the right stick skips a song.
 
 
+## More than one device
+
+**Link** in the launcher: **Get a Code** on one device, type it on the other. Your saves and your online player are then the same on both.
+
+
 ## Online
 
 **Online** on the title screen. **T** opens the chat.
@@ -51,6 +56,7 @@ Put `.mp3`, `.flac` or `.wav` files in `mods/music`. **N** or a click of the rig
 - **/race** or **/race highway**: a race. **/tag**: a Tagger's Tag where you stand. **J** or **D-pad down** joins.
 - **/bet AMOUNT** before an event starts (any amount you have), **/bet** to match. Best bettor takes the pot.
 - Cash buys characters and graffiti.
+- **Discord** shows your friends the stage you are in. **Join** on your profile brings a friend who is online to you, or to watch the event you are in.
 
 
 ## Reporting a problem

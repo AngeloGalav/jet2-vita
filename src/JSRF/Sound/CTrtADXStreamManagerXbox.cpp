@@ -10,6 +10,101 @@ The ADX stream manager: music, voice lines and effects on CRI ADX streams.
 #include "../Files/Language.hpp"
 #include "../Files/SaveData.hpp"
 
+#ifdef JET2_STATE
+// port: the build that can put the game back to an earlier tick and play on from there again (build.py --state,
+// host/net.cpp). The streams are not put back: CRI plays them on its own thread, and a song is not unplayed. So what
+// this file asks of a stream in a tick that is played again is not asked again when it was asked the first time
+// (HostStreamCall: 1 with the answer it had then), or a voice line would begin anew at each rewind; and the streams'
+// work areas are kept outside the game's memory.
+extern "C" int HostStreamCall(unsigned key, int * result);
+extern "C" void HostStreamDone(int result);
+extern "C" void * HostStateOutside(unsigned bytes);
+static unsigned StreamKey(unsigned what, void * handle, unsigned with) {
+	return what * 0x9E3779B1u ^ (unsigned)(size_t)handle * 31u ^ with * 0x85EBCA6Bu;
+}
+static unsigned StreamText(const char * text) {
+	unsigned hash = 2166136261u;
+	while (*text) hash = (hash ^ (unsigned char)*text++) * 16777619u;
+	return hash;
+}
+template <class F> static int StreamDo(unsigned key, F call) {
+	int result = 0;
+	if (HostStreamCall(key, &result)) return result;
+	result = call();
+	HostStreamDone(result);
+	return result;
+}
+// And the game's steps wait on the streams (a race's count begins when its voice has, a song's end begins the next):
+// in such a session every machine has to see the same, so what a stream is said to be doing is counted in ticks from
+// what was asked of it (it has begun a fifth of a second after it was started, and plays for as long as its file
+// says), not asked of the stream itself, which is as far as that machine's disc and sound card have got.
+extern "C" int HostStreamModelled(void);   // host/net.cpp: a session that rewinds
+extern "C" int HostStreamFrames(const char * name);   // host/files.cpp
+extern float g_tickStep;                   // Core/TickRate.cpp: the part of a 60 Hz frame a tick is
+static struct StreamModel { float age; int frames; unsigned char on, paused, loop; } s_model[4];
+static StreamModel * ModelOf(ADXT h) {
+	CTrtADXStreamManagerXbox * mgr = (CTrtADXStreamManagerXbox *)g_lpActMan->GetAction(eACTID_ADXSTREAMMANAGER);
+	for (int i = 0; mgr != NULL && i < 4; i++)
+		if (mgr->handles[i] == h) return &s_model[i];
+	return NULL;
+}
+static void StreamModelTick() {
+	for (int i = 0; i < 4; i++)
+		if (s_model[i].on && !s_model[i].paused) s_model[i].age += g_tickStep;
+}
+static void StreamStop(ADXT h) {
+	StreamModel * m = ModelOf(h);
+	if (m != NULL) m->on = 0;
+	StreamDo(StreamKey(1, h, 0), [&] { ADXT_Stop(h); return 0; });
+}
+static void StreamStartFname(ADXT h, char * name) {
+	StreamModel * m = ModelOf(h);
+	if (m != NULL) {
+		m->on = 1, m->age = 0.0f;
+		m->frames = HostStreamModelled() ? HostStreamFrames(name) : 0;
+		if (m->frames == 0) m->frames = 180;
+	}
+	StreamDo(StreamKey(2, h, StreamText(name)), [&] { ADXT_StartFname(h, name); return 0; });
+}
+static void StreamPause(ADXT h, Sint32 on) {
+	StreamModel * m = ModelOf(h);
+	if (m != NULL) m->paused = on != 0;
+	StreamDo(StreamKey(3, h, on), [&] { ADXT_Pause(h, on); return 0; });
+}
+static void StreamSetLpFlg(ADXT h, int on) {
+	StreamModel * m = ModelOf(h);
+	if (m != NULL) m->loop = on != 0;
+	StreamDo(StreamKey(4, h, on), [&] { ADXT_SetLpFlg(h, on); return 0; });
+}
+static Sint32 StreamGetNumSmplObuf(ADXT h, Sint32 channel) {
+	StreamModel * m = ModelOf(h);
+	if (!HostStreamModelled() || m == NULL) return ADXT_GetNumSmplObuf(h, channel);
+	return m->on && m->age >= 12.0f ? 0x2000 : 0;
+}
+static void StreamSetWaitPlayStart(ADXT h, Sint32 on) { StreamDo(StreamKey(5, h, on), [&] { ADXT_SetWaitPlayStart(h, on); return 0; }); }
+static void StreamSetAutoRcvr(ADXT h, Sint32 mode) { StreamDo(StreamKey(6, h, mode), [&] { ADXT_SetAutoRcvr(h, mode); return 0; }); }
+static Sint32 StreamGetStat(ADXT h) {
+	StreamModel * m = ModelOf(h);
+	if (HostStreamModelled() && m != NULL) return !m->on ? 0 : m->loop || m->age < (float)m->frames ? 3 : 5;
+	return StreamDo(StreamKey(7, h, 0), [&] { return (int)ADXT_GetStat(h); });
+}
+static Sint32 StreamGetErrCode(ADXT h) { return StreamDo(StreamKey(8, h, 0), [&] { return (int)ADXT_GetErrCode(h); }); }
+#define ADXT_Stop StreamStop
+#define ADXT_StartFname StreamStartFname
+#define ADXT_Pause StreamPause
+#define ADXT_SetLpFlg StreamSetLpFlg
+#define ADXT_SetWaitPlayStart StreamSetWaitPlayStart
+#define ADXT_SetAutoRcvr StreamSetAutoRcvr
+#define ADXT_GetStat StreamGetStat
+#define ADXT_GetNumSmplObuf StreamGetNumSmplObuf
+#define ADXT_GetErrCode StreamGetErrCode
+#define WORK_AREA(bytes) HostStateOutside(bytes)
+#define WORK_AREA_FREE(area) free(area)
+#else
+#define WORK_AREA(bytes) operator new(bytes)
+#define WORK_AREA_FREE(area) delete area
+#endif
+
 extern "C" int HostFast(void);   // host/device.cpp: a test runs faster than the clock (JSRF_FAST)
 // port: the songs the player put in custom/music (host/music.cpp). The mode is 0 off, 1 mixed with the game's, 2 only
 // them; 0 too while no song is ready. Song n is the music number 0x100 + n.
@@ -169,9 +264,9 @@ static const int * AllMusicSongs(int * counted) {
 // The work areas by CRI's formula, all stereo streams at 44.1 kHz: the music's sized for 16 streams, the others for 4.
 CTrtADXStreamManagerXbox::CTrtADXStreamManagerXbox(CActBase * lpParent, eACTID ActID, eACTFLAG ActFlag) : CActBase(lpParent, ActID, ActFlag) {
 	memset(&this->reserved_MAYBE, 0, sizeof(CTrtADXStreamManagerXbox) - sizeof(CActBase));
-	this->handles[0] = ADXT_Create(2, this->workAreas[0] = (char *)operator new(ADXT_CALC_WORK(2, ADXT_PLY_STM, 16, 44100)), ADXT_CALC_WORK(2, ADXT_PLY_STM, 16, 44100));
+	this->handles[0] = ADXT_Create(2, this->workAreas[0] = (char *)WORK_AREA(ADXT_CALC_WORK(2, ADXT_PLY_STM, 16, 44100)), ADXT_CALC_WORK(2, ADXT_PLY_STM, 16, 44100));
 	for (int i = 1; i < 4; i++) {
-		this->handles[i] = ADXT_Create(2, this->workAreas[i] = (char *)operator new(ADXT_CALC_WORK(2, ADXT_PLY_STM, 4, 44100)), ADXT_CALC_WORK(2, ADXT_PLY_STM, 4, 44100));
+		this->handles[i] = ADXT_Create(2, this->workAreas[i] = (char *)WORK_AREA(ADXT_CALC_WORK(2, ADXT_PLY_STM, 4, 44100)), ADXT_CALC_WORK(2, ADXT_PLY_STM, 4, 44100));
 	}
 	ADXT_SetAutoRcvr(this->handles[0], 2);
 	ADXT_SetAutoRcvr(this->handles[1], 1);
@@ -669,7 +764,7 @@ CTrtADXStreamManagerXbox::~CTrtADXStreamManagerXbox() {
 	}
 	for (int n = 0; n < 4; n++) {
 		ADXT_Destroy(this->handles[n]);
-		delete this->workAreas[n];
+		WORK_AREA_FREE(this->workAreas[n]);
 	}
 }
 
@@ -751,6 +846,9 @@ void CTrtADXStreamManagerXbox::Play(AdxType type, int id) {
 // Follows the streams: a stream that has buffered enough samples starts to play, one that
 // has finished (status 0 or 5) is marked as stopped.
 void CTrtADXStreamManagerXbox::UpdateStreamStates() {
+#ifdef JET2_STATE
+	StreamModelTick();
+#endif
 	if (this->otherMusicStarting != 0) {
 		if ((UINT)ADXT_GetNumSmplObuf(this->handles[this->musicAdxType ^ 1], 0) >= 0x2000) {
 			this->otherMusicStarting = 0;

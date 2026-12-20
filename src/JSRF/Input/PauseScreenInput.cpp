@@ -460,7 +460,7 @@ void CPauseScreen::MoveCursorRight() {
 void CPauseScreen::ReadInput() {
 	if (PauseSettingsInput()) return;
 	// port: what a test's script steps on (host/script.cpp): the page, its item under the cursor and whether it can be taken
-	HostScreen("pause mode=%d page=%d item=%d enabled=%d", this->mode, this->page, this->pages[this->page].selection,
+	HostScreen("pause mode=%d page=%d map=%d item=%d enabled=%d", this->mode, this->page, this->toggle, this->pages[this->page].selection,
 	           this->items[this->page] ? (int)this->items[this->page][this->pages[this->page].selection].enabled : 1);
 	if (this->page == 0 && (g_activeControllerInput_MAYBE.pressedButtonMask & 0x40)) {   // Y
 		PauseSettingsShow();

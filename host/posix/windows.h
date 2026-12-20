@@ -335,6 +335,7 @@ BOOL SetFileAttributesW(const wchar_t * name, DWORD attributes);
 BOOL CreateDirectoryW(const wchar_t * name, SECURITY_ATTRIBUTES * security);
 BOOL RemoveDirectoryW(const wchar_t * name);
 BOOL DeleteFileW(const wchar_t * name);
+#define MOVEFILE_REPLACE_EXISTING 1   // (the file that is there gives way: rename's own way)
 BOOL MoveFileExW(const wchar_t * from, const wchar_t * to, DWORD flags);
 BOOL CopyFileW(const wchar_t * from, const wchar_t * to, BOOL failIfExists);
 HANDLE FindFirstFileW(const wchar_t * pattern, WIN32_FIND_DATAW * data);

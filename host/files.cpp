@@ -39,6 +39,7 @@ static const std::wstring & DataFolder() {
 
 // for what looks for a file of the disc itself (host/net.cpp, host/online.cpp)
 std::wstring HostDataFolder() { return DataFolder(); }
+void HostSyncGate();   // host/sync.cpp
 
 std::wstring HostCustomMusicFile(int n);   // host/music.cpp
 
@@ -73,6 +74,9 @@ static const std::wstring & SaveFolder() {
 	return folder;
 }
 
+// for the story's save as the server keeps it (host/sync.cpp)
+std::wstring HostSaveFolder() { return SaveFolder(); }
+
 // The game's cache of the disc's files, which it makes again when it is not there: cache beside the executable (in a
 // test's save folder when it has its own). Up to 0.9.10 it was save\Z, which is moved, so save has only saves.
 static const std::wstring & CacheFolder() {
@@ -102,6 +106,8 @@ static const std::wstring & GraffitiFolder() {
 	}();
 	return folder;
 }
+
+std::wstring HostGraffitiFolder() { return GraffitiFolder(); }   // host/textures.cpp: the pictures put there
 
 static std::wstring Translate(const char * name) {
 	if (!_strnicmp(name, "U:\\$graffiti\\", 13)) return GraffitiFolder() + Widen(name + 13);
@@ -144,6 +150,24 @@ extern "C" void * HostDiscFileWhole(const char * name, unsigned * size) {
 	if (block && size) *size = bytes;
 	return block;
 }
+
+extern "C" void HostDiscFileFree(void * block) { free(block); }
+
+#ifdef JET2_STATE
+// How long an ADX stream of the disc plays, in 60 Hz frames, from its header (0: not one, or not there): what a
+// session that rewinds takes a stream's state from, in place of the stream (CTrtADXStreamManagerXbox.cpp)
+extern "C" int HostStreamFrames(const char * name) {
+	HANDLE file = CreateFileW(Translate(name).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+	if (file == INVALID_HANDLE_VALUE) return 0;
+	unsigned char h[16] = {};
+	DWORD done = 0;
+	ReadFile(file, h, sizeof h, &done, nullptr);
+	CloseHandle(file);
+	unsigned rate = h[8] << 24 | h[9] << 16 | h[10] << 8 | h[11], samples = (unsigned)h[12] << 24 | h[13] << 16 | h[14] << 8 | h[15];
+	if (done != sizeof h || h[0] != 0x80 || !rate) return 0;
+	return (int)((double)samples * 60 / rate) + 1;
+}
+#endif
 
 extern "C" {
 
@@ -282,6 +306,7 @@ DWORD __stdcall XCreateSaveGame(const char * root, const char16_t * title, DWORD
 		where = SaveFolder();
 		std::wstring file = where + L"JSRFDATA.SAV";
 		if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) MoveOldSave(old, file);
+		HostSyncGate();   // (the save another device of this player's made, which the server has, is here before the game looks)
 		exists = GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES;
 	} else {
 		folder = "U:\\$graffiti\\";

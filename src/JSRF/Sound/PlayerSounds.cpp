@@ -384,7 +384,12 @@ void CPlayer::PlayTrickFail() {
 
 // Address: 0x000A24F0
 // Status: matching
+extern void HostLog(const char * format, ...);
 void CPlayer::wallride(int entryKind_MAYBE) {
+	// port (a trace): which wall is ridden, a rail of the stage's or of an object's
+	if (this->wallObjectPath != NULL) HostLog("wallride: an object's rail %u (object %x), %u nodes, flags %x, at %.1f %.1f %.1f", this->wallObjectPath->id, this->wallObjectPath->objectId, this->wallObjectPath->nodeCnt, this->wallObjectPath->flags, this->position.x, this->position.y, this->position.z);
+	else if (this->wallPath != NULL) HostLog("wallride: the stage's rail, %u nodes, flags %x, from %.1f %.1f %.1f, at %.1f %.1f %.1f", this->wallPath->nodeCnt, this->wallPath->flags, this->wallPath->nodes[0].pos.x, this->wallPath->nodes[0].pos.y, this->wallPath->nodes[0].pos.z, this->position.x, this->position.y, this->position.z);
+	else HostLog("wallride: no rail, at %.1f %.1f %.1f", this->position.x, this->position.y, this->position.z);
 	if (this->cameraMode != CAMMODE_LOCKON) {
 		this->cameraMode = CAMMODE_WALLRIDE;
 	}

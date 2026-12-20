@@ -87,6 +87,7 @@ static void FreeCamText() {
 // port: the chat of the online world (host/online.cpp), up the left edge of the picture from above the bottom: the line
 // being typed, then the lines said, newest lowest
 extern "C" int HostNetChatLine(int line, char * text, int size, float * alpha);
+extern "C" int HostNetChatName(int line, unsigned * colour);
 extern "C" int HostNetCode(char * text, int size);
 extern "C" int HostNetAnnounce(char * text, int size, float * alpha);
 static const float NET_CHAT_WIDTH = 250.0f;   // of the 640 the picture is wide
@@ -145,9 +146,11 @@ static void NetChatText() {
 		// a long line is wrapped at its spaces to the chat's width (a word wider than that is cut): its rows are
 		// found from the top, and drawn from the last up, as the lines are
 		char rows[8][256];
+		int starts[8];   // where in the line each row begins
 		int count = 0;
 		char * rest = text;
 		while (*rest != 0 && count < 8) {
+			starts[count] = (int)(rest - text);
 			int length = (int)strlen(rest), fit = length;
 			char held = 0;
 			for (;;) {
@@ -172,8 +175,20 @@ static void NetChatText() {
 			size_t last = strlen(rows[count - 1]);
 			if (last > 0) rows[count - 1][last - 1] = 0;
 		}
+		// the name of who said it, the line's first characters, is in that player's own colour (the server's)
+		unsigned tint = 0;
+		int named = line == 0 ? 0 : HostNetChatName(line, &tint);
 		for (int row = count - 1; row >= 0; row--) {
-			drawText(left + 24.0f, y, 1.1f, colour, 0.5f, 0.5f, rows[row]);
+			int length = (int)strlen(rows[row]), own = named - starts[row];
+			if (own > length) own = length;
+			if (own <= 0) drawText(left + 24.0f, y, 1.1f, colour, 0.5f, 0.5f, rows[row]);
+			else {
+				char name[256];
+				memcpy(name, rows[row], own);
+				name[own] = 0;
+				drawText(left + 24.0f, y, 1.1f, (colour & 0xFF000000) | (tint & 0xFFFFFF), 0.5f, 0.5f, name);
+				if (own < length) drawText(left + 24.0f + TextStringWidth(0.5f, name), y, 1.1f, colour, 0.5f, 0.5f, rows[row] + own);
+			}
 			y -= 17.0f;
 		}
 	}

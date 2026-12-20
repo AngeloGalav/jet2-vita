@@ -43,6 +43,7 @@ struct HostOptions {
 	char server[160] = "";         // server=: the online world's server (host/online.cpp), address[:port]; none: the game's own
 	char serverKey[80] = "";       // serverkey=: the public half of that server's key, to check it is that server
 	char name[24] = "";            // name=: this player's name online
+	bool sync = true;              // sync=0: the story's save is this device's alone, and the server keeps none of it (host/sync.cpp)
 };
 extern HostOptions g_options;
 float HostFarScale();   // the far plane's factor of the original's 5000: the draw distance (host/window.cpp)

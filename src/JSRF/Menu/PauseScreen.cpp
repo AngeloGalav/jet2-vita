@@ -16,6 +16,7 @@ helpers and input handlers, its creator SpawnMenuFromFlags and two globals
 // port: the settings on the pause screen (PauseSettings.cpp), drawn over it
 void PauseSettingsReset();
 BOOL PauseSettingsOpen();
+BOOL NetGhostIs(const CPlayer * player);   // port: Player/NetGhost.cpp: another player of the online world
 void PauseSettingsOverlay();
 // port: Return to Title, on X (PauseSettings.cpp, Input/PauseScreenInput.cpp)
 BOOL PauseTitleOffered();
@@ -82,7 +83,9 @@ CPauseScreen::CPauseScreen(CActBase * lpParent, eACTID ActID, eACTFLAG ActFlag, 
 	this->playerCount = 0;
 	for (n = eACTID_PLAYER_MIN; n <= eACTID_PLAYER_MAX; n++) {
 		CPlayer * player = (CPlayer *)g_lpActMan->GetAction((eACTID)n);
-		if (player != NULL) {
+		// port: not the other players of the online world, whom the map shows where they are now, not where they
+		// were when the game was paused (PauseMapItems.cpp)
+		if (player != NULL && !NetGhostIs(player)) {
 			if (n == eACTID_PLAYER_MIN) {
 				this->players[this->playerCount].charId = player->charID;
 			} else {

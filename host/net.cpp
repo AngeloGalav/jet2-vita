@@ -783,9 +783,187 @@ void Options() {
 	g_options.language = s_language;
 }
 
+#ifdef JET2_STATE
+}   // namespace net
+void HostStateSave();                    // host/rollback.cpp
+size_t HostStateRestore();
+void HostTicksBack(unsigned long ticks); // host/device.cpp: the count of ticks, which the game's clock is
+bool HostPlaying();                      // host/start.cpp
+namespace {
+// JSRF_NET_ROLLBACK=1: the session does not wait for the other players' pads in play. A pad that is not here yet is
+// guessed (the player's last), the tick is run with it, and the game is kept as it was before the first tick that was
+// run with a guess (s_kept). When pads have come since, the game is put back to there and those ticks are played
+// again with them, the host drawing none of it: up to the tick whose pads are all here, where the game is kept anew,
+// and on with guesses to the tick it had reached, all before the next frame is shown. A hit is then decided by
+// every machine from the same pads, a few ticks after it happened at the latest. Outside play (menus, loading) the
+// session waits for every pad as ever: nothing is guessed while files are read.
+const uint32_t NONE = 0xFFFFFFFF;
+bool s_rollback = getenv("JSRF_NET_ROLLBACK") != nullptr;
+uint32_t s_kept = NONE;      // the tick the kept game is about to run
+uint32_t s_keepAt;           // while ticks are played again: the tick to keep the game before
+uint32_t s_settled = NONE;   // every tick below this was run with the players' own pads (NONE: all that were run)
+bool s_replaying;
+uint32_t s_replayTo;
+unsigned long s_rewinds, s_replayed, s_deepest, s_keeps;
+double s_putBack, s_keeping;
+
+uint32_t AllHave() {
+	uint32_t have = NONE;
+	for (int s = 0; s < s_players; s++) have = std::min(have, Has(s));
+	return have;
+}
+
+void WaitFor(uint32_t have) {   // until every player's pads up to (not including) that tick are here
+	double began = Now(), sent = began;
+	while (AllHave() < have) {
+		WaitSocket(0.002);
+		ReceiveAll();
+		double now = Now();
+		if (now - sent > 0.008) {
+			sent = now;
+			SendAll();
+		}
+		if (now - began > 0.25) Waiting(now - began > 1.5 ? "Jet2 - waiting for the other players" : nullptr);
+		for (Peer & p : s_peers)
+			if (now - p.heard > 12) {
+				Log("nothing from player %d for 12 seconds", p.slot + 1);
+				net::End("The connection was lost.");
+			}
+	}
+}
+
+// What the game asked of its streams (music, voices), which are not put back with it, in each tick since the kept
+// one (src/JSRF/Sound/CTrtADXStreamManagerXbox.cpp). In a tick played again, what is asked again in the same order
+// was done the first time and is not done again; it is given the answer it had.
+struct Asked { uint32_t tick; unsigned key; int result; };
+std::deque<Asked> s_asked, s_askedBefore;
+size_t s_askedAt;
+unsigned s_askedKey;
+
+void StreamsRewound() {   // the ticks from s_kept on are to be played again
+	s_askedBefore.clear();
+	while (!s_asked.empty() && s_asked.back().tick >= s_kept) {
+		s_askedBefore.push_front(s_asked.back());
+		s_asked.pop_back();
+	}
+	s_asked.clear();   // (the ticks before the kept one are never played again)
+	s_askedAt = 0;
+}
+
+void RollbackTick(const LogPad & local) {
+	if (s_replaying) {   // a tick played again
+		uint32_t tick = s_serving + 1;
+		if (tick == s_keepAt) {
+			double from = Now();
+			HostStateSave();
+			s_keeping += Now() - from;
+			s_keeps++;
+			s_kept = tick;
+		}
+		s_replayed++;
+		s_serving = tick;
+		if (tick == s_replayTo) {
+			s_replaying = false;
+			s_tick = tick + 1;
+		}
+		return;
+	}
+	uint32_t tick = s_tick;
+	if (Has(s_slot) == tick + s_delay) s_pads[s_slot].push_back(local);
+	ReceiveAll();
+	SendAll();
+	bool playing = HostPlaying();
+	if (s_kept == NONE) {
+		if (!playing) {   // as a session that does not rewind
+			WaitFor(tick + 1);
+			s_serving = tick;
+			s_tick = tick + 1;
+			return;
+		}
+		WaitFor(tick);   // the first tick that may be run with a guess
+		HostStateSave();
+		s_kept = s_settled = tick;
+	}
+	// (from here: s_kept <= s_settled <= tick, and a tick is run with a guess only from the kept game on)
+	if (!playing) WaitFor(tick + 1);   // a menu, or loading: nothing is guessed, and what was is put right first
+	else {
+		// no further ahead of the slowest player's pads than a quarter of a second
+		uint32_t most = (uint32_t)s_rate / 4;
+		if (tick - std::min(tick, AllHave()) > most) WaitFor(tick - most);
+	}
+	uint32_t have = std::min(AllHave(), tick + 1);   // every pad of the ticks before this one is here
+	if (s_settled < tick && have > s_settled) {
+		// ticks that were run with a guess, and their pads have come: back to the kept game and through them again
+		double from = Now();
+		HostStateRestore();
+		s_putBack += Now() - from;
+		HostTicksBack(tick - s_kept);
+		StreamsRewound();
+		s_rewinds++;
+		s_deepest = std::max<unsigned long>(s_deepest, tick - s_kept);
+		s_keepAt = std::min(have, tick);
+		s_settled = have;
+		s_replaying = true;
+		s_replayTo = tick;
+		s_serving = s_kept;
+		static double told;
+		if (Now() - told > 5) {
+			told = Now();
+			Log("rollback: %lu rewinds in %u ticks so far, %.1f ticks played again each (the most %lu), %.2f ms to put the game back and %.2f ms to keep it each time it was kept (%lu times)",
+			    s_rewinds, tick, (double)s_replayed / s_rewinds, s_deepest, s_putBack * 1000 / s_rewinds, s_keeping * 1000 / std::max(1ul, s_keeps), s_keeps);
+		}
+		return;
+	}
+	if (s_settled == tick) {
+		if (have > tick) s_settled = tick + 1;   // this tick's pads are all here
+		else if (s_kept != tick) {               // the first with a guess since the game was kept
+			double from = Now();
+			HostStateSave();
+			s_keeping += Now() - from;
+			s_keeps++;
+			s_kept = tick;
+			while (!s_asked.empty() && s_asked.front().tick < s_kept) s_asked.pop_front();
+		}
+	}
+	if (!playing) s_kept = s_settled = NONE;   // (every tick is settled: WaitFor, and the rewind above)
+	s_serving = tick;
+	s_tick = tick + 1;
+}
+}   // namespace
+extern "C" int HostStreamCall(unsigned key, int * result) {
+	s_askedKey = key;
+	if (!s_rollback || !s_replaying) return 0;
+	while (s_askedAt < s_askedBefore.size() && s_askedBefore[s_askedAt].tick < s_serving) s_askedAt++;
+	if (s_askedAt < s_askedBefore.size() && s_askedBefore[s_askedAt].tick == s_serving && s_askedBefore[s_askedAt].key == key) {
+		*result = s_askedBefore[s_askedAt].result;
+		s_asked.push_back(s_askedBefore[s_askedAt++]);
+		return 1;
+	}
+	// the tick went another way this time: the rest of what it asked the first time is no guide
+	while (s_askedAt < s_askedBefore.size() && s_askedBefore[s_askedAt].tick == s_serving) s_askedAt++;
+	return 0;
+}
+extern "C" unsigned HostNetServing(void) { return s_serving; }
+extern "C" int HostStreamModelled(void) { return s_rollback && s_session && !s_offline; }
+extern "C" void HostStreamDone(int result) {
+	if (s_rollback && s_kept != NONE) s_asked.push_back({ s_serving, s_askedKey, result });
+}
+namespace net {
+bool Replayed() { return s_rollback && s_replaying; }
+unsigned Serving() { return s_serving; }
+// (asked after the tick's pads are served: the state then is that of the ticks before s_serving)
+bool Settled() { return !s_rollback || s_settled == NONE || s_serving <= s_settled; }
+#endif
+
 void Tick(const LogPad & local) {
 	if (!s_session || s_ended) return;
 	if (!s_started) Barrier();
+#ifdef JET2_STATE
+	if (s_rollback && !s_offline) {
+		RollbackTick(local);
+		return;
+	}
+#endif
 	uint32_t tick = s_tick;
 	if (Has(s_slot) == tick + s_delay) s_pads[s_slot].push_back(local);
 	if (s_offline) {
@@ -820,6 +998,9 @@ void Tick(const LogPad & local) {
 	for (int s = 0; s < s_players; s++) {
 		if (s_pads[s].size() < 4096) continue;
 		uint32_t keep = s_serving;
+#ifdef JET2_STATE
+		if (s_rollback && s_kept != NONE) keep = std::min(keep, s_kept);
+#endif
 		for (Peer & p : s_peers) keep = std::min(keep, p.has[s]);
 		while (s_first[s] + 64 < keep) {
 			s_pads[s].pop_front();
@@ -833,6 +1014,9 @@ void Pad(int port, LogPad & pad) {
 	if (port < 0 || port >= s_players || !s_started) return;
 	uint32_t at = s_serving - s_first[port];
 	if (s_serving >= s_first[port] && at < s_pads[port].size()) pad = s_pads[port][at];
+#ifdef JET2_STATE
+	else if (s_rollback && !s_pads[port].empty()) pad = s_pads[port].back();   // not here yet: the player's last
+#endif
 }
 
 void Checkpoint(unsigned long tick, unsigned hash) {

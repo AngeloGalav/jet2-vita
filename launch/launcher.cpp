@@ -7,6 +7,8 @@
 // On macOS and Linux the same launcher is SDL's window (the part under !_WIN32 below) over host/posix's windows.h, as
 // the game's host is: the disc, the settings, the pages and the drawing are the same code.
 #define NOMINMAX
+#include <winsock2.h>   // (before windows.h, which would bring the older one: host/vault.h's, for the Link page)
+#include <ws2tcpip.h>
 #include <windows.h>
 #ifdef _WIN32
 #include <commctrl.h>
@@ -29,9 +31,16 @@
 #include <atomic>
 #ifndef __ANDROID__
 #include "apk.h"
-#include <bcrypt.h>
 #endif
+#include <bcrypt.h>
+#include "../host/vault.h"
 namespace fs = std::filesystem;
+// The world's server and the public half of its key, as the game has them (host/online.cpp): build.py's, from
+// .local/online.txt. jsrf.ini's server= and serverkey= name another.
+#ifndef MOTHER_SERVER
+#define MOTHER_SERVER ""
+#define MOTHER_KEY ""
+#endif
 
 #ifdef _WIN32
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' " \
@@ -40,6 +49,7 @@ namespace fs = std::filesystem;
 #pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "ws2_32.lib")
 #include <wininet.h>
 
 #include <gdiplus.h>
@@ -229,10 +239,12 @@ enum { WM_MUSIC_PROGRESS = WM_APP + 2, WM_MUSIC_DONE };
 // set in each stage, the stages in the order of the game's own table of their names; mission N of chapter C is
 // Media\Mission\mssnCCNN.bin, whose first word is the stage.
 struct Start { const wchar_t * name; int chapter, mission; };
-enum { START_INTROS, START_TITLE, START_STAGES };
+enum { START_INTROS, START_TITLE, START_ONLINE, START_STAGES };   // (STARTLIST: jsrf.ini says which list its start is of)
+static const int STARTLIST = 2;
 static const Start s_starts[] = {
 	{ L"Intros", 0, 0 },
 	{ L"Title screen", 0, 0 },
+	{ L"Online", 0, 0 },   // straight into the online world, as the player and the character last played there
 	{ L"Garage", 1, 0 },
 	{ L"Shibuya Terminal", 1, 20 },
 	{ L"Chuo Street", 2, 30 },
@@ -338,6 +350,7 @@ static Options Read() {
 	char line[512];
 	int percent = -1;
 	int noIntro = -1;   // an older launcher's "Skip intro" (its start had the title first, and no intros entry)
+	int startList = 1;  // and one before Online was in the list, third
 	while (fgets(line, sizeof line, file)) {
 		char * equals = strchr(line, '=');
 		if (!equals) continue;
@@ -354,6 +367,7 @@ static Options Read() {
 		else if (!strcmp(line, "objectdistance")) o.objects = value;
 		else if (!strcmp(line, "drawdistance")) percent = value;   // v0.3's: percent of the original, 0 unlimited
 		else if (!strcmp(line, "start")) o.start = value;
+		else if (!strcmp(line, "startlist")) startList = value;
 		else if (!strcmp(line, "character")) o.character = value;
 		else if (!strcmp(line, "nointro")) noIntro = value != 0;
 		else if (!strcmp(line, "freelook")) o.freeLook = value != 0;
@@ -405,17 +419,18 @@ static Options Read() {
 	o.objects = s_objects[0];
 	for (int d : s_objects) if (d <= objects) o.objects = d;
 	if (noIntro >= 0) o.start = o.start > 0 ? o.start + 1 : noIntro ? START_TITLE : START_INTROS;
+	if (startList < STARTLIST && o.start >= START_ONLINE) o.start++;
 	return o;
 }
 
 static bool Write(const Options & o) {
 	FILE * file = _wfopen((s_folder + L"jsrf.ini").c_str(), L"w");
 	if (!file) return false;
-	fprintf(file, "width=%d\nheight=%d\nfullscreen=%d\nlogic=%d\nfarplane=%d\nobjectdistance=%d\nstart=%d\n"
+	fprintf(file, "width=%d\nheight=%d\nfullscreen=%d\nlogic=%d\nfarplane=%d\nobjectdistance=%d\nstart=%d\nstartlist=%d\n"
 	              "character=%d\nfreelook=%d\nnofog=%d\nanisotropy=%d\n"
 	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\nmouselook=%d\nmousesens=%d\nspeakers=%s\ncustommusic=%d\ncamerarecenter=%d\nsticksens=%d\nstickdead=%d\n"
 	              "musicvolume=%d\neffectvolume=%d\nmusicshuffle=%d\nbars=%d\ntouch=%d\nxboxdsp=%d\n", o.width, o.height, o.fullscreen,
-	        o.logic, o.draw, o.objects, o.start, o.character, o.freeLook, o.noFog, o.anisotropy,
+	        o.logic, o.draw, o.objects, o.start, STARTLIST, o.character, o.freeLook, o.noFog, o.anisotropy,
 	        o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens, o.speakers.c_str(), o.customMusic, o.cameraRecenter, o.stickSens, o.stickDead,
 	        o.musicVolume, o.effectVolume, o.musicShuffle, o.bars, o.touch, o.xboxDsp);
 	if (o.missionChapter >= 0) fprintf(file, "mission=%d,%d\n", o.missionChapter, o.missionNumber);
@@ -1211,8 +1226,8 @@ static const int DLAA = (int)std::size(s_samples) - 1;
 static const int DLAA = (int)std::size(s_samples);
 #endif
 
-enum { PAGE_GAME, PAGE_GRAPHICS, PAGE_CONTROLS, PAGES };
-static const wchar_t * s_pageNames[PAGES] = { L"Game", L"Display", L"Controls" };
+enum { PAGE_GAME, PAGE_GRAPHICS, PAGE_CONTROLS, PAGE_LINK, PAGES };
+static const wchar_t * s_pageNames[PAGES] = { L"Game", L"Display", L"Controls", L"Link" };
 enum { IT_START = 1, IT_CHARACTER, IT_MSAA, IT_RESET, IT_LOOK, IT_SENS };
 // A row: a value of a list of them, or (no value) something to press. gap: space above it, between groups.
 struct Item {
@@ -1248,7 +1263,7 @@ static int s_musicProgress;                  // its progress, in tenths of a per
 static std::vector<std::wstring> s_musicFailed;   // songs that could not be encoded, not tried again
 static std::wstring s_disc;    // the disc image found beside the launcher
 // What the mouse can press, as last drawn, the later over the earlier; from s_modal on while a list is open
-enum { A_NONE, A_TAB, A_PLAY, A_ROW, A_PREV, A_NEXT, A_ROW_END, A_PICK, A_CLOSE, A_SCROLL, A_CELL, A_SETUP, A_APP };
+enum { A_NONE, A_TAB, A_PLAY, A_ROW, A_PREV, A_NEXT, A_ROW_END, A_PICK, A_CLOSE, A_SCROLL, A_CELL, A_SETUP, A_APP, A_LINK };
 struct Hot { float x, y, w, h; int action, a, b; };
 static std::vector<Hot> s_hots;
 static size_t s_modal;
@@ -1702,6 +1717,176 @@ static void DrawControls() {
 	DrawRows(s_controlColumn);
 }
 
+// ---- the Link page: the player's other devices
+//
+// A player is the key their game keeps (save/online.key), and a device that has another's key is that player: the
+// story's saves and the player of the online world are then the same on both, and the game sees to it by itself
+// (host/sync.cpp, host/online.cpp). The page is where the key goes from one device to another, once: Get a Code on the
+// device played on shows eight digits the world's server gives for its key, good for ten minutes, and the digits
+// typed here on the other device bring that key to it (host/vault.h; the key this device had is kept beside it,
+// online.key.old). Nothing else is asked, and nobody has to play online.
+enum { WM_LINK_DONE = WM_APP + 8 };
+enum { LINK_KEYS = 11, LINK_DELETE = 10 };   // the digits' buttons, 1 to 9 and 0, and the one that takes the last back
+static std::wstring s_linkCode;      // this device's code, as the server gave it,
+static double s_linkUntil;           // and when it is good no more (vault::Clock)
+static std::wstring s_linkTyped;     // the digits of another device's
+static int s_linkBusy;               // LINK_MAKE or LINK_TAKE while the server is asked
+static std::wstring s_linkSaid;      // how the last of either went
+static bool s_linkGood;
+static int s_linkFocus = -1;         // what the keys and the pad chose: 0 Get a Code, 1 and up the digits' buttons
+struct LinkJob { HWND window; int op; std::string server, key, code; std::wstring path; };
+struct LinkDone { int op, result, seconds; std::string code; };
+
+static LinkDone * LinkRun(LinkJob * job) {
+	auto * done = new LinkDone{ job->op, 0, 0, "" };
+	uint8_t secret[32], mine[32];
+	vault::Session session;
+	if (job->op == wire::LINK_MAKE) {
+		if (!vault::ReadSecret(job->path, secret, true)) done->result = -2;
+		else if (session.Open(job->server, job->key)) done->result = vault::LinkMake(session, secret, done->code, done->seconds);
+	} else {
+		bool had = vault::ReadSecret(job->path, mine, false);
+		if (session.Open(job->server, job->key)) done->result = vault::LinkTake(session, job->code, secret);
+		if (done->result == 1) {
+			if (had && !crypto_verify32(mine, secret)) done->result = 2;   // (this device is that player already)
+			else if (!vault::KeepSecret(job->path, secret)) done->result = -2;
+		}
+	}
+	crypto_wipe(secret, 32);
+	crypto_wipe(mine, 32);
+	return done;
+}
+
+static void LinkThread(LinkJob * job) {
+	PostMessageW(job->window, WM_LINK_DONE, 0, (LPARAM)LinkRun(job));
+	delete job;
+}
+
+static void LinkDoneNow(LinkDone * done);
+// (now: a test's, JSRF_LAUNCHER_LINK, which waits for the answer where it is)
+static void StartLink(HWND window, int op, bool now = false) {
+	if (s_linkBusy) return;
+	auto * job = new LinkJob{ window, op, MOTHER_SERVER, MOTHER_KEY };
+	// (jsrf.ini's server, where it names one: the lines the launcher keeps as they are. A test's settings and save
+	// folder are its own, as the game's are: JSRF_INI, JSRF_SAVE)
+	std::string server, key;
+	wchar_t own[MAX_PATH];
+	std::wstring ini = s_folder + L"jsrf.ini", save = s_folder + L"save";
+	if (GetEnvironmentVariableW(L"JSRF_INI", own, MAX_PATH)) ini = own;
+	if (GetEnvironmentVariableW(L"JSRF_SAVE", own, MAX_PATH)) save = own;
+	if (FILE * file = _wfopen(ini.c_str(), L"r")) {
+		char line[512];
+		while (fgets(line, sizeof line, file)) {
+			line[strcspn(line, "\r\n")] = 0;
+			if (!strncmp(line, "server=", 7)) server = line + 7;
+			if (!strncmp(line, "serverkey=", 10)) key = line + 10;
+		}
+		fclose(file);
+	}
+	if (!server.empty()) job->server = server, job->key = key;
+	for (wchar_t c : s_linkTyped) job->code += (char)c;
+	CreateDirectoryW(save.c_str(), nullptr);
+	job->path = save + L"\\online.key";
+	s_linkSaid.clear();
+	if (job->server.empty()) {
+		s_linkSaid = L"This build of the game has no server to link by.", s_linkGood = false;
+		delete job;
+		return;
+	}
+	s_linkBusy = op;
+	if (now) {
+		LinkDoneNow(LinkRun(job));
+		delete job;
+	} else std::thread(LinkThread, job).detach();
+}
+
+static void LinkDoneNow(LinkDone * done) {
+	const wchar_t * silent = L"No answer from the server. Check your connection and try again.";
+	s_linkBusy = 0;
+	s_linkGood = done->result > 0;
+	if (done->op == wire::LINK_MAKE) {
+		if (done->result == 1) {
+			s_linkCode = std::wstring(done->code.begin(), done->code.end());
+			s_linkUntil = vault::Clock() + done->seconds;
+			s_linkSaid.clear();
+		} else s_linkSaid = done->result == -2 ? L"The save folder could not be written to." : silent;
+	} else {
+		s_linkSaid = done->result == 1 ? L"Linked. This device is the same player as the other now: press Play." :
+		             done->result == 2 ? L"This device is that player already." :
+		             done->result == -1 ? L"The server has no such code. A code lasts ten minutes and links one device: get a new one." :
+		             done->result == -2 ? L"The save folder could not be written to." : silent;
+		if (done->result != 0) s_linkTyped.clear();   // (no answer: the same digits can be sent again)
+	}
+	delete done;
+}
+
+// A digit's button, or the one that takes the last digit back: the eighth digit sends the code
+static void LinkKey(HWND window, int key) {
+	if (s_linkBusy) return;
+	if (key == LINK_DELETE) {
+		if (!s_linkTyped.empty()) s_linkTyped.pop_back();
+		return;
+	}
+	if (s_linkTyped.size() >= wire::LINK_CODE) s_linkTyped.clear();   // (one that got no answer: begun again)
+	s_linkTyped += (wchar_t)(L'0' + key);
+	if (s_linkTyped.size() == wire::LINK_CODE) StartLink(window, wire::LINK_TAKE);
+}
+
+static void LinkPress(HWND window, int which) {
+	if (which == 0) StartLink(window, wire::LINK_MAKE);
+	else if (which >= 1 && which <= LINK_KEYS) LinkKey(window, which == LINK_KEYS ? LINK_DELETE : which % 10);
+}
+
+// The keys' and the pad's way about the page: up to Get a Code, down to the digits, along them
+static void LinkMove(int dx, int dy) {
+	if (s_linkFocus < 0) s_linkFocus = dy > 0 || dx ? 1 : 0;
+	else if (dy < 0) s_linkFocus = 0;
+	else if (dy > 0 && s_linkFocus == 0) s_linkFocus = 1;
+	else if (dx && s_linkFocus >= 1) s_linkFocus = 1 + (s_linkFocus - 1 + dx + LINK_KEYS) % LINK_KEYS;
+}
+
+// The code's minutes go by while the page is up
+static int LinkMinutes() { return s_linkCode.empty() ? 0 : (int)ceil((s_linkUntil - vault::Clock()) / 60); }
+
+static void DrawLink() {
+	const float x = 38, wide = W - 2 * x;
+	float y = BOX_Y + 18;
+	Text(L"Play on more than one device? Link them, once.", x, y, 26);
+	Text(L"Your story's saves and your online player are then the same on all of them, by themselves.", x, y + 34, 17, BLACK, 0.7f, 0, wide);
+
+	y += 82;
+	Text(L"1.  On a device you play on", x, y, 21);
+	bool make = Hit(x, y + 32, 210, 40, A_LINK, 0) || s_linkFocus == 0;
+	Fill(x, y + 32, 210, 40, BLACK);
+	Text(s_linkBusy == wire::LINK_MAKE ? L"Asking..." : L"Get a Code", x + 105, y + 38, 26, s_linkBusy ? GREY : make ? YELLOW : WHITE, 1, 1);
+	int minutes = LinkMinutes();
+	if (minutes > 0) {
+		std::wstring code = s_linkCode;
+		code.insert(code.size() / 2, L" ");
+		Text(code, x + 240, y + 28, 44);
+		Text((minutes == 1 ? std::wstring(L"Good for a minute more.") : Number(L"Good for %d more minutes.", minutes)) + L" Type it into this page on your other device.",
+		     x, y + 82, 16, BLACK, 0.7f, 0, wide);
+	} else if (!s_linkCode.empty()) Text(L"That code has run out. Get another.", x + 240, y + 40, 20, BLACK, 0.7f);
+
+	y += 126;
+	Text(L"2.  On the other device, its code here", x, y, 21);
+	const float cell = 46, cellH = 54;
+	for (int i = 0; i < (int)wire::LINK_CODE; i++) {
+		float cx = x + i * (cell + 6) + (i >= (int)wire::LINK_CODE / 2 ? 16 : 0);
+		Fill(cx, y + 32, cell, cellH, i < (int)s_linkTyped.size() ? BLACK : DEEP, i < (int)s_linkTyped.size() ? 1 : i == (int)s_linkTyped.size() && !s_linkBusy ? 0.55f : 0.3f);
+		if (i < (int)s_linkTyped.size()) Text(std::wstring(1, s_linkTyped[i]), cx + cell / 2, y + 37, 42, WHITE, 1, 1);
+	}
+	if (s_linkBusy == wire::LINK_TAKE) Text(L"Linking...", x + 8 * (cell + 6) + 34, y + 46, 22, BLACK, 0.7f);
+	for (int k = 0; k < LINK_KEYS; k++) {
+		float kx = x + k * 58, ky = y + 100;
+		bool hot = (Hit(kx, ky, 52, 44, A_LINK, k + 1) || s_linkFocus == k + 1) && !s_linkBusy;
+		Fill(kx, ky, 52, 44, BLACK);
+		Text(k == LINK_DELETE ? L"<" : std::wstring(1, (wchar_t)(L'0' + (k + 1) % 10)), kx + 26, ky + 5, 32, s_linkBusy ? GREY : hot ? YELLOW : WHITE, 1, 1);
+	}
+	Text(L"This device becomes the same player as the other. Of the two story saves, the one played the longest is kept.", x, y + 156, 16, BLACK, 0.7f, 0, wide);
+	if (!s_linkSaid.empty()) Text(s_linkSaid, x, y + 188, 20, s_linkGood ? BLACK : WHITE, 1, 0, wide);
+}
+
 // No disc yet: where it goes, in place of the pages
 static void DrawSetup() {
 	Text(s_unpacking ? L"Unpacking, hold on" : s_disc.empty() ? L"Pick a disc image, already" : L"Disc image found", DrawBar(), BAR_Y + 1, 22, WHITE);
@@ -1832,6 +2017,7 @@ static void Render() {
 	else {
 		DrawTabs();
 		if (s_page == PAGE_CONTROLS) DrawControls();
+		else if (s_page == PAGE_LINK) DrawLink();
 		else DrawRows(s_column);
 	}
 	DrawPlay();
@@ -1883,7 +2069,7 @@ static void DragScroll() {
 static void ShowPage(int page) {
 	CommitTyped();
 	s_page = (page + PAGES) % PAGES;
-	s_focus = -1;
+	s_focus = s_linkFocus = -1;
 	CloseDrop();
 	s_waitRow = -1;
 }
@@ -1939,6 +2125,7 @@ static void Click(HWND window, const Hot & hot) {
 		s_waitRow = hot.a, s_waitColumn = hot.b;
 		s_padBefore = 0xFFFF;
 		break;
+	case A_LINK: s_linkFocus = -1; LinkPress(window, hot.a); break;
 	case A_SETUP: {
 		std::wstring disc = s_disc.empty() ? ChooseDisc(window, false) : s_disc;
 		if (!disc.empty()) StartUnpack(window, disc, false);
@@ -1990,6 +2177,18 @@ static void Key(HWND window, int key) {
 		return;
 	}
 	bool shift = GetKeyState(VK_SHIFT) < 0, control = GetKeyState(VK_CONTROL) < 0;
+	if (s_page == PAGE_LINK && s_haveGame && !s_forceSetup) {   // the Link page: the digits are typed, or chosen with the arrows
+		int digit = key >= VK_NUMPAD0 && key <= VK_NUMPAD9 ? key - VK_NUMPAD0 : key >= '0' && key <= '9' ? key - '0' : -1;
+		switch (key) {
+		case VK_UP: LinkMove(0, -1); return;
+		case VK_DOWN: LinkMove(0, 1); return;
+		case VK_LEFT: LinkMove(-1, 0); return;
+		case VK_RIGHT: LinkMove(1, 0); return;
+		case VK_BACK: LinkKey(window, LINK_DELETE); return;
+		case VK_SPACE: if (s_linkFocus >= 0) LinkPress(window, s_linkFocus); return;
+		}
+		if (digit >= 0) { LinkKey(window, digit); return; }
+	}
 	switch (key) {
 	case VK_UP: MoveFocus(-1); break;
 	case VK_DOWN: MoveFocus(1); break;
@@ -2010,6 +2209,8 @@ static void Key(HWND window, int key) {
 // The pads, thirty times a second: the button for the box that waits, else the window's own controls while it is
 // the one in front
 static void Pad(HWND window) {
+	static int minutes;   // (the Link page's code, a minute less each minute)
+	if (s_page == PAGE_LINK && LinkMinutes() != minutes) minutes = LinkMinutes(), Redraw();
 	uint16_t now = 0, buttons = 0;
 	for (int port = 0; port < 4; port++) {
 		pads::State state = pads::Read(port);
@@ -2038,13 +2239,20 @@ static void Pad(HWND window) {
 		if (down(pads::A)) Set(Items()[s_drop], s_dropPick), CloseDrop();
 		else if (down(pads::B)) CloseDrop();
 	} else {
-		if (down(pads::UP)) MoveFocus(-1);
-		if (down(pads::DOWN)) MoveFocus(1);
-		if (down(pads::LEFT)) Step(s_focus, -1);
-		if (down(pads::RIGHT)) Step(s_focus, 1);
+		bool link = s_page == PAGE_LINK && s_haveGame && !s_forceSetup;
+		if (link) {
+			if (down(pads::UP) || down(pads::DOWN) || down(pads::LEFT) || down(pads::RIGHT)) LinkMove(down(pads::RIGHT) - down(pads::LEFT), down(pads::DOWN) - down(pads::UP));
+			if (down(pads::A) && s_linkFocus >= 0) LinkPress(window, s_linkFocus);
+			if (down(pads::B) || down(pads::X)) LinkKey(window, LINK_DELETE);
+		} else {
+			if (down(pads::UP)) MoveFocus(-1);
+			if (down(pads::DOWN)) MoveFocus(1);
+			if (down(pads::LEFT)) Step(s_focus, -1);
+			if (down(pads::RIGHT)) Step(s_focus, 1);
+			if (down(pads::A)) Activate(s_focus < 0 ? 0 : s_focus);
+		}
 		if (down(pads::LB) || down(pads::LT)) ShowPage(s_page - 1);
 		if (down(pads::RB) || down(pads::RT)) ShowPage(s_page + 1);
-		if (down(pads::A)) Activate(s_focus < 0 ? 0 : s_focus);
 		if (down(pads::START)) { Play(window); return; }
 	}
 	Redraw();
@@ -2284,7 +2492,7 @@ static void Play(HWND window) {
 		else swprintf(value, 32, L"%d,%d,%d", s_starts[start].chapter, s_starts[start].mission, o.character);
 		SetEnvironmentVariableW(L"JSRF_START", value);
 	} else {
-		SetEnvironmentVariableW(L"JSRF_START", start == START_TITLE ? L"title" : nullptr);
+		SetEnvironmentVariableW(L"JSRF_START", start == START_ONLINE ? L"online" : start == START_TITLE ? L"title" : nullptr);
 	}
 	// the custom music first: what is left to encode, or a song added since the launcher started
 	if (o.customMusic && StartMusic(window)) {
@@ -2345,6 +2553,10 @@ static void LookForGame() {
 // What the threads post to the window: the custom music's and the unpacking's progress and ends
 static void Posted(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
 	switch (message) {
+	case WM_LINK_DONE:
+		LinkDoneNow((LinkDone *)lparam);
+		Redraw();
+		break;
 	case WM_MUSIC_PROGRESS:
 		s_musicProgress = (int)wparam;
 		Redraw();
@@ -2490,6 +2702,7 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPA
 	case WM_MUSIC_DONE:
 	case WM_UNPACK_PROGRESS:
 	case WM_UNPACK_DONE:
+	case WM_LINK_DONE:
 		Posted(window, message, wparam, lparam);
 		return 0;
 	case WM_CLOSE:
@@ -2520,6 +2733,14 @@ static bool ShotDraw() {
 	if (setup == 4) s_encoding = true, s_musicProgress = 420;
 	if (setup == 3) s_disc.clear(), s_haveGame = false;
 	s_mouseX = (float)x, s_mouseY = (float)y;
+	// JSRF_LAUNCHER_LINK=make, or a code (a test): the Link page's Get a Code, or the code typed, and how it went
+	wchar_t link[32];
+	if (GetEnvironmentVariableW(L"JSRF_LAUNCHER_LINK", link, 32)) {
+		s_folder = Folder();
+		if (wcscmp(link, L"make")) s_linkTyped = link;
+		StartLink(nullptr, s_linkTyped.empty() ? wire::LINK_MAKE : wire::LINK_TAKE, true);
+		fprintf(stderr, "link: %ls%ls\n", s_linkCode.empty() ? L"" : (L"code " + s_linkCode + L" ").c_str(), s_linkSaid.c_str());
+	}
 	for (int pass = 0; pass < 3; pass++) {   // the first finds what is under the mouse, the second opens the list
 		Render();
 		FindHover();

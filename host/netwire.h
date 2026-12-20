@@ -28,9 +28,36 @@ enum Type : uint8_t {
 	STATE, STATES, STATUS, UPDATE, PAINT, CHATS, ROSTER, CHOICEASK, CHOICES, PIECEASK, PIECES, NOTICE, EVENT,
 	ITEMS,
 	GUESTS,
+	LINK, SAVE,                                            // (0.9.16: a server before it drops them unread)
 	TYPES
 };
 inline bool Sealed(int type) { return type >= JOIN && type < TYPES; }
+
+// ---- a player on more than one device ----
+// A player is the secret their game keeps (save/online.key), so the same secret on another device is the same player
+// there: their gangs, cash and graffiti in the world, and the story's save. The launcher's Link page asks the server
+// for a code (LINK_MAKE, with the secret, as JOIN has it): eight digits, good for LINK_SECONDS, which the server keeps
+// with the secret and no longer. The code typed into the launcher of the other device (LINK_TAKE) is answered with that
+// secret, which that device keeps in place of its own from then on (the old one is kept beside it, online.key.old).
+//
+// The story's save follows the secret: the server keeps one file for each (SAVE), the game's JSRFDATA.SAV as it is,
+// with a revision that goes up by one each time it is written. A game asks what is there (SAVE_ASK), fetches it a
+// piece at a time (SAVE_GET), or sends its own (SAVE_PUT) saying which revision it had taken: the server takes one that
+// was made of the revision it has, and says what it has to one that was not. Which of two saves that were both played
+// on is kept is the game's to say (host/sync.cpp): its weight is how long it has been played.
+//
+// Both are a session's that has not joined (host/vault.h): nobody has to be in the world, or ever go there.
+enum { LINK_MAKE = 1, LINK_TAKE };
+enum { SAVE_ASK = 1, SAVE_GET, SAVE_PUT };   // (the answers: SAVE_ASK what the server has, SAVE_GET a piece of it, SAVE_PUT a piece taken)
+const int LINK_SECONDS = 600;
+const size_t LINK_CODE = 8, SAVE_MOST = 0x20000;
+// The code as it is typed: its digits, whatever else was typed with them left out
+inline std::string LinkCode(const std::string & typed) {
+	std::string code;
+	for (char c : typed)
+		if (c >= '0' && c <= '9') code += c;
+	return code;
+}
 
 // ---- reading and writing a body ----
 struct Writer {
@@ -87,8 +114,8 @@ inline bool PlainText(const std::string & text, size_t most, bool dollars = fals
 
 // ---- a player as the others see them ----
 // What one game tells the others of its player (src/JSRF/Player/NetGhost.cpp has the same)
-// The game's own racers in a race of the online world. A race has RACE_FIELD racers: where
-// fewer players are in it the rest are the game's own (if the track has a route for them): the server names one racer's game their host, which makes them as
+// The game's own racers in a race of the online world. A race has RACE_FILL racers at the least: where
+// fewer players are in it the rest are the game's own (if the track has a route for them), and where as many or more are, it has none: the server names one racer's game their host, which makes them as
 // the versus race does, players of the game's own that skate the track's route, and tells the server of each as it tells
 // of its own player (GUESTS: how many are in the packet, then of each its number, its state, the lap, the section and
 // its time once done). The server gives each a slot, and to all the others they are players like any. The host is the racer whose
@@ -97,7 +124,7 @@ inline bool PlainText(const std::string & text, size_t most, bool dollars = fals
 // where it is not said, LAPS_MOST at the most, and one on a track that does not come round.
 // The game has 28 places for players beside its own four, which the game's own racers and the other
 // players of a host's game share.
-const int RACE_FIELD = 16, RIVALS_MOST = 28, LAPS_USUAL = 2, LAPS_MOST = 5;
+const int RACE_FIELD = 16, RACE_FILL = 4, RIVALS_MOST = 28, LAPS_USUAL = 2, LAPS_MOST = 5;
 
 // What a player did with the things of a race, which the others in the place have to know of. Each game has its own
 // pickups and its own bombs: one tells what became of its own, the server tells the others of the place, and each of
@@ -456,6 +483,25 @@ const WorldStage WORLD_STAGE[] = {
 	{ 81, "showa", "Showa Park" }, { 84, "raden", "Raden Park" }, { 86, "tsuzura", "Tsuzura Park" },   // (the versus game's)
 };
 const int WORLD_STAGES = sizeof WORLD_STAGE / sizeof *WORLD_STAGE, WORLD_STAGE_FIRST = 1;
+// Where a player is, as UPDATE tells everyone of everyone: their mission of the world (chapter 9's), or NOWHERE
+const int NOWHERE = 255;
+// The piece of the pause screen's map of the whole city that a mission of the world is on: the story's stages in the
+// game's order of them (0 to 13), the Garage (22); an arena is on the piece of the stage it is in, and the three parks,
+// which the city's map has no piece for, are the Garage's, where their doors are. -1: none
+inline int CityPiece(int mission) {
+	if (mission == 0 || mission == 81 || mission == 84 || mission == 86) return 22;
+	if (mission >= 10 && mission < 80) return (mission - 10) / 5;
+	switch (mission) {
+	case 82: case 87: return 11;   // the Rokkaku Expo Stadium site
+	case 83: case 89: return 7;    // the bottom point of the Sewage Facility
+	case 88: return 1;             // Chuo Street
+	case 91: return 12;            // Highway Zero
+	case 92: return 2;             // Dogenzaka Hill
+	case 98: return 6;             // Kibogaoka Hill
+	case 99: return 10;            // Sky Dinosaurian Square
+	}
+	return -1;
+}
 // A Tagger's Tag (/tag) is the versus game's, played in any stage of the world, the one its starter is in: whoever
 // joined comes there, and each has a tag on their back for the others to spray. A back has as many frames of paint
 // to take as its character has in the versus game, whoever sprays it (the server keeps the count: ITEM_TAGGED), and

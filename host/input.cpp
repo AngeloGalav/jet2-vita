@@ -724,6 +724,10 @@ static DWORD PadState(HANDLE device, XPadState * out) {
 	} else {
 		pad = LocalPad(port);
 		InputLogPad((int)port, *(LogPad *)&pad);   // input logging, or the replay's pad (host/inputlog.cpp)
+#ifdef JET2_STATE
+		void HostRollbackPad(int port, LogPad & pad);   // host/rollback.cpp: JSRF_TEST_ROLLBACK
+		HostRollbackPad((int)port, *(LogPad *)&pad);
+#endif
 	}
 	// a mouse's turn is not the stick's: the cameras take it (Mouse)
 	s_mouseTurn[port][0] = s_mouseTurn[port][1] = 0;

@@ -79,6 +79,7 @@ Link s_link;
 uint8_t s_gameSecret[32], s_gamePublic[32];
 bool s_welcomed;               // the session's key is made; JOIN is sent until ACCEPT
 int s_slot, s_painter, s_most, s_startPlace, s_players;
+uint8_t s_where[MOST_PLAYERS + 1];   // the mission of the world each slot's player is in, as the server last said (NOWHERE: in none)
 std::deque<std::pair<uint16_t, Item>> s_itemsOut;   // what this player did with a race's things, not yet taken by the server
 std::deque<Item> s_itemsIn;                         // what the others did, for the game to do
 uint32_t s_itemsHave;
@@ -125,7 +126,26 @@ std::string ServerKey() { return g_options.server[0] ? g_options.serverKey : MOT
 // The secret that makes this player the same painter each time (save/online.key: the server keeps only a hash of it).
 // A second copy of the game running on the same machine is somebody else for as long as it runs: the server takes
 // the same painter twice for one player who started again.
-void OwnSecret(uint8_t secret[32]) {
+// (asked for by the game's thread and by the story's save's: host/sync.cpp)
+std::mutex s_secretLock;
+std::wstring SecretPath() {
+	const char * own = getenv("JSRF_SAVE");
+	std::wstring folder;
+	if (own) {
+		for (const char * c = own; *c; c++) folder += (wchar_t)(unsigned char)*c;
+	} else {
+		wchar_t exe[MAX_PATH];
+		GetModuleFileNameW(nullptr, exe, MAX_PATH);
+		folder = exe;
+		folder = folder.substr(0, folder.find_last_of(L'\\')) + L"\\save";
+	}
+	CreateDirectoryW(folder.c_str(), nullptr);
+	return folder + L"\\online.key";
+}
+
+// false: the secret is a second copy's, which is nobody for good
+bool OwnSecret(uint8_t secret[32]) {
+	std::lock_guard<std::mutex> guard(s_secretLock);
 	static uint8_t second[32];
 	static int copy;   // 1: the first copy of the game here; 2: another
 	if (!copy) {
@@ -141,29 +161,19 @@ void OwnSecret(uint8_t secret[32]) {
 		if (copy == 2 && !getenv("JSRF_SAVE")) BCryptGenRandom(nullptr, second, 32, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
 		else copy = 1;   // (a test's copies each have a save folder of their own)
 	}
-	if (copy == 2) { memcpy(secret, second, 32); return; }
-	const char * own = getenv("JSRF_SAVE");
-	std::wstring folder;
-	if (own) {
-		for (const char * c = own; *c; c++) folder += (wchar_t)(unsigned char)*c;
-	} else {
-		wchar_t exe[MAX_PATH];
-		GetModuleFileNameW(nullptr, exe, MAX_PATH);
-		folder = exe;
-		folder = folder.substr(0, folder.find_last_of(L'\\')) + L"\\save";
-	}
-	CreateDirectoryW(folder.c_str(), nullptr);
-	std::wstring path = folder + L"\\online.key";
+	if (copy == 2) { memcpy(secret, second, 32); return false; }
+	std::wstring path = SecretPath();
 	if (FILE * f = _wfopen(path.c_str(), L"rb")) {
 		bool ok = fread(secret, 1, 32, f) == 32;
 		fclose(f);
-		if (ok) return;
+		if (ok) return true;
 	}
 	BCryptGenRandom(nullptr, secret, 32, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
 	if (FILE * f = _wfopen(path.c_str(), L"wb")) {
 		fwrite(secret, 1, 32, f);
 		fclose(f);
 	}
+	return true;
 }
 
 // ---- the others: those the server sends, shown a little behind what was last heard (NetGhost.cpp) ----
@@ -200,11 +210,11 @@ void Heard(int slot, const GhostState & state, double now) {
 }
 
 // ---- the roster: who is here ----
-struct Roster { uint32_t revision; int parts, got; std::map<int, std::pair<int, std::string>> slots; std::set<int> bots; std::map<int, int> gangs, wins; };
+struct Roster { uint32_t revision; int parts, got; std::map<int, std::pair<int, std::string>> slots; std::set<int> bots; std::map<int, int> gangs, wins; std::map<int, uint32_t> colours; };   // colours: of the names (0xRRGGBB), of those who have one
 Roster s_roster, s_rosterNext;
 
 // ---- chat ----
-struct ChatLine { double at; std::string text; };
+struct ChatLine { double at; std::string text; int named; uint32_t colour; };   // named: how many characters of it, the first, are the name of who said it, written in the colour (red, green, blue: the server's, each painter's own)
 std::deque<ChatLine> s_chat;
 std::string s_typing;
 bool s_typingOpen, s_typingSkip;
@@ -212,10 +222,10 @@ uint32_t s_linesHave;
 uint16_t s_lineNumber, s_lineTaken;
 std::deque<std::pair<uint16_t, std::string>> s_said;   // this player's lines the server has not taken yet
 
-void ChatShow(const std::string & text) {
-	std::string line;   // (a dollar sign, which the server's lines may have, is "$$" to the game's text: '$' begins a code)
+void ChatShow(const std::string & text, int named = 0, uint32_t colour = 0) {
+	std::string line;   // (a dollar sign, which the server's lines may have, is "$$" to the game's text: '$' begins a code; a name has none)
 	for (char c : text) line += c == '$' ? "$$" : std::string(1, c);
-	s_chat.push_back({ Now(), line });
+	s_chat.push_back({ Now(), line, named, colour });
 	while (s_chat.size() > 8) s_chat.pop_front();
 }
 
@@ -338,6 +348,7 @@ void WorldReset() {
 	for (Remote & r : s_remotes) r.slot = 0;
 	s_roster = Roster();
 	s_rosterNext = Roster();
+	memset(s_where, NOWHERE, sizeof s_where);
 	s_linesHave = 0;
 	s_said.clear();
 	s_lineNumber = s_lineTaken = 0;
@@ -659,6 +670,16 @@ void Receive(double now) {
 				if (!s_accountKnown || account.cash != s_account.cash) Log("this player has $%u", account.cash);
 				s_account = account, s_accountKnown = true;
 			}
+			// then where everyone is (a server before 0.9.16 says nothing of it)
+			if (r.ok && r.left) {
+				uint8_t where[MOST_PLAYERS + 1];
+				memset(where, NOWHERE, sizeof where);
+				for (int n = r.u8(); n > 0 && r.ok; n--) {
+					int slot = r.u8(), mission = r.u8();
+					if (r.ok && slot >= 1 && slot <= MOST_PLAYERS) where[slot] = (uint8_t)mission;
+				}
+				if (r.ok) memcpy(s_where, where, sizeof where);
+			}
 			break;
 		}
 		case ITEMS:
@@ -696,19 +717,35 @@ void Receive(double now) {
 			if (last > s_paintRevision) s_paintRevision = last;
 			break;
 		}
-		case CHATS:
-			for (int n = r.u8(); n > 0; n--) {
-				uint32_t number = r.u32();
-				int kind = r.u8();
-				std::string name = r.str(), text = r.str();
+		case CHATS: {
+			struct Said { uint32_t number; int kind; std::string name, text; uint32_t colour; };
+			std::vector<Said> lines;
+			int count = r.u8();
+			for (int n = count; n > 0; n--) {
+				Said one = {};
+				one.number = r.u32();
+				one.kind = r.u8();
+				one.name = r.str(), one.text = r.str();
 				if (!r.ok) break;
-				if (number <= s_linesHave) continue;
-				s_linesHave = number;
-				if (!PlainText(text, 200, kind != 0) || (kind == 0 && !PlainText(name, NAME_MAX))) continue;
-				ChatShow(kind == 0 ? name + ": " + text : text);
-				if (kind == 2) s_announce = { now, s_chat.back().text };   // an admin's announcement: large, too
+				lines.push_back(one);
+			}
+			// then the colour of each line's name (red, green, blue; none: all 0), which a server before 0.9.16 does not send
+			if ((int)lines.size() == count && r.left >= 3 * lines.size())
+				for (Said & one : lines) {
+					uint8_t part[3];
+					r.bytes(part, 3);
+					one.colour = (uint32_t)(part[0] << 16 | part[1] << 8 | part[2]);
+				}
+			for (const Said & one : lines) {
+				if (one.number <= s_linesHave) continue;
+				s_linesHave = one.number;
+				if (!PlainText(one.text, 200, one.kind != 0) || (one.kind == 0 && !PlainText(one.name, NAME_MAX))) continue;
+				if (one.kind == 0) ChatShow(one.name + ": " + one.text, one.colour ? (int)one.name.size() : 0, one.colour);
+				else ChatShow(one.text);
+				if (one.kind == 2) s_announce = { now, s_chat.back().text };   // an admin's announcement: large, too
 			}
 			break;
+		}
 		case NOTICE: {
 			std::string text = r.str();
 			static std::string last;
@@ -723,10 +760,13 @@ void Receive(double now) {
 			if (!r.ok || parts < 1 || parts > 8 || part >= parts || revision == s_roster.revision) break;
 			if (s_rosterNext.revision != revision) s_rosterNext = Roster{ revision, parts, 0, {} };
 			if (s_rosterNext.got >> part & 1) break;
+			std::vector<int> listed;   // the part's players in its order, the ones not taken too
+			bool whole = true;
 			for (; n > 0; n--) {
 				int slot = r.u8(), painter = r.u16(), gang = r.u8(), wins = r.u16();
 				std::string name = r.str();
-				if (!r.ok) break;
+				if (!r.ok) { whole = false; break; }
+				listed.push_back(slot);
 				if (slot >= 1 && slot <= MOST_PLAYERS && PlainText(name, NAME_MAX)) {
 						s_rosterNext.slots[slot] = { painter & 0x7FFF, name };   // (the top bit says a bot)
 						if (painter & 0x8000) s_rosterNext.bots.insert(slot);
@@ -734,6 +774,14 @@ void Receive(double now) {
 						s_rosterNext.wins[slot] = wins;
 					}
 			}
+			// then the colour of each one's name (red, green, blue; none: all 0), which a server before 0.9.16 does not send
+			if (whole && r.left >= 3 * listed.size())
+				for (int slot : listed) {
+					uint8_t rgb[3];
+					r.bytes(rgb, 3);
+					uint32_t colour = (uint32_t)(rgb[0] << 16 | rgb[1] << 8 | rgb[2]);
+					if (colour && s_rosterNext.slots.count(slot)) s_rosterNext.colours[slot] = colour;
+				}
 			s_rosterNext.got |= 1 << part;
 			if (s_rosterNext.got == (1 << parts) - 1) s_roster = s_rosterNext;
 			break;
@@ -945,6 +993,13 @@ bool Connected() { return s_state == CONNECTED || (s_state == CONNECTING && s_ag
 
 }  // namespace
 
+// For the story's save (host/sync.cpp), which is the same player's on the same server: the secret (false: a second
+// copy of the game, which is nobody), and the server and its key. The secret may be another's from one time to the
+// next: the launcher's Link page puts another device's in its place (host/vault.h)
+bool HostNetOwnSecret(uint8_t secret[32]) { return OwnSecret(secret); }
+std::string HostNetServerText() { return ServerText(); }
+std::string HostNetServerKeyText() { return ServerKey(); }
+
 extern "C" {
 
 // ---- the title's Online (src/JSRF/Menu/NetLobby.cpp) ----
@@ -972,6 +1027,32 @@ int HostNetPersonas(int index, int * which, int * gang, int * cash, int * reputa
 	if (!Connected() || index < 0 || index >= (int)s_personas.size()) return 0;
 	*which = s_personas[index].which, *gang = s_personas[index].gang, *cash = s_personas[index].cash, *reputation = s_personas[index].reputation;
 	return 1;
+}
+// The player of the world and the character last played there (save/online.last, beside the key), which the
+// launcher's Online starts as (host/start.cpp): kept as they are played, read as the game starts
+static std::wstring LastPath() {
+	std::wstring path = SecretPath();
+	return path.substr(0, path.size() - 3) + L"last";
+}
+void HostNetRemember(int character) {
+	static int kept = -1, keptPersona = -1;
+	if (!Connected() || character < 0 || (character == kept && s_persona == keptPersona)) return;
+	kept = character, keptPersona = s_persona;
+	if (FILE * file = _wfopen(LastPath().c_str(), L"w")) {
+		fprintf(file, "%d %d\n", s_persona, character);
+		fclose(file);
+	}
+}
+int HostNetRemembered(int * persona, int * character) {
+	FILE * file = _wfopen(LastPath().c_str(), L"r");
+	if (!file) return 0;
+	int read = fscanf(file, "%d %d", persona, character);
+	fclose(file);
+	return read == 2 && *persona >= 0 && *persona < PERSONAS && *character >= 0;
+}
+// (before the game connects: the one it joins as)
+void HostNetPersonaFirst(int which) {
+	if (which >= 0 && which < PERSONAS && !Connected()) s_persona = which;
 }
 void HostNetPersonaPick(int which) {
 	if (which < 0 || which >= PERSONAS || which == s_persona) return;
@@ -1168,6 +1249,38 @@ extern "C" int HostNetItemNext(int * a, int * b, float at[3], int * mine) {
 extern "C" int HostNetGhostIsBot(int index) {
 	if (index < 0 || index >= 28 || !s_remotes[index].slot) return 0;
 	return s_roster.bots.count(s_remotes[index].slot) ? 1 : 0;
+}
+
+// The colour (0xRRGGBB) a player's name is written in wherever it is shown: their own, the server's (/color); their
+// gang's where they have none (a bot, one of the game's own racers, a server before 0.9.16)
+static unsigned NameColour(int slot) {
+	auto found = s_roster.colours.find(slot);
+	if (found != s_roster.colours.end()) return found->second;
+	auto gang = s_roster.gangs.find(slot);
+	return GANG[gang == s_roster.gangs.end() ? 0 : gang->second].colour;
+}
+// The players on a piece of the map of the whole city (netwire.h's CityPiece), one at a time: the n-th of them, this
+// game's own first, with the name and its colour. 0: there are no more. The bots are on no map
+extern "C" int HostNetCityPlayer(int piece, int n, char * name, int size, unsigned * colour) {
+	if (!Connected()) return 0;
+	for (int pass = 0; pass < 2; pass++)
+		for (int slot = 1; slot <= MOST_PLAYERS; slot++) {
+			if ((slot == s_slot) != (pass == 0) || s_where[slot] == NOWHERE || CityPiece(s_where[slot]) != piece) continue;
+			auto found = s_roster.slots.find(slot);
+			if (found == s_roster.slots.end() || s_roster.bots.count(slot)) continue;
+			if (n-- > 0) continue;
+			snprintf(name, size, "%s", found->second.second.c_str());
+			*colour = NameColour(slot);
+			return 1;
+		}
+	return 0;
+}
+unsigned HostNetGhostColour(int index) { return index < 0 || index >= 28 ? 0xFFFFFF : NameColour(s_remotes[index].slot); }
+// And a racer's of the event, by their place in it: 0 where they have none of their own
+unsigned HostNetEventRacerColour(int index) {
+	if (index < 0 || index >= (int)s_event.racers.size()) return 0;
+	auto found = s_roster.colours.find(s_event.racers[index].slot);
+	return found == s_roster.colours.end() ? 0 : found->second;
 }
 
 // Another player's gang, as the roster says
@@ -1518,6 +1631,16 @@ static bool Teleport(const std::string & line) {
 			s_teleport = WORLD_STAGE[i].mission;
 			return true;
 		}
+	// (the stages the story alone has, which the world has no door to and the list does not name: Mission/NetDoors.cpp)
+	static const struct { int mission; const char * word; } HIDDEN_STAGE[] = {
+		{ 1, "tower" }, { 2, "tower2" }, { 3, "tower3" }, { 4, "hall" }, { 6, "akumu" },
+		{ 7, "city1" }, { 8, "city2" }, { 9, "city3" }, { 11, "city4" }, { 12, "city5" }, { 13, "city6" }, { 14, "city7" }, { 16, "city8" },
+	};
+	for (const auto & hidden : HIDDEN_STAGE)
+		if (stage == hidden.word) {
+			s_teleport = hidden.mission;
+			return true;
+		}
 	std::string usage = "/go STAGE: ";
 	for (int i = 0; i < WORLD_STAGES; i++) usage += std::string(i ? ", " : "") + WORLD_STAGE[i].word;
 	ChatShow(usage);
@@ -1626,6 +1749,87 @@ int HostNetChatLine(int line, char * text, int size, float * alpha) {
 	*alpha = s_typingOpen || age < 11 ? 1.0f : (float)(12 - age);
 	snprintf(text, size, "%s", c.text.c_str());
 	return 1;
+}
+// How many characters of a line said, its first, are the name of who said it, and the colour (0xRRGGBB) the name is
+// written in. 0: the line has no name of a colour
+int HostNetChatName(int line, unsigned * colour) {
+	if (line < 1 || line > (int)s_chat.size()) return 0;
+	const ChatLine & c = s_chat[s_chat.size() - line];
+	*colour = c.colour;
+	return c.named;
+}
+
+
+// ---- Discord (host/discord.cpp) ----
+// What Discord shows of this player in the world: what they are doing there, how many players it has of how many it
+// takes, the mission they are in (-1: in none), and the secret a friend's game joins them by: who they are in the
+// world and which world it is. 0: not in the world
+int HostNetPresence(char * state, int stateSize, char * secret, int secretSize, int * players, int * most, int * mission) {
+	if (!Connected() || !s_followed) return 0;
+	const char * event = s_event.kind == EVENT_TAG ? "a Tagger's Tag" : "a City Rush";
+	if (HostNetSpectating()) snprintf(state, stateSize, "Spectating %s", event);
+	else if (s_event.phase != EVENT_NONE && s_event.me >= 0) snprintf(state, stateSize, "In %s", event);
+	else snprintf(state, stateSize, "Online");
+	snprintf(secret, secretSize, "%d@%s", s_painter & 0x7FFF, ServerText().c_str());
+	*players = std::max(s_players - (int)s_roster.bots.size(), 1);
+	*most = std::max(s_most, *players);
+	*mission = s_mine.place >= 0 ? s_mine.place % 1000 : -1;
+	return 1;
+}
+
+// A friend's Join in Discord: this player goes to them, as /go and an admin's goto would take them: to the stage they
+// are in and then to where they stand; if they are in an event, this player watches it, and them, as /spectate does.
+// It waits for this player to be in the world (it is theirs to go Online) and for the friend to be somewhere, three
+// minutes at the most.
+static int s_joinPainter = -1, s_joinGone;
+static double s_joinUntil;
+void HostNetJoin(const char * secret) {
+	const char * at = strchr(secret, '@');
+	if (!at || secret[0] < '0' || secret[0] > '9') return;
+	if (ServerText() != at + 1) {
+		Log("a join from Discord is of another world's server");
+		ChatShow("That player is in another world.");
+		return;
+	}
+	s_joinPainter = atoi(secret), s_joinGone = -1, s_joinUntil = Now() + 180;
+	Log("a join from Discord: painter %d", s_joinPainter);
+}
+// Each frame: the next step of it
+void HostNetJoinStep(void) {
+	if (s_joinPainter < 0) return;
+	int slot = 0;
+	std::string name = "That player";
+	for (const auto & entry : s_roster.slots)
+		if (entry.second.first == s_joinPainter && entry.first != s_slot && !s_roster.bots.count(entry.first)) slot = entry.first, name = entry.second.second;
+	auto end = [&](const std::string & text) {
+		ChatShow(text);
+		Log("the join: %s", text.c_str());
+		s_joinPainter = -1;
+	};
+	if (Now() > s_joinUntil) return end(slot ? name + " could not be reached." : name + " is not in the world.");
+	if (!Connected() || !s_followed || !HostInStory() || s_mine.place / 1000 != 9 || !slot) return;
+	bool racing = false;
+	for (const Racer & racer : s_event.racers) racing |= racer.slot == slot;
+	if (s_event.phase != EVENT_NONE && racing) {
+		if (s_event.me >= 0) return end(name + " is in the event with you.");
+		s_spectate = true;
+		s_watchSlot = slot;
+		return end(s_event.phase == EVENT_GATHER ? "You will watch " + name + "'s event once it begins. /spectate to leave." : "Spectating " + name + ". /spectate to leave.");
+	}
+	if (s_spectate) { s_spectate = false; return; }   // (watching another event: back from it first)
+	if (s_event.me >= 0 && s_event.phase >= EVENT_TRAVEL) return end("Not in the middle of an event.");
+	int mine = s_mine.place % 1000, theirs = s_where[slot];
+	if (theirs == NOWHERE || RaceOfMission(theirs) >= 0 || RaceOfMission(mine) >= 0) return;   // (a track is its race's alone)
+	if (theirs != mine) {
+		if (s_joinGone != theirs) s_teleport = s_joinGone = theirs;   // (once for a stage: the game is on its way)
+		return;
+	}
+	for (const Remote & remote : s_remotes) {
+		if (remote.slot != slot || remote.states.empty() || remote.states.back().second.place != s_mine.place) continue;
+		const float * at = remote.states.back().second.position;
+		s_itemsIn.push_back(Item{ ITEM_ADMIN, ADMIN_MOVE, 0, (uint8_t)s_slot, { at[0], at[1], at[2] } });
+		return end("You are with " + name + ".");
+	}
 }
 
 }

@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.9.16 (2026-12-20)
+
+- **Play on more than one device.** **Link** in the launcher: **Get a Code** on one device, type it on the other. Your story's saves and your online player are then the same on both, by themselves.
+- **Discord shows your game:** the stage you are in, and online what you are doing and how many players the world has. A friend can press **Join** to come to you, or to watch the event you are in.
+- **Online: your own graffiti from pictures.** Put pictures in `mods/graffiti`, one for each size, and they are what you spray online.
+- **Online: the Rokkaku Expo Stadium site** has no fence across the corner of its yard, and the tower of the last fight stands there, with its rails to grind.
+- **Online: `/color RED GREEN BLUE`** (each 0 to 255, or `/color random`) is the colour of your name: in the chat, over your head and on the map.
+- **Online:** the pause screen's map shows the other players where they are now, and either trigger changes it for the map of the whole city, with everyone under the stage they are in.
+- **Online:** a boost dash into another player knocks them down on macOS, Linux and Android too.
+- **Online:** a backslash in the chat is a blank, where it drew the font's sheet across the screen.
+
 ## v0.9.15 (2026-12-19)
 
 - **Android: touch controls made for the game.** Your left thumb only steers. Everything you do while skating is under your right thumb, around Jump: Boost, the two tricks, **Spray**, **Shuffle** and **Cam** (center camera). You can now shuffle while skating. The D-pad, free camera, next song, Back, Chat and Start are along the top.

@@ -12,6 +12,9 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #endif
+#include <algorithm>
+#include <climits>
+#include <cmath>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -269,6 +272,127 @@ static bool LoadPng(const std::wstring & path, std::vector<uint32_t> & pixels, U
 	pixels.resize((size_t)width * height);
 	return SUCCEEDED(converter->CopyPixels(nullptr, width * 4, (UINT)pixels.size() * 4, (BYTE *)pixels.data()));
 #endif
+}
+
+// ---- a picture of the player's own as their graffiti ----
+// ss.png, s.png, m.png, l.png and xl.png in mods\graffiti (beside the folders of the graffiti drawn in the game) are the
+// player's graffiti of those sizes, in the story and online, where each is sent as a drawing is and the others see
+// it; a size with no file is the game's. The sizes are 128 by 128 (ss and s), 384 by 256, 512 by 256 and 1024 by 256:
+// a picture is scaled to fit, whole, with nothing about it where its shape is not the size's. One of more than 4096
+// pixels a side or 8 MB is left out.
+std::wstring HostGraffitiFolder();   // host/files.cpp
+namespace {
+const UINT MOD_WIDE[5] = { 128, 128, 384, 512, 1024 }, MOD_HIGH[5] = { 128, 128, 256, 256, 256 };
+
+// The pixels (BGRA) as the game has a graffiti: blocks of 16 bytes, sixteen alphas of four bits and then two colours
+// (565) and sixteen choices of the four between them (the Xbox's format 0x0E)
+void ModEncode(const std::vector<uint32_t> & pixels, UINT wide, UINT high, uint8_t * out) {
+	for (UINT by = 0; by < high; by += 4)
+		for (UINT bx = 0; bx < wide; bx += 4, out += 16) {
+			int c[16][3], low[3] = { 255, 255, 255 }, top[3] = { 0, 0, 0 }, seen = 0;
+			uint64_t alphas = 0;
+			for (int i = 0; i < 16; i++) {
+				uint32_t p = pixels[(by + i / 4) * wide + bx + i % 4];
+				int a = ((p >> 24) * 15 + 127) / 255;
+				alphas |= (uint64_t)a << i * 4;
+				for (int k = 0; k < 3; k++) c[i][k] = p >> (16 - k * 8) & 255;   // red, green, blue
+				if (!a) continue;
+				seen++;
+				for (int k = 0; k < 3; k++) low[k] = std::min(low[k], c[i][k]), top[k] = std::max(top[k], c[i][k]);
+			}
+			if (!seen) for (int k = 0; k < 3; k++) low[k] = top[k] = 0;
+			// the two colours are the ends of the box's diagonal: the one that runs as red does with green and with blue
+			long withGreen = 0, withBlue = 0;
+			for (int i = 0; i < 16; i++) {
+				if (!(alphas >> i * 4 & 15)) continue;
+				int r = c[i][0] * 2 - low[0] - top[0];
+				withGreen += r * (c[i][1] * 2 - low[1] - top[1]);
+				withBlue += r * (c[i][2] * 2 - low[2] - top[2]);
+			}
+			int a[3] = { top[0], withGreen < 0 ? low[1] : top[1], withBlue < 0 ? low[2] : top[2] };
+			int b[3] = { low[0], withGreen < 0 ? top[1] : low[1], withBlue < 0 ? top[2] : low[2] };
+			auto pack = [](const int * v) { return (uint16_t)((v[0] * 31 + 127) / 255 << 11 | (v[1] * 63 + 127) / 255 << 5 | (v[2] * 31 + 127) / 255); };
+			uint16_t c0 = pack(a), c1 = pack(b);
+			int four[4][3];
+			for (int k = 0; k < 3; k++) {
+				int bits = k == 1 ? 63 : 31, shift = k == 0 ? 11 : k == 1 ? 5 : 0;
+				four[0][k] = (c0 >> shift & bits) * 255 / bits, four[1][k] = (c1 >> shift & bits) * 255 / bits;
+				four[2][k] = (2 * four[0][k] + four[1][k]) / 3, four[3][k] = (four[0][k] + 2 * four[1][k]) / 3;
+			}
+			uint32_t choices = 0;
+			for (int i = 0; i < 16; i++) {
+				int best = 0, least = INT_MAX;
+				for (int n = 0; n < 4; n++) {
+					int d = 0;
+					for (int k = 0; k < 3; k++) d += (c[i][k] - four[n][k]) * (c[i][k] - four[n][k]);
+					if (d < least) least = d, best = n;
+				}
+				choices |= (uint32_t)best << i * 2;
+			}
+			memcpy(out, &alphas, 8);
+			memcpy(out + 8, &c0, 2), memcpy(out + 10, &c1, 2), memcpy(out + 12, &choices, 4);
+		}
+}
+
+// A picture scaled into the middle of wide by high, whole: each pixel the mean of what it covers of the picture
+// (colour by its alpha)
+std::vector<uint32_t> ModFit(const std::vector<uint32_t> & from, UINT fromWide, UINT fromHigh, UINT wide, UINT high) {
+	std::vector<uint32_t> to((size_t)wide * high, 0);
+	double scale = std::min((double)wide / fromWide, (double)high / fromHigh);
+	UINT w = std::max(1u, std::min(wide, (UINT)(fromWide * scale + 0.5))), h = std::max(1u, std::min(high, (UINT)(fromHigh * scale + 0.5)));
+	UINT left = (wide - w) / 2, above = (high - h) / 2;
+	for (UINT y = 0; y < h; y++)
+		for (UINT x = 0; x < w; x++) {
+			UINT x0 = (UINT)((uint64_t)x * fromWide / w), x1 = std::max(x0 + 1, (UINT)((uint64_t)(x + 1) * fromWide / w));
+			UINT y0 = (UINT)((uint64_t)y * fromHigh / h), y1 = std::max(y0 + 1, (UINT)((uint64_t)(y + 1) * fromHigh / h));
+			uint64_t sum[4] = {}, count = 0;
+			for (UINT sy = y0; sy < y1 && sy < fromHigh; sy++)
+				for (UINT sx = x0; sx < x1 && sx < fromWide; sx++, count++) {
+					uint32_t p = from[(size_t)sy * fromWide + sx], a = p >> 24;
+					sum[3] += a;
+					for (int k = 0; k < 3; k++) sum[k] += (p >> k * 8 & 255) * a;
+				}
+			if (!count || !sum[3]) continue;
+			uint32_t p = (uint32_t)((sum[3] + count / 2) / count) << 24;
+			for (int k = 0; k < 3; k++) p |= (uint32_t)std::min<uint64_t>(255, (sum[k] + sum[3] / 2) / sum[3]) << k * 8;
+			to[(size_t)(above + y) * wide + left + x] = p;
+		}
+	return to;
+}
+
+// The five sizes' pictures as the game has them, empty where there is none
+const std::vector<uint8_t> * ModGraffiti() {
+	static std::vector<uint8_t> made[5];
+	static bool looked;
+	if (looked) return made;
+	looked = true;
+	static const wchar_t * const names[5] = { L"ss.png", L"s.png", L"m.png", L"l.png", L"xl.png" };
+	std::wstring folder = HostGraffitiFolder();
+	for (int size = 0; size < 5; size++) {
+		std::wstring path = folder + names[size];
+		WIN32_FILE_ATTRIBUTE_DATA data;
+		if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) || data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+		if (data.nFileSizeHigh || data.nFileSizeLow > 8 << 20) { HostLog("graffiti: %ls is more than 8 MB, and left out", names[size]); continue; }
+		std::vector<uint32_t> pixels;
+		UINT wide = 0, high = 0;
+		if (!LoadPng(path, pixels, wide, high) || !wide || !high) { HostLog("graffiti: %ls is not a picture this reads", names[size]); continue; }
+		if (wide > 4096 || high > 4096) { HostLog("graffiti: %ls is more than 4096 pixels a side, and left out", names[size]); continue; }
+		made[size].resize(MOD_WIDE[size] * MOD_HIGH[size]);
+		ModEncode(ModFit(pixels, wide, high, MOD_WIDE[size], MOD_HIGH[size]), MOD_WIDE[size], MOD_HIGH[size], made[size].data());
+		HostLog("graffiti: %ls is the player's, %u by %u", names[size], wide, high);
+	}
+	return made;
+}
+}
+
+// The player's picture for a size of graffiti, into out (which may be null): 1 when there is one
+// (Files/FileManager.cpp's CopyTagToImage by x64/edits.py, and Graffiti/NetGraffiti.cpp, which tells the server of it)
+extern "C" int HostModGraffiti(int size, void * out) {
+	if (size < 0 || size >= 5) return 0;
+	const std::vector<uint8_t> & picture = ModGraffiti()[size];
+	if (picture.empty()) return 0;
+	if (out) memcpy(out, picture.data(), picture.size());
+	return 1;
 }
 
 static void SavePng(const std::wstring & path, const uint32_t * pixels, UINT width, UINT height) {

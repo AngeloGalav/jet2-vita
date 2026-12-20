@@ -11,6 +11,7 @@ constructor.
 #include "../Core/TickRate.hpp"
 
 UINT getMissionFlags5Inverted();
+void NetDoorsGuestTick(StageBin * stage);
 
 // Address: 0x00074BD0
 // Status: matching
@@ -39,6 +40,7 @@ void CStage::Exec0Default() {
 	TICK_EVERY(this);
 	this->collisions.header = (Collisions *)this->stageFile->GetCollisions();
 	g_collisionManager.registerStageCollisions(&this->collisions);
+	NetDoorsGuestTick(this->stageFile);   // port: the online world's tower in the Rokkaku Expo Stadium site (Mission/NetDoors.cpp)
 	this->grindPaths.header = (GrindPathGroup * *)this->stageFile->GetRails();
 	g_collisionManager.registerStageGrindPath(&this->grindPaths);
 	// StageBin::AddTextureAnimations, by the tick's share of a frame: the stage's scrolling textures move every tick

@@ -143,3 +143,12 @@ extern "C" int HostTalkOffered(void) {
 		if (HostTalkInside(n, at) == 1) return node->index;
 	return -1;
 }
+
+// The stage the mission is in, as the pause screen's map of the city has it (StageIndex: the story's stages 0 to 13
+// in the game's order, the Garage 22), or -1 with no mission (host/discord.cpp)
+#include "../Mission/CMission.hpp"
+DWORD StageIndex(DWORD dwStageId);
+extern "C" int HostStagePiece(void) {
+	CMission * mission = g_lpActMan ? (CMission *)g_lpActMan->GetAction(eACTID_MISSION) : NULL;
+	return mission ? (int)StageIndex(mission->stageId) : -1;
+}

@@ -103,6 +103,7 @@ BOOL NetGhostWhere(int index, D3DVECTOR * at) {
 	NetGhostState other;
 	if (!HostInStory() || s_place < 0 || index < 0 || index >= GHOSTS || !HostNetGhostGet(index, &other) || other.place != s_place) return FALSE;
 	if (other.position[1] < -HIDDEN / 2) return FALSE;   // (a spectator)
+	if (HostNetGhostIsBot(index)) return FALSE;           // (the map has the players, not the bots)
 	at->x = other.position[0], at->y = other.position[1], at->z = other.position[2];
 	return TRUE;
 }
@@ -154,7 +155,7 @@ BOOL NetGhostNoLift(const CPlayer * player) {
 // This game's player rammed the other player of that controller number with a boost dash (CPlayer::TakeStageContact):
 // their game is told, where they go down
 extern "C" void HostNetItemAt(int kind, const float at[3], int ghost);
-extern "C" double HostGameSeconds(void);
+double HostGameSeconds();   // host/device.cpp
 void NetGhostRammed(int controller) {
 	for (int i = 0; i < GHOSTS; i++) {
 		Ghost & g = s_ghosts[i];
@@ -287,6 +288,7 @@ extern "C" int HostNetGhostIsBot(int index);
 extern "C" int HostNetGhostGang(int index);
 extern "C" int HostNetReputation(int index);
 extern "C" unsigned HostGangColour(int gang);
+extern "C" unsigned HostNetGhostColour(int index);   // the colour of their name: their own, or their gang's
 // A skater is about 17 units tall, and a jump moves the player's position itself (the pose's root stays at 0), so a
 // height above the position follows them into the air.
 static const float NAME_HEIGHT = 20.0f;                   // above the stand-in's feet: just over the head
@@ -308,7 +310,7 @@ static void Nameplate(int i, const D3DVECTOR & position) {
 	float x = screen[0] - TextStringWidth(NAME_SCALE, name) * 0.5f, y = screen[1] - 16.0f;
 	DWORD a = (DWORD)(alpha * 255.0f);
 	drawText(x + 1.0f, y + 1.0f, 1.1f, (a * 0xA0 / 255) << 24, NAME_SCALE, NAME_SCALE, name);   // its shadow
-	drawText(x, y, 1.1f, a << 24 | HostGangColour(HostNetGhostGang(i)), NAME_SCALE, NAME_SCALE, name);
+	drawText(x, y, 1.1f, a << 24 | HostNetGhostColour(i), NAME_SCALE, NAME_SCALE, name);
 	// their reputation over the name: the number alone (a bot and one of the game's own racers have none)
 	int reputation = HostNetReputation(i);
 	if (reputation < 0) return;
@@ -330,7 +332,32 @@ void NetGhostMapName(int i) {
 	g_pMGameGLInterface->projectHomogeneous(screen, &view);
 	float x = screen[0] - TextStringWidth(NAME_SCALE, name) * 0.5f, y = screen[1] - 22.0f;
 	drawText(x + 1.0f, y + 1.0f, 1.1f, 0xA0000000, NAME_SCALE, NAME_SCALE, name);
-	drawText(x, y, 1.1f, 0xFF000000 | HostGangColour(HostNetGhostGang(i)), NAME_SCALE, NAME_SCALE, name);
+	drawText(x, y, 1.1f, 0xFF000000 | HostNetGhostColour(i), NAME_SCALE, NAME_SCALE, name);
+}
+
+// The players of the online world who are in a stage, on the pause screen's map of the whole city (Menu/CPinPanel.cpp):
+// their names in a column under the stage's own, which is drawn about `screen`, each in its colour, this game's player's
+// first. The pieces are small, so a stage with more than CITY_ROWS has the rest as a number.
+extern "C" int HostNetCityPlayer(int piece, int n, char * name, int size, unsigned * colour);   // host/online.cpp
+static const int   CITY_ROWS = 3;
+static const float CITY_SCALE = 0.45f, CITY_ROW = 10.0f, CITY_UNDER = 9.0f;
+
+void NetGhostCityNames(int piece, const float * screen) {
+	char name[32];
+	unsigned colour;
+	int count = 0;
+	while (HostNetCityPlayer(piece, count, name, sizeof name, &colour)) count++;
+	for (int row = 0; row < count && row < CITY_ROWS; row++) {
+		if (row == CITY_ROWS - 1 && count > CITY_ROWS) {
+			sprintf(name, "+%d", count - row);
+			colour = 0xFFFFFF;
+		} else {
+			HostNetCityPlayer(piece, row, name, sizeof name, &colour);
+		}
+		float x = screen[0] - TextStringWidth(CITY_SCALE, name) * 0.5f, y = screen[1] + CITY_UNDER + row * CITY_ROW;
+		drawText(x + 1.0f, y + 1.0f, 1.1f, 0xC0000000, CITY_SCALE, CITY_SCALE, name);
+		drawText(x, y, 1.1f, 0xFF000000 | colour, CITY_SCALE, CITY_SCALE, name);
+	}
 }
 
 void NetGhostNameplate(CPlayer * player) {

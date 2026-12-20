@@ -1,0 +1,419 @@
+// build.py --state (Jet2_state), JSRF_TEST_ROLLBACK=SECONDS,TICKS,ROUNDS: whether the whole game can be saved and put
+// back, and plays the same again from there: what a network game that rewinds does every frame.
+//
+// SECONDS into play, and then ROUNDS times over with the game going on between: the game is saved (its own data, in
+// the sections host/state.h puts it in; every run of the arena but the threads' stacks; what the heap keeps of the
+// arena outside it), plays TICKS ticks, is put back as it was saved and plays the same ticks again with the pads of
+// the first time. After each tick the players and the game's globals should be the first play's (HostStateHash), and
+// at the end every byte of what was saved. The log has how long the saving, the putting back and the ticks took and
+// how much had changed; rollback.txt has every place that ever differed, by how many rounds it did in: an offset into
+// the game's data (the build's symbols name it) or into a block of the heap, with who asked for the block.
+//
+// JSRF_TEST_ROLLBACK_UNDRAWN=1: the second play is not drawn. What then differs is what drawing a tick leaves behind
+// in the game, which is much: what is drawn decides what a player can touch. =2: the game draws the second play and
+// the host sends none of it to the GPU (host/device.cpp's s_hollow), as a tick played again after a rewind would be.
+//
+// Run with JSRF_FAST=1 (every tick of the first play is drawn: what is drawn decides what a player can touch) and
+// JSRF_MUTE=1.
+#ifdef JET2_STATE
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <atomic>
+#include <thread>
+#include <vector>
+#include <map>
+#include "host.h"
+#include "inputlog.h"
+
+extern "C" {
+int  HostStateRuns(void ** bases, size_t * sizes, int most);            // posix/memory.cpp
+bool HostStateRetake(void * base, size_t bytes);
+void HostStateGive(void * base);
+void HostStateHeap(void ** lists, size_t * listsBytes, void ** listed, size_t * listedBytes);
+void HostStateBlocks(void ** blocks, size_t * bytes, void ** places, size_t * placesBytes);   // crt.cpp
+void HostStateBlocksBack(void);
+size_t HostStateMaker(const void * address, size_t * offset, size_t * bytes);
+void HostStateMark(void);
+void HostStateBack(void);
+int  HostStateStacks(void ** stacks, int most);                         // posix/kernel.cpp
+unsigned HostStateHash(unsigned * parts);                               // src/JSRF/Player/CPlayer.cpp
+#ifdef __APPLE__
+extern const char s_data0 __asm("section$start$__DATA$__gdata"), s_data1 __asm("section$end$__DATA$__gdata");
+extern const char s_bss0 __asm("section$start$__DATA$__gbss"), s_bss1 __asm("section$end$__DATA$__gbss");
+extern const char s_text0 __asm("section$start$__TEXT$__gtext"), s_text1 __asm("section$end$__TEXT$__gtext");
+#else
+extern const char s_data0 __asm("__start_gdata"), s_data1 __asm("__stop_gdata");
+extern const char s_bss0 __asm("__start_gbss"), s_bss1 __asm("__stop_gbss");
+extern const char s_text0 __asm("__start_gtext"), s_text1 __asm("__stop_gtext");
+#endif
+bool HostStateGame(const void * code) { return (const char *)code >= &s_text0 && (const char *)code < &s_text1; }
+}
+
+namespace {
+
+double Now() {
+	timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+struct Region { char * at; size_t bytes; char * saved; char * ended; const char * name; bool run; };
+bool s_quick;   // a session's (host/net.cpp): the pages are put back without the count of their bytes, by a few threads
+std::vector<Region> s_regions;   // (the host's own allocations are the C library's: HostStateGame)
+const size_t PAGE = 16384;
+
+char * Room(size_t bytes) {
+	void * p = mmap(nullptr, bytes ? bytes : 1, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	return p == MAP_FAILED ? nullptr : (char *)p;
+}
+
+uint64_t Hash(uint64_t h, const char * p, size_t bytes) {
+	size_t words = bytes / 8;
+	for (size_t i = 0; i < words; i++) {
+		uint64_t w;
+		memcpy(&w, p + i * 8, 8);
+		h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+		h ^= h >> 29;
+	}
+	for (size_t i = words * 8; i < bytes; i++) h = (h ^ (uint8_t)p[i]) * 0x100000001B3ull;
+	return h;
+}
+
+// what there is to save, now: the game's data, the arena's runs but the stacks, the heap's lists and table
+void Regions(std::vector<Region> & regions) {
+	regions.clear();
+	regions.push_back({ (char *)&s_data0, (size_t)(&s_data1 - &s_data0), nullptr, nullptr, "data", false });
+	regions.push_back({ (char *)&s_bss0, (size_t)(&s_bss1 - &s_bss0), nullptr, nullptr, "bss", false });
+	void * a, * b;
+	size_t an, bn;
+	HostStateHeap(&a, &an, &b, &bn);
+	regions.push_back({ (char *)a, an, nullptr, nullptr, "heap lists", false });
+	regions.push_back({ (char *)b, bn, nullptr, nullptr, "heap listed", false });
+	HostStateBlocks(&a, &an, &b, &bn);
+	regions.push_back({ (char *)a, an, nullptr, nullptr, "blocks", false });
+	regions.push_back({ (char *)b, bn, nullptr, nullptr, "places", false });
+	static void * bases[1 << 16], * stacks[256];
+	static size_t sizes[1 << 16];
+	int runs = HostStateRuns(bases, sizes, 1 << 16), threads = HostStateStacks(stacks, 256);
+	for (int i = 0; i < runs && i < (1 << 16); i++) {
+		bool stack = false;
+		for (int t = 0; t < threads; t++) stack |= stacks[t] == bases[i];
+		if (!stack) regions.push_back({ (char *)bases[i], sizes[i], nullptr, nullptr, "run", true });
+	}
+}
+
+size_t Total(const std::vector<Region> & regions) {
+	size_t total = 0;
+	for (const Region & r : regions) total += r.bytes;
+	return total;
+}
+
+uint64_t HashAll() {
+	// (as the regions are now, not as they were saved: a run taken since is part of the state)
+	std::vector<Region> now;
+	Regions(now);
+	uint64_t h = 0xCBF29CE484222325ull;
+	for (const Region & r : now) {
+		if (!strcmp(r.name, "blocks") || !strcmp(r.name, "places")) continue;   // (the table has addresses of the stacks' blocks too)
+		h = Hash(h ^ (uint64_t)(uintptr_t)r.at ^ r.bytes, r.at, r.bytes);
+	}
+	return h;
+}
+
+// Every page of the saved regions that is not as it was saved is put back (back), or saved as it is now: by a few
+// threads, each a share of the pages. Returns the pages written
+bool Same(const std::vector<Region> & a, const std::vector<Region> & b) {
+	if (a.size() != b.size()) return false;
+	for (size_t i = 0; i < a.size(); i++)
+		if (a[i].at != b[i].at || a[i].bytes != b[i].bytes) return false;
+	return true;
+}
+size_t Pages(bool back) {
+	struct Piece { char * at, * saved; size_t bytes; };
+	static std::vector<Piece> pieces;
+	pieces.clear();
+	const size_t PIECE = 64 * PAGE;
+	for (const Region & r : s_regions)
+		for (size_t at = 0; at < r.bytes; at += PIECE) pieces.push_back({ r.at + at, r.saved + at, r.bytes - at < PIECE ? r.bytes - at : PIECE });
+	std::atomic<size_t> next{0}, written{0};
+	auto work = [&] {
+		size_t pages = 0;
+		for (size_t i; (i = next.fetch_add(1)) < pieces.size();) {
+			const Piece & p = pieces[i];
+			for (size_t at = 0; at < p.bytes; at += PAGE) {
+				size_t n = p.bytes - at < PAGE ? p.bytes - at : PAGE;
+				if (!memcmp(p.at + at, p.saved + at, n)) continue;
+				if (back) memcpy(p.at + at, p.saved + at, n);
+				else memcpy(p.saved + at, p.at + at, n);
+				pages++;
+			}
+		}
+		written += pages;
+	};
+	std::thread others[3];
+	for (std::thread & t : others) t = std::thread(work);
+	work();
+	for (std::thread & t : others) t.join();
+	return written;
+}
+
+void Save() {
+	HostStateMark();
+	Regions(s_regions);
+	for (Region & r : s_regions) {
+		r.saved = Room(r.bytes);
+		if (!r.saved) HostFatal("rollback: no room to save %zu bytes", r.bytes);
+		memcpy(r.saved, r.at, r.bytes);
+	}
+}
+
+// Puts the game back as it was saved: each page that differs. The runs taken since are given back and those given
+// back are taken again. Returns the pages written
+size_t Restore(size_t * bytesChanged, int * taken, int * given) {
+	std::vector<Region> now;
+	Regions(now);
+	*taken = *given = 0;
+	if (!Same(now, s_regions)) for (const Region & n : now) {
+		if (!n.run) continue;
+		bool was = false;
+		for (const Region & r : s_regions) was |= r.run && r.at == n.at;
+		if (!was) HostStateGive(n.at), ++*taken;
+	}
+	if (!Same(now, s_regions)) for (const Region & r : s_regions) {
+		if (!r.run) continue;
+		bool is = false;
+		for (const Region & n : now) is |= n.run && n.at == r.at;
+		if (!is) {
+			if (!HostStateRetake(r.at, r.bytes)) HostFatal("rollback: a run given back since (%zu bytes) could not be taken again where it was", r.bytes);
+			++*given;
+		}
+	}
+	size_t pages = 0;
+	*bytesChanged = 0;
+	if (s_quick) pages = Pages(true);
+	else for (const Region & r : s_regions) {
+		for (size_t at = 0; at < r.bytes; at += PAGE) {
+			size_t n = r.bytes - at < PAGE ? r.bytes - at : PAGE;
+			if (!memcmp(r.at + at, r.saved + at, n)) continue;
+			for (size_t i = 0; i < n; i++) *bytesChanged += r.at[at + i] != r.saved[at + i];
+			memcpy(r.at + at, r.saved + at, n);
+			pages++;
+		}
+	}
+	HostStateBlocksBack();
+	HostStateBack();
+	return pages;
+}
+
+struct Place { char label[120]; int rounds; unsigned char first[8], again[8]; };
+std::map<uintptr_t, Place> s_places;   // by address, eight bytes each
+
+// What differs now from the end of the first play: the places, counted once a round. Returns the bytes that differ
+size_t Differences() {
+	size_t total = 0;
+	for (const Region & r : s_regions) {
+		if (!r.ended) continue;
+		for (size_t at = 0; at < r.bytes; at += PAGE) {
+			size_t n = r.bytes - at < PAGE ? r.bytes - at : PAGE;
+			if (!memcmp(r.at + at, r.ended + at, n)) continue;
+			for (size_t i = at; i < at + n; i++) {
+				if (r.at[i] == r.ended[i]) continue;
+				total++;
+				uintptr_t key = (uintptr_t)(r.at + i) & ~(uintptr_t)7;
+				auto found = s_places.find(key);
+				if (found == s_places.end()) {
+					Place place = {};
+					size_t offset = 0, bytes = 0, maker = r.run ? HostStateMaker(r.at + i, &offset, &bytes) : 0;
+					size_t in = key - (uintptr_t)r.at;
+					if (maker) snprintf(place.label, sizeof place.label, "heap: +0x%zx of a block of %zu bytes that image+0x%zx asked for", offset & ~(size_t)7, bytes, maker);
+					else if (r.run) snprintf(place.label, sizeof place.label, "run of %zu bytes +0x%zx", r.bytes, in);
+					else snprintf(place.label, sizeof place.label, "%s +0x%zx", r.name, in);
+					for (size_t k = 0; k < 8 && in + k < r.bytes; k++) place.first[k] = (unsigned char)r.ended[in + k], place.again[k] = (unsigned char)r.at[in + k];
+					found = s_places.insert({ key, place }).first;
+					found->second.rounds = 0;
+				}
+				if (found->second.rounds >= 0) found->second.rounds = -found->second.rounds - 1;   // (once a round: below)
+			}
+		}
+	}
+	for (auto & place : s_places)
+		if (place.second.rounds < 0) place.second.rounds = -place.second.rounds;
+	return total;
+}
+
+void Report(int rounds) {
+	FILE * file = fopen("rollback.txt", "w");
+	if (!file) return;
+	fprintf(file, "%d rounds; %zu places (of eight bytes) differed between a play and the same play again\n", rounds, s_places.size());
+	for (const auto & place : s_places) {
+		fprintf(file, "%6d rounds  %s:", place.second.rounds, place.second.label);
+		for (int k = 0; k < 8; k++) fprintf(file, " %02X", place.second.first[k]);
+		fprintf(file, " ->");
+		for (int k = 0; k < 8; k++) fprintf(file, " %02X", place.second.again[k]);
+		fprintf(file, "\n");
+	}
+	fclose(file);
+}
+
+void Forget() {
+	for (Region & r : s_regions) {
+		if (r.saved) munmap(r.saved, r.bytes ? r.bytes : 1);
+		if (r.ended) munmap(r.ended, r.bytes ? r.bytes : 1);
+	}
+	s_regions.clear();
+}
+
+enum { WAIT, FIRST, AGAIN, DONE };
+int s_phase = WAIT, s_tick, s_ticks, s_rounds = 1, s_round;
+int s_undrawn;   // the second play: 0 drawn, 1 not drawn, 2 drawn by the game and not by the host
+double s_after = -1;
+std::vector<unsigned> s_kept;
+struct PadCall { int tick, port; LogPad pad; };
+std::vector<PadCall> s_pads;
+size_t s_padAt;
+int s_weakOff, s_padsShort;
+double s_playAt;
+// over the rounds
+double s_saving, s_putting, s_first, s_again, s_worstAgain;
+size_t s_pages, s_bytes, s_megabytes, s_differing;
+int s_weakRounds, s_differRounds, s_padRounds, s_taken, s_given;
+
+bool Asked() {
+	static int asked = -1;
+	if (asked < 0) {
+		const char * text = getenv("JSRF_TEST_ROLLBACK");
+		asked = 0;
+		if (text) {
+			double seconds = 0;
+			int ticks = 0, rounds = 1;
+			if (sscanf(text, "%lf,%d,%d", &seconds, &ticks, &rounds) >= 2 && ticks > 0) {
+				s_after = seconds, s_ticks = ticks, s_rounds = rounds < 1 ? 1 : rounds;
+				s_undrawn = getenv("JSRF_TEST_ROLLBACK_UNDRAWN") ? atoi(getenv("JSRF_TEST_ROLLBACK_UNDRAWN")) : 0;
+				asked = 1;
+			}
+		}
+	}
+	return asked == 1;
+}
+
+void Begin() {
+	double from = Now();
+	Save();
+	s_saving += Now() - from;
+	s_megabytes = Total(s_regions) >> 20;
+	s_kept.assign(s_ticks + 1, 0);
+	s_pads.clear();
+	s_phase = FIRST, s_tick = 0, s_playAt = Now();
+}
+
+}  // namespace
+
+// For a session that rewinds (host/net.cpp): the game as it is now is kept, in place of what was kept before, and
+// the game is put back as it was kept. Both at the same place in a tick.
+// JSRF_STATE_DUMP="tick,file": the game's own data as it is after that tick, to compare between two machines of a
+// session and name what differs (the bss and data sections, each from its start)
+void HostStateDump(unsigned long tick) {
+	static const char * dump = getenv("JSRF_STATE_DUMP");
+	if (!dump || (unsigned long)atol(dump) != tick || !strchr(dump, ',')) return;
+	FILE * f = fopen(strchr(dump, ',') + 1, "wb");
+	if (!f) return;
+	uint64_t sizes[2] = { (uint64_t)(&s_bss1 - &s_bss0), (uint64_t)(&s_data1 - &s_data0) };
+	fwrite(sizes, 1, sizeof sizes, f);
+	fwrite(&s_bss0, 1, sizes[0], f);
+	fwrite(&s_data0, 1, sizes[1], f);
+	fclose(f);
+}
+void HostStateSave() {
+	// (most often what there is to save is where it was the last time: only the pages that changed are saved again)
+	std::vector<Region> now;
+	Regions(now);
+	if (!s_regions.empty() && Same(now, s_regions)) {
+		HostStateMark();
+		Pages(false);
+		return;
+	}
+	Forget();
+	Save();
+}
+size_t HostStateRestore() {
+	s_quick = true;
+	size_t bytes = 0;
+	int taken = 0, given = 0;
+	return Restore(&bytes, &taken, &given);
+}
+
+// A pad as the game is given it (host/input.cpp): kept in the first play, and the first play's in the second
+void HostRollbackPad(int port, LogPad & pad) {
+	if (!Asked()) return;
+	if (s_phase == FIRST) s_pads.push_back({ s_tick, port, pad });
+	else if (s_phase == AGAIN) {
+		if (s_padAt < s_pads.size() && s_pads[s_padAt].tick == s_tick && s_pads[s_padAt].port == port) pad = s_pads[s_padAt++].pad;
+		else s_padsShort++;
+	}
+}
+
+// Each tick, before its actions (host/device.cpp's HostSkipDraw): since is the seconds of play so far, below 0 before
+// any. 1 when the tick is not to be drawn, 2 when the game is to draw it and the host is not
+int HostRollbackTick(unsigned long * ticks, double since) {
+	if (!Asked() || s_phase == DONE) return 0;
+	if (s_phase == WAIT) {
+		if (since < s_after) return 0;
+		HostLog("rollback: %d rounds of %d ticks, each played twice%s", s_rounds, s_ticks,
+		        s_undrawn == 1 ? ", the second time undrawn" : s_undrawn == 2 ? ", the second time drawn by the game alone" : "");
+		Begin();
+		return 0;
+	}
+	// the state after tick s_tick
+	s_tick++;
+	unsigned parts[4], weak = HostStateHash(parts);
+	if (s_phase == FIRST) s_kept[s_tick] = weak;
+	else if (weak != s_kept[s_tick]) s_weakOff++;
+	if (s_tick < s_ticks) return s_phase == AGAIN ? s_undrawn : 0;
+	double played = Now() - s_playAt;
+	if (s_phase == FIRST) {
+		s_first += played;
+		for (Region & r : s_regions) {   // the end of the first play, to tell the second's from
+			r.ended = Room(r.bytes);
+			if (r.ended) memcpy(r.ended, r.at, r.bytes);
+		}
+		double from = Now();
+		size_t bytes = 0;
+		int taken = 0, given = 0;
+		s_pages += Restore(&bytes, &taken, &given);
+		s_putting += Now() - from;
+		s_bytes += bytes, s_taken += taken, s_given += given;
+		*ticks -= (unsigned long)s_ticks;
+		s_phase = AGAIN, s_tick = 0, s_padAt = 0, s_weakOff = s_padsShort = 0, s_playAt = Now();
+		return s_undrawn;
+	}
+	s_again += played;
+	if (played > s_worstAgain) s_worstAgain = played;
+	size_t differing = Differences();
+	s_differing += differing;
+	s_differRounds += differing != 0, s_weakRounds += s_weakOff != 0, s_padRounds += s_padsShort != 0;
+	s_round++;
+	Forget();
+	if (s_round % 100 == 0 || s_round == s_rounds) {
+		Report(s_round);
+		HostLog("rollback: %d rounds of %d ticks: the players and the game's globals differed in %d of them, any byte of the game in %d (%zu places, "
+		        "%.0f bytes a round); a pad was asked for out of turn in %d", s_round, s_ticks, s_weakRounds, s_differRounds, s_places.size(),
+		        (double)s_differing / s_round, s_padRounds);
+		HostLog("rollback:   %zu MB saved in %.1f ms and put back in %.1f ms (%.0f pages of 16 KB changed, %.0f bytes in them; %d runs taken and %d given "
+		        "back in all); the ticks %.2f ms each the first time and %.2f ms the second, %.1f ms for the slowest %d",
+		        s_megabytes, s_saving * 1000 / s_round, s_putting * 1000 / s_round, (double)s_pages / s_round, (double)s_bytes / s_round, s_taken, s_given,
+		        s_first * 1000 / s_round / s_ticks, s_again * 1000 / s_round / s_ticks, s_worstAgain * 1000, s_ticks);
+	}
+	if (s_round >= s_rounds) {
+		HostLog("rollback: done");
+		s_phase = DONE;
+		return 0;
+	}
+	Begin();
+	return 0;
+}
+#endif

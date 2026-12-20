@@ -84,6 +84,14 @@ extern "C" void HostNetJoinGang(int gang);
 extern "C" void HostNetWorld(void);
 extern "C" int HostNetWorldGraffiti(void);
 extern "C" int HostNetGangCharacter(void);   // host/online.cpp
+extern "C" void HostNetRemember(int character);
+extern "C" int HostNetRemembered(int * persona, int * character);
+extern "C" void HostNetPersonaFirst(int which);
+extern "C" int HostNetOwnsCharacter(int character);
+extern "C" int HostNetHasName(void);
+extern "C" int HostNetOnlineAvailable(void);
+extern "C" void HostNetCancel(void);
+extern "C" int HostNetState(void);
 extern "C" int HostNetOneCharacter(void);
 extern "C" void HostStartOnline(int mission) {
 	s_startOnline = 1;
@@ -129,7 +137,10 @@ void HostSkipToMission() {
 			// (JSRF_START=online: not by way of the choice of a character. Nor has one who has their gang's own alone any to choose)
 			if (s_startStraight || HostNetOneCharacter()) {
 				g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_MISSION, s_startMission);
-				g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHARID_P1, (unsigned)HostNetGangCharacter());
+				// (straight in: as the character last played there, if this player of the world has it)
+				int persona = 0, last = -1;
+				bool theirs = s_startStraight && HostNetRemembered(&persona, &last) && HostNetOwnsCharacter(last);
+				g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHARID_P1, (unsigned)(theirs ? last : HostNetGangCharacter()));
 			}
 			HostLog("starting the online game in mission %d", s_startMission);
 			s_startOnline = 0;
@@ -157,21 +168,40 @@ void HostSkipToMission() {
 		}
 		HostLog("test: leaving for the garage's menu");
 	}
-	// JSRF_START=online (a test): past the logos, the title and its menus straight into the online world, as Online
-	// does with the gang last chosen there (or the first) and the character last played
+	// JSRF_START=online (the launcher's Online, and a test): past the logos, the title and its menus straight into the
+	// online world, as Online does: as the player of the world and the character last played there, in the gang that
+	// player is in (or the first). One who has no name yet, or whom the server does not answer, is at the title instead
 	if (value && !strcmp(value, "online")) {
 		static int stage, joined;
 		CActBase * to = g_lpActMan ? g_lpActMan->GetAction((eACTID)0) : NULL;
 		if (!to) return;
 		int & at = *HostSequenceMethod(to);
 		if (stage == 0 && at == SEQUENCE_LOADLOGOS) {
+			if (!HostNetHasName() || !HostNetOnlineAvailable()) {
+				HostLog("straight into the online world: there is no name or no server, so the title");
+				value = "title";
+				at = SEQUENCE_WAITLOGOS;
+				step = 2;
+				return;
+			}
+			int persona = 0, character = 0;
+			if (HostNetRemembered(&persona, &character)) HostNetPersonaFirst(persona);
 			HostNetConnect();
 			at = SEQUENCE_NOP;
 			stage = 1;
 		} else if (stage == 1) {
 			char text[160];
 			int mission = 0;
-			if (HostNetLobby(text, sizeof text) == 3 && !joined) {
+			int lobby = HostNetLobby(text, sizeof text);
+			if (lobby == 5 || lobby == 0) {
+				HostLog("straight into the online world: the server did not answer (%s), so the title", text);
+				HostNetCancel();
+				value = "title";
+				at = SEQUENCE_WAITLOGOS;
+				step = 2;
+				return;
+			}
+			if (lobby == 3 && !joined) {
 				HostNetJoinGang(HostNetGang() ? HostNetGang() : 1);
 				joined = 1;
 			}
@@ -342,6 +372,7 @@ void HostLogWhere() {
 	const char * name = step >= 0 && step < (int)(sizeof SEQUENCE_STEPS / sizeof *SEQUENCE_STEPS) ? SEQUENCE_STEPS[step] : "?";
 	HostLog("where: %s (step %d), %s; chapter %d mission %d character %d", name, step, flow >= 0 && flow % 2 ? "playing" : "no play",
 	        chapter, mission, character);
+	if (flow >= 0 && flow % 2 && chapter == 9 && HostNetState() == 3) HostNetRemember(character);   // (for the launcher's Online)
 }
 
 // Whether a menu of the game is up: the garage menu, character select, the save menu, the graffiti and VS menus, the

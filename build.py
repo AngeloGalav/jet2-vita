@@ -296,7 +296,9 @@ def online_defines(prefix='/D'):
     if not path.exists():
         sys.exit('.local/online.txt is missing (server= and serverkey= of the online world): every build is online')
     lines = dict(l.strip().split('=', 1) for l in path.read_text().splitlines() if '=' in l)
-    return [f'{prefix}MOTHER_SERVER="{lines.get("server", "")}"', f'{prefix}MOTHER_KEY="{lines.get("serverkey", "")}"']
+    # (and discord=, the game's Application ID in Discord, for host/discord.cpp: without one a build has no presence there)
+    return [f'{prefix}MOTHER_SERVER="{lines.get("server", "")}"', f'{prefix}MOTHER_KEY="{lines.get("serverkey", "")}"',
+            f'{prefix}DISCORD_APP="{lines.get("discord", "")}"']
 
 
 def sync_shadow():
@@ -430,12 +432,15 @@ CLANG_FLAGS = [
 # linked to Jet2_cover or Jet2_bounds beside Jet2; the host's units are the same as the normal build's. VARIANT is
 # '-cover', '-bounds' or nothing.
 #   cover   line coverage (tools/tour.py)
+#   state   the game's data and code in sections of their own, apart from the host's, for host/rollback.cpp, which saves
+#           the whole game and puts it back (JSRF_TEST_ROLLBACK)
 #   bounds  a check of every index into a table, which says each that is past the table's end (host/bounds.cpp,
 #           tools/bounds.py). On the Xbox such a read met whatever Jet2's table was followed by; here that is
 #           wherever the linker put it, another place in every build
 VARIANT = ''
 VARIANT_FLAGS = {'': [], '-cover': ['-fprofile-instr-generate', '-fcoverage-mapping'],
-                 '-bounds': ['-fsanitize=array-bounds', '-fno-sanitize-trap=all']}
+                 '-bounds': ['-fsanitize=array-bounds', '-fno-sanitize-trap=all'],
+                 '-state': ['-include', str(HOST / 'state.h')]}
 OUT = BUILD / 'wide'   # the objects, the host's and what the link leaves
 XDK64 = OUT / 'xdk64'
 EXE = 'Jet2.exe'
@@ -563,8 +568,13 @@ def compile_game(env, target=None):
         flags += ['/FIptr32.h']
         files = {unit.resolve()} if unit.suffix == '.asm' else closure(unit.resolve(), set())
         command = posix_command(target, unit.suffix, flags) if target else None
+        # --state: CRI's library plays its streams on a thread of its own and is no part of what is saved and put back
+        if command and VARIANT == '-state' and rel.startswith('CRI/'):
+            at = command.index(str(HOST / 'state.h'))
+            command = command[:at - 1] + command[at + 1:]
         digest = hashlib.sha256(json.dumps([CL, *flags, *(command or [])]).encode())
         digest.update(own_headers)
+        if VARIANT == '-state': digest.update((HOST / 'state.h').read_bytes())
         for f in sorted(files):
             digest.update(str(f.relative_to(SHADOW.resolve())).encode()); digest.update(f.read_bytes())
         obj = out / (rel.replace('/', '__') + ('.o' if target else '.obj'))
@@ -879,11 +889,11 @@ def build_posix_launcher(target, out, clang):
     files), pads and PNG files, as the game's host has them."""
     mac = target == DARWIN
     flags = [*clang, '-c', '-g', '-O2', '-fPIC', '-std=c++20', '-fms-extensions', '-fdeclspec', '-w', '-DNOMINMAX', '-DUNICODE',
-             f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *arm64_includes(target), f'-I{HOST / "posix"}',
+             f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *online_defines('-D'), *arm64_includes(target), f'-I{HOST / "posix"}',
              f'-I{HOST}', *([f'-I{BREW / "include"}'] if mac else []),
              *([f'-I{HOST / "android"}', f'-I{ANDROID_WORK / "sdl/include"}'] if target == ANDROID else [])]
     objs = []
-    for src in [PORT / 'launch/launcher.cpp', HOST / 'posix/kernel.cpp', HOST / 'posix/pads.cpp', HOST / 'posix/png.cpp']:
+    for src in [PORT / 'launch/launcher.cpp', HOST / 'posix/kernel.cpp', HOST / 'posix/pads.cpp', HOST / 'posix/png.cpp', HOST / 'monocypher.cpp']:   # (monocypher: the Link page's talk with the server, host/vault.h)
         obj = out / f'launcher_{src.stem}.o'
         r = subprocess.run([*flags, '-o', str(obj), str(src)], capture_output=True, text=True, errors='replace')
         if r.returncode:
@@ -988,6 +998,7 @@ def main():
     parser.add_argument('--masm', help='ml.exe of MASM 6.15.8803, copied to .local/masm the first time')
     parser.add_argument('--target', choices=sorted(SYSROOTS), help='build for another system, with clang (on a Mac, the Mac itself unless told)')
     parser.add_argument('--cover', action='store_true', help='not for Windows: Jet2_cover, the game with line coverage for tools/tour.py (LLVM_PROFILE_FILE)')
+    parser.add_argument('--state', action='store_true', help='not for Windows: Jet2_state, the game with its data apart from the host\'s, for host/rollback.cpp (JSRF_TEST_ROLLBACK)')
     parser.add_argument('--bounds', action='store_true', help='not for Windows: Jet2_bounds, the game saying each index past the end of a table, for tools/bounds.py')
     parser.add_argument('--exe', help='link the game to this name in the repository root (Jet2_music.exe) and build nothing else: a test build beside a Jet2.exe that is running')
     args = parser.parse_args()
@@ -1001,7 +1012,7 @@ def main():
         sys.exit('--cover or --bounds, one at a time')
     if (args.cover or args.bounds) and not args.target:
         sys.exit('--cover and --bounds are clang\'s, for the other systems (on Windows host/cover.cpp measures Jet2.exe as it is)')
-    VARIANT = '-cover' if args.cover else '-bounds' if args.bounds else ''
+    VARIANT = '-cover' if args.cover else '-bounds' if args.bounds else '-state' if args.state else ''
     if args.bounds:
         SHADOW = BUILD / 'src-bounds'   # (its declarations are changed: size_externs)
     if args.xdk:
@@ -1118,8 +1129,9 @@ def main():
                   f'/fo{BUILD / "launcher.res"}', str(PORT / 'launch/launcher.rc')])
     if r.returncode:
         sys.exit(r.stdout[-3000:])
-    r = run(env, ['cl', '/nologo', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20', '/DUNICODE', f'/DJET2_VERSION="{version}"', f'/Fo{BUILD / "launcher.obj"}',
-                  f'/Fe{PORT / "launcher.exe"}', str(PORT / 'launch/launcher.cpp'), str(BUILD / 'launcher.res'), '/link', '/subsystem:windows',
+    (BUILD / 'launcher').mkdir(exist_ok=True)   # (its objects: the launcher's own and monocypher's, for the Link page)
+    r = run(env, ['cl', '/nologo', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20', '/DUNICODE', f'/DJET2_VERSION="{version}"', *online_defines(), f'/Fo{BUILD / "launcher"}\\',
+                  f'/Fe{PORT / "launcher.exe"}', str(PORT / 'launch/launcher.cpp'), str(HOST / 'monocypher.cpp'), str(BUILD / 'launcher.res'), '/link', '/subsystem:windows',
                   '/manifest:embed', 'user32.lib', 'gdi32.lib', 'wininet.lib'])
     if r.returncode:
         sys.exit(r.stdout[-3000:])

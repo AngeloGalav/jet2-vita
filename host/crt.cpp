@@ -46,6 +46,7 @@ void _String_base::_Xran() const { HostFatal("string position out of range"); }
 extern "C" {
 void __real_free(void * p);
 void * __real_realloc(void * p, size_t bytes);
+void * __real_calloc(size_t count, size_t bytes);
 }
 static bool Foreign(void * p) { return !HostOwns(p); }
 #else
@@ -204,8 +205,18 @@ extern "C" bool HostWatchFree(void * base);
 
 extern "C" {
 
+#ifdef JET2_STATE
+// build.py --state: a block is the game's only if the game's own code asked for it. What the host allocates is the C
+// library's, so that the arena is the game's state and nothing else, to save and put back (host/rollback.cpp)
+extern "C" bool HostStateGame(const void * code);
+extern "C" void HostStateBlocks(void ** blocks, size_t * bytes, void ** places, size_t * placesBytes);
+#endif
+
 static void * Allocate(size_t bytes, void * maker) {
 	if (bytes > 0x7FFF0000) return nullptr;
+#ifdef JET2_STATE
+	if (!HostStateGame(maker) && maker != (void *)1) return __real_calloc(1, bytes ? bytes : 1);
+#endif
 	if (Guarding() && !g_hostHoldingLow) return GuardAlloc(bytes);
 	// large blocks, the files the game loads its textures from among them, are watched for writes
 #ifdef _WIN32
@@ -305,6 +316,33 @@ void * __cdecl realloc(void * p, size_t bytes) {
 size_t __cdecl _msize(void * p) { return p ? ((Header *)p - 1)->bytes : 0; }   // either kind
 
 }
+
+#ifdef JET2_STATE
+// What the host makes for the game and the game then keeps (a texture, a buffer: host/device.cpp) is the game's
+extern "C" void * HostStateAlloc(size_t bytes) { return Allocate(bytes, (void *)1); }
+// And what the game asks for but is no part of what is saved and put back: the streams' work areas, which CRI's thread
+// plays from (src/JSRF/Sound/CTrtADXStreamManagerXbox.cpp)
+extern "C" void * HostStateOutside(unsigned bytes) { return __real_calloc(1, bytes ? bytes : 1); }
+// The table of the blocks, which the heap keeps outside the arena
+static unsigned s_places[2];
+extern "C" void HostStateBlocks(void ** blocks, size_t * bytes, void ** places, size_t * placesBytes) {
+	s_places[0] = s_freePlace, s_places[1] = s_usedPlaces;
+	*blocks = s_blocks, *bytes = (size_t)s_usedPlaces * sizeof *s_blocks, *places = s_places, *placesBytes = sizeof s_places;
+}
+extern "C" void HostStateBlocksBack(void) { s_freePlace = s_places[0], s_usedPlaces = s_places[1]; }
+// Who asked for the block that address is in (an offset into the program, 0 when it is in none) and where in it
+extern "C" size_t HostStateMaker(const void * address, size_t * offset, size_t * bytes) {
+	for (unsigned place = 1; place < s_usedPlaces; place++) {
+		char * p = (char *)s_blocks[place];
+		if ((size_t)p < PLACES) continue;
+		Header * header = (Header *)p - 1;
+		if ((const char *)address < p || (const char *)address >= p + header->bytes) continue;
+		*offset = (size_t)((const char *)address - p), *bytes = header->bytes;
+		return (size_t)((char *)header->maker - Image());
+	}
+	return 0;
+}
+#endif
 
 void * operator new(size_t bytes) { return Allocate(bytes, CALLER); }
 void * operator new[](size_t bytes) { return Allocate(bytes, CALLER); }

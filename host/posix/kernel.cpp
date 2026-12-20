@@ -603,6 +603,20 @@ void SetLastError(DWORD error) { Self()->lastError = error; }
 
 // ---- threads -----------------------------------------------------------------------------------------------------------
 
+#ifdef JET2_STATE
+// For host/rollback.cpp: the stacks of the threads there are, which it leaves as they are
+extern "C" int HostStateStacks(void ** stacks, int most) {
+	Locked locked;
+	int count = 0;
+	for (Object * object : s_handles)
+		if (object && object->kind == Object::THREAD && ((Thread *)object)->stack && !((Thread *)object)->joined && count < most)
+			stacks[count++] = ((Thread *)object)->stack;
+	for (Thread * thread : s_ended)
+		if (thread->stack && count < most) stacks[count++] = thread->stack;
+	return count;
+}
+#endif
+
 // A thread's stack is the arena's (memory.cpp): the game keeps pointers to what is on its stacks.
 HANDLE KernelCreateThread(SECURITY_ATTRIBUTES *, SIZE_T, LPTHREAD_START_ROUTINE routine, void * parameter, DWORD flags, DWORD * id) {
 	Started();
@@ -1241,8 +1255,8 @@ BOOL RemoveDirectoryW(const wchar_t * name) {
 	return FALSE;
 }
 
-BOOL MoveFileExW(const wchar_t * from, const wchar_t * to, DWORD) {
-	if (!access(Native(to).c_str(), F_OK)) {
+BOOL MoveFileExW(const wchar_t * from, const wchar_t * to, DWORD flags) {
+	if (!(flags & MOVEFILE_REPLACE_EXISTING) && !access(Native(to).c_str(), F_OK)) {
 		SetLastError(ERROR_ALREADY_EXISTS);
 		return FALSE;
 	}

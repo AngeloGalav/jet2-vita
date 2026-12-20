@@ -249,6 +249,7 @@ static void ReadOptions() {
 			snprintf(to, size, "%s", equals + 1);
 			to[strcspn(to, "\r\n")] = 0;
 		}
+		else if (!strcmp(line, "sync")) g_options.sync = value != 0;
 		else if (!strcmp(line, "dlaa")) g_options.dlaa = value != 0;
 		else if (!strcmp(line, "hdr")) g_options.hdr = value != 0;
 		else if (!strcmp(line, "paperwhite")) g_options.paperWhite = value;
