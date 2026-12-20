@@ -2,7 +2,7 @@
 // jsrf.ini, and Play, which starts Jet2.exe (the game) beside it, at the title or straight in
 // a stage (JSRF_START, see host/start.cpp). The first time, it unpacks the player's disc image into the game folder
 // beside it, which host/files.cpp reads as the disc. From its start it encodes, in the background, the songs of
-// custom/music the cache does not have yet (host/musiccache.h), the Play button filling as it goes; Play pressed before
+// mods/music the cache does not have yet (host/musiccache.h), the Play button filling as it goes; Play pressed before
 // they are done starts the game when they are. The game itself encodes nothing: it plays what is encoded.
 // On macOS and Linux the same launcher is SDL's window (the part under !_WIN32 below) over host/posix's windows.h, as
 // the game's host is: the disc, the settings, the pages and the drawing are the same code.
@@ -283,7 +283,7 @@ static const int s_anisotropies[] = { 1, 2, 4, 8, 16 };
 // the anti-aliasing (MSAA samples; the game takes the most the card has, if fewer) and the render scale (percent of
 // the resolution drawn, then scaled down: supersampling)
 static const int s_samples[] = { 1, 2, 4, 8 };
-static const int s_scales[] = { 50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400 };
+static const int s_scales[] = { 50, 75, 100, 200, 300, 400 };   // (over 100, whole scales alone: between them the picture comes down soft)
 static const int SENS_MOST = 1000;   // mouse look's sensitivity, percent: 1 to this, any of them
 static const int ANISOTROPIES = (int)(sizeof s_anisotropies / sizeof *s_anisotropies);
 
@@ -297,6 +297,9 @@ struct Options {
 	int logic = 240, start = START_INTROS, character = 0, draw = 5000, objects = 500, anisotropy = 16;
 	int msaa = 4, scale = 100, language = 1, mouseSens = 100;
 	bool vsync = false, hdr = false;
+	int xboxDsp = 0;     // 3D sounds by the console's own path (host/sound.cpp's XboxDsp)
+	bool bars = true;    // the black bars of the scenes (host/window.cpp's HostCutsceneBars)
+	bool touch = true;   // Android: the touch controls come back at a touch while a gamepad is connected (TouchPad.java)
 	bool cameraRecenter = true;   // freelook gives the camera back to the game once the view is left alone (PlayerCameraModes)
 	int stickSens = 100, stickDead = 20;   // the right stick's turn rate and both sticks' dead zone, percent
 	// what the sound is made for (host/sound.cpp's Output): jsrf.ini's speakers=, a word of s_outputs or "custom" (the
@@ -355,6 +358,9 @@ static Options Read() {
 		else if (!strcmp(line, "mouselook")) o.mouseLook = value != 0;   // (2 was Locked, which is gone)
 		else if (!strcmp(line, "mousesens")) o.mouseSens = value;
 		else if (!strcmp(line, "camerarecenter")) o.cameraRecenter = value != 0;
+		else if (!strcmp(line, "bars")) o.bars = value != 0;
+		else if (!strcmp(line, "xboxdsp")) o.xboxDsp = value != 0;
+		else if (!strcmp(line, "touch")) o.touch = value != 0;
 		else if (!strcmp(line, "sticksens")) o.stickSens = value < 10 ? 10 : value > 400 ? 400 : value;
 		else if (!strcmp(line, "stickdead")) o.stickDead = value < 0 ? 0 : value > 60 ? 60 : value;
 		else if (!strcmp(line, "nofog")) o.noFog = value != 0;
@@ -406,10 +412,10 @@ static bool Write(const Options & o) {
 	fprintf(file, "width=%d\nheight=%d\nfullscreen=%d\nlogic=%d\nfarplane=%d\nobjectdistance=%d\nstart=%d\n"
 	              "character=%d\nfreelook=%d\nnofog=%d\nanisotropy=%d\n"
 	              "msaa=%d\ndlaa=%d\nrenderscale=%d\nvsync=%d\nhdr=%d\nlanguage=%d\nmouselook=%d\nmousesens=%d\nspeakers=%s\ncustommusic=%d\ncamerarecenter=%d\nsticksens=%d\nstickdead=%d\n"
-	              "musicvolume=%d\neffectvolume=%d\nmusicshuffle=%d\n", o.width, o.height, o.fullscreen,
+	              "musicvolume=%d\neffectvolume=%d\nmusicshuffle=%d\nbars=%d\ntouch=%d\nxboxdsp=%d\n", o.width, o.height, o.fullscreen,
 	        o.logic, o.draw, o.objects, o.start, o.character, o.freeLook, o.noFog, o.anisotropy,
 	        o.msaa, o.dlaa, o.scale, o.vsync, o.hdr, o.language, o.mouseLook, o.mouseSens, o.speakers.c_str(), o.customMusic, o.cameraRecenter, o.stickSens, o.stickDead,
-	        o.musicVolume, o.effectVolume, o.musicShuffle);
+	        o.musicVolume, o.effectVolume, o.musicShuffle, o.bars, o.touch, o.xboxDsp);
 	if (o.missionChapter >= 0) fprintf(file, "mission=%d,%d\n", o.missionChapter, o.missionNumber);
 	if (!o.pad.empty()) fprintf(file, "pad=%s\n", o.pad.c_str());
 	if (!o.keys.empty()) fprintf(file, "keys=%s\n", o.keys.c_str());
@@ -934,7 +940,8 @@ static const float BOX_H = H - BOX_Y - PLAY_GAP - PLAY_H - MARGIN;
 static struct Settings {
 	int resolution, fullscreen, logic, vsync, hdr, msaa, scale, anisotropy, draw, objects, fog,
 	    camera, mouseSens, stickSens, stickDead, start, character, language, output, customMusic,
-	    musicVolume, effectVolume, musicShuffle;   // the volumes in steps of 5%
+	    musicVolume, effectVolume, musicShuffle,   // the volumes in steps of 5%
+	    bars, touch, xboxDsp;
 } s_set;
 // The anti-aliasing list's last entry, after the MSAA ones: the temporal anti-aliasing, DLAA on Windows (an RTX card)
 // and MetalFX on a Mac, whose GPUs have 4x MSAA at the most, so it stands where 8x is elsewhere, as in the game's
@@ -995,6 +1002,8 @@ static std::wstring Number(const wchar_t * format, int a, int b = 0) {
 	return text;
 }
 static std::wstring OnOff(int i) { return i ? L"On" : L"Off"; }
+// The touch controls while a gamepad is connected: back at a touch of the screen, or not at all
+[[maybe_unused]] static std::wstring TouchText(int i) { return i ? L"On" : L"Off With A Gamepad"; }
 static std::wstring CustomMusicText(int i) { return i == 2 ? L"Only" : i == 1 ? L"Mixed" : L"Off"; }
 // What the sound is made for, as host/sound.cpp's Output has them: whatever the system's device is, headphones,
 // two speakers, or speakers about the listener. After them, where jsrf.ini has it, the player's own speakers
@@ -1054,7 +1063,11 @@ static void BuildPages() {
 		{ L"Freelook", &s_set.camera, 3, CameraText, 0, 12 },
 		{ L"Mouse Sensitivity", &s_set.mouseSens, SENS_MOST, MouseSensText, IT_SENS },
 		{ L"Stick Sensitivity", &s_set.stickSens, 79, StickSensText, IT_LOOK },
+#ifdef __ANDROID__
+		{ L"Touch Controls", &s_set.touch, 2, TouchText },   // with a gamepad connected
+#endif
 		{ L"Sound Output", &s_set.output, OUTPUTS + s_ownSpeakers, OutputText, 0, 12 },
+		{ L"Xbox DSP", &s_set.xboxDsp, 2, OnOff },
 		{ L"Music Volume", &s_set.musicVolume, 21, VolumeText },   // the game's own sound settings
 		{ L"Effect Volume", &s_set.effectVolume, 21, VolumeText },
 		{ L"Music Shuffle", &s_set.musicShuffle, 3, ShuffleText },
@@ -1067,15 +1080,12 @@ static void BuildPages() {
 		{ L"Update Rate", &s_set.logic, (int)std::size(s_logics), LogicText },
 		{ L"VSync", &s_set.vsync, 2, OnOff },
 		{ L"HDR", &s_set.hdr, 2, OnOff },
-#if defined(_WIN32) || defined(__APPLE__)
-		{ L"Anti-aliasing", &s_set.msaa, DLAA + 1, MsaaText, IT_MSAA, 12 },
-#else   // (no DLAA)
-		{ L"Anti-aliasing", &s_set.msaa, DLAA, MsaaText, IT_MSAA, 12 },
-#endif
+		{ L"Anti-aliasing", &s_set.msaa, DLAA, MsaaText, IT_MSAA, 12 },   // (the list ends before DLAA: not offered for now)
 		{ L"Anisotropic Filtering", &s_set.anisotropy, ANISOTROPIES, AnisotropyText },
 		{ L"Draw Distance", &s_set.draw, DRAWS, DrawTimes },
 		{ L"Object Draw Distance", &s_set.objects, OBJECTS, ObjectTimes },
 		{ L"Fog", &s_set.fog, 2, OnOff },
+		{ L"Cutscene Bars", &s_set.bars, 2, OnOff },
 	};
 	s_pages[PAGE_CONTROLS] = {
 		{ L"Reset Controls", nullptr, 0, nullptr, IT_RESET },
@@ -1457,6 +1467,44 @@ static void DrawSetup() {
 	}
 }
 
+// What the lit row's setting does, in a line at the bottom, left of the buttons
+static const struct { const wchar_t * name, * help; } s_helps[] = {
+	{ L"Start In", L"Where the game begins." },
+	{ L"Character", L"Who you play when starting in a stage." },
+	{ L"Language", L"The language of the game's text." },
+	{ L"Stick Dead Zone", L"How far a stick moves before it counts." },
+	{ L"Freelook", L"The right stick or mouse turns the camera." },
+	{ L"Mouse Sensitivity", L"Camera speed with the mouse." },
+	{ L"Stick Sensitivity", L"Camera speed with the right stick." },
+	{ L"Touch Controls", L"Off: with a gamepad connected, a touch does not bring them back." },
+	{ L"Sound Output", L"What you listen on. Auto asks the system." },
+	{ L"Xbox DSP", L"3D sound the way the Xbox did it." },
+	{ L"Music Volume", L"How loud the music is." },
+	{ L"Effect Volume", L"How loud everything but the music is." },
+	{ L"Music Shuffle", L"The order the soundtrack plays in." },
+	{ L"Custom Music", L"Your songs in mods/music: with the game's, or alone." },
+	{ L"Fullscreen", L"The whole screen, or a window." },
+	{ L"Screen Resolution", L"The size of the picture." },
+	{ L"Render Scale", L"Over 100% is sharper and slower. Under is faster." },
+	{ L"Update Rate", L"Ticks a second. Higher is smoother and needs more CPU." },
+	{ L"VSync", L"No tearing. Frame rate stops at the screen's." },
+	{ L"HDR", L"For an HDR screen." },
+	{ L"Anti-aliasing", L"Smooths edges. More costs more." },
+	{ L"Anisotropic Filtering", L"Sharper ground and walls at a slant." },
+	{ L"Draw Distance", L"How far the stage is drawn." },
+	{ L"Object Draw Distance", L"How far people, cars and objects are drawn." },
+	{ L"Fog", L"The stages' distance fog." },
+	{ L"Cutscene Bars", L"The black bars over and under cutscenes." },
+	{ L"Reset Controls", L"Every key and button back to the default." },
+};
+static const wchar_t * Help() {
+	int row = Chosen();
+	if (row < 0 || row >= (int)Items().size()) return nullptr;
+	for (const auto & h : s_helps)
+		if (!wcscmp(h.name, Items()[row].name)) return h.help;
+	return nullptr;
+}
+
 // The black bar at the bottom: Play
 static void DrawPlay() {
 	bool busy = s_unpacking || s_playWhenEncoded;
@@ -1478,6 +1526,11 @@ static void DrawPlay() {
 		Text(s_packing ? L"Making the app" : L"Make Android App", ax + 120, y + 11, 22, s_packing ? WHITE : busy ? GREY : over ? YELLOW : WHITE, 1, 1);
 	}
 #endif
+	float room = x - 2 * MARGIN;   // left of the buttons
+#ifndef __ANDROID__
+	if (s_haveGame && s_canPack) room -= 250;
+#endif
+	if (const wchar_t * help = Help()) Text(help, MARGIN, y + 3, 17, BLACK, 1, 0, room);
 	if (s_encoding) Text(Number(L"Getting your music ready  %d%%", s_musicProgress / 10), MARGIN, y + PLAY_H - 17, 15, BLACK, 0.55f);
 	else if (*JET2_VERSION) Text(L"Jet2  v" JET2_WVERSION, MARGIN, y + PLAY_H - 17, 15, BLACK, 0.55f);
 }
@@ -1758,13 +1811,16 @@ static void LoadSettings(const Options & o) {
 	s.musicShuffle = o.musicShuffle;
 	s.hdr = o.hdr;
 	for (int i = 0; i < (int)std::size(s_samples) && i < DLAA; i++) if (s_samples[i] <= o.msaa) s.msaa = i;
-	if (o.dlaa) s.msaa = DLAA;
+	if (o.dlaa) s.msaa = DLAA - 1;   // (DLAA is not offered for now: the most MSAA, which the game draws with too)
 	for (int i = 0; i < (int)std::size(s_scales); i++) if (s_scales[i] <= o.scale) s.scale = i;
 	for (int i = 0; i < ANISOTROPIES; i++) if (s_anisotropies[i] <= o.anisotropy) s.anisotropy = i;
 	for (int i = 0; i < DRAWS; i++) if (s_draws[i] == o.draw) s.draw = i;
 	for (int i = 0; i < OBJECTS; i++) if (s_objects[i] == o.objects) s.objects = i;
 	s.fog = !o.noFog;
 	s.camera = !o.freeLook ? 0 : o.cameraRecenter ? 1 : 2;
+	s.bars = o.bars;
+	s.xboxDsp = o.xboxDsp;
+	s.touch = o.touch;
 	s.mouseSens = (o.mouseSens < 1 ? 1 : o.mouseSens > SENS_MOST ? SENS_MOST : o.mouseSens) - 1;
 	s.stickSens = (o.stickSens < 10 ? 10 : o.stickSens > 400 ? 400 : o.stickSens) / 5 - 2;
 	s.stickDead = o.stickDead < 0 ? 0 : o.stickDead > 60 ? 60 : o.stickDead;
@@ -1807,6 +1863,9 @@ static bool Save(Options & o, int & start) {
 	o.objects = s_objects[s.objects];
 	o.freeLook = s.camera != 0;
 	o.cameraRecenter = s.camera != 2;
+	o.bars = s.bars != 0;
+	o.xboxDsp = s.xboxDsp;
+	o.touch = s.touch != 0;
 	o.mouseSens = s.mouseSens + 1;
 	o.stickSens = 10 + s.stickSens * 5;
 	o.stickDead = s.stickDead;
@@ -2314,7 +2373,7 @@ static void Unquarantine(const fs::path & folder) {
 	std::error_code error;
 	for (auto & entry : fs::directory_iterator(folder, error)) {
 		std::string name = entry.path().filename().string();
-		if (name == "game" || name == "game.partial" || name == "save" || name == "custom") continue;   // (none of them is run)
+		if (name == "game" || name == "game.partial" || name == "save" || name == "cache" || name == "mods" || name == "custom") continue;   // (none of them is run)
 		removexattr(entry.path().c_str(), "com.apple.quarantine", XATTR_NOFOLLOW);
 		if (entry.is_directory(error))
 			for (auto & inner : fs::recursive_directory_iterator(entry.path(), error))

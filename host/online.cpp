@@ -219,6 +219,10 @@ void ChatShow(const std::string & text) {
 	while (s_chat.size() > 8) s_chat.pop_front();
 }
 
+// An admin's announcement (the server's say): written large across the picture for a few seconds (Event/ActMan.cpp)
+ChatLine s_announce = { -100, "" };
+const double ANNOUNCE = 7;
+
 // ---- the name, as the Online menu types it ----
 std::string s_entry;
 bool s_entryOpen;
@@ -665,6 +669,7 @@ void Receive(double now) {
 				if (!GetItem(r, item)) break;
 				if (number <= s_itemsHave) continue;
 				s_itemsHave = number;
+				if ((item.kind == ITEM_ADMIN) != (slot == 0)) continue;   // (an admin's is the server's own, and nothing else is)
 				if (slot != s_slot && s_itemsIn.size() < 64) s_itemsIn.push_back(item);
 			}
 			break;
@@ -701,6 +706,7 @@ void Receive(double now) {
 				s_linesHave = number;
 				if (!PlainText(text, 200, kind != 0) || (kind == 0 && !PlainText(name, NAME_MAX))) continue;
 				ChatShow(kind == 0 ? name + ": " + text : text);
+				if (kind == 2) s_announce = { now, s_chat.back().text };   // an admin's announcement: large, too
 			}
 			break;
 		case NOTICE: {
@@ -1047,6 +1053,7 @@ int HostNetNameDone(void) {
 // ---- the game ----
 static void TestSay(void);
 void HostNetEventJoin(void);
+extern "C" void HostScreen(const char * format, ...);   // host/script.cpp
 // This game's player, each tick (src/JSRF/Player/NetGhost.cpp)
 void HostNetGhostSend(const GhostState * mine) {
 	static int place = -2;
@@ -1057,6 +1064,10 @@ void HostNetGhostSend(const GhostState * mine) {
 	s_mine = *mine;
 	s_mine.stamp = (uint32_t)(Now() * 1000);
 	if (Connected()) TestSay();
+	// (a test's script steps on the lines of chat that are up: host/script.cpp)
+	for (const ChatLine & line : s_chat)
+		if (Now() - line.at <= 12) HostScreen("chat %s", line.text.c_str());
+	if (Now() - s_announce.at <= ANNOUNCE) HostScreen("announce %s", s_announce.text.c_str());
 	Poll();
 }
 
@@ -1144,6 +1155,7 @@ extern "C" int HostNetItemNext(int * a, int * b, float at[3], int * mine) {
 	Item item = s_itemsIn.front();
 	s_itemsIn.pop_front();
 	*a = item.a, *b = item.b, *mine = item.victim == s_slot;
+	if (item.kind == ITEM_ADMIN && item.victim == 0) *mine = 1;   // (everyone's)
 	// (2 and up: at one of the game's own racers that this game has)
 	for (size_t i = 0; i < s_event.guests.size() && s_event.host == s_slot; i++)
 		if (item.victim == s_event.guests[i]) *mine = 2 + (int)i;
@@ -1352,9 +1364,10 @@ int HostNetCash(void) { return Connected() && s_accountKnown ? (int)s_account.ca
 int HostNetOwnsCharacter(int character) { return !Connected() || OwnsCharacter(s_account, character, s_gang); }   // (their gang's alone until it is known)
 int HostNetGangCharacter(void) { return GangCharacter(s_gang); }
 // Whether their gang's own is the one character this player has: there is then none to choose (host/start.cpp)
-int HostNetOneCharacter(void) { return Connected() && s_accountKnown && (s_account.characters & ~(1u << GangCharacter(s_gang))) == 0; }
+int HostNetOneCharacter(void) { return Connected() && s_accountKnown && (s_account.characters & ~(1u << 12 | 1u << 13 | 1u << 14)) == 0; }   // (the gangs' own are nobody's to have bought)
 int HostNetOwnsTag(int tag) { return !Connected() || !s_accountKnown || OwnsTag(s_account, tag, s_gang); }
 int HostNetCharacterPrice(int character) { return CharacterPrice(character); }
+int HostNetCharacterGang(int character) { return GangOfCharacter(character); }   // the gang whose own it is: not sold
 int HostNetTagPrice(int tag) { return TagPrice(tag); }
 void HostNetBuy(int kind, int which) {
 	if (!Connected() || which < 0 || which > 255) return;
@@ -1450,6 +1463,22 @@ static void TestSay(void) {
 	const char * text = strchr(say, ':') + 1, * end = strchr(text, ';');
 	s_said.push_back({ ++s_lineNumber, end ? std::string(text, end) : std::string(text) });
 	say = end ? end + 1 : nullptr;
+}
+
+// The announcement that is up, if any: its text and how solid it is (it comes and goes in half a second)
+extern "C" int HostNetAnnounce(char * text, int size, float * alpha) {
+	double age = Now() - s_announce.at;
+	if (!Connected() || age < 0 || age > ANNOUNCE) return 0;
+	*alpha = age < 0.5 ? (float)(age * 2) : age > ANNOUNCE - 0.5 ? (float)((ANNOUNCE - age) * 2) : 1.0f;
+	snprintf(text, size, "%s", s_announce.text.c_str());
+	return 1;
+}
+
+// A line said by a test's script (host/script.cpp's "say"), as if typed: 0 while the game is not online
+extern "C" int HostNetSay(const char * text) {
+	if (!Connected() || !PlainText(text, CHAT_MAX) || s_said.size() >= 8) return 0;
+	s_said.push_back({ ++s_lineNumber, text });
+	return 1;
 }
 
 // The window's keys: in the Online menu the name's; online, T or Enter opens a line of chat, Enter sends it, Esc drops

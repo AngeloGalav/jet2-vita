@@ -1,6 +1,6 @@
 // The custom music's cache, shared by the launcher (launch/launcher.cpp), which encodes the songs, and the game
-// (host/music.cpp), which plays what is encoded: each song in custom/music (.mp3, .flac, .wav, in folders too) is
-// decoded, brought to 44.1 kHz stereo and written as a 16-bit WAV into custom/music/.cache, which the game's ADX
+// (host/music.cpp), which plays what is encoded: each song in mods/music (.mp3, .flac, .wav, in folders too) is
+// decoded, brought to 44.1 kHz stereo and written as a 16-bit WAV into mods/music/.cache, which the game's ADX
 // player plays as it does its ADX songs (CRI's library reads WAV: ADXB_DecodeHeaderWav, src/CRI/adx_bwav.c). Not ADX:
 // its 4-bit ADPCM, at the level of a modern master with a strong low end, leaves a buzz of noise under the bass hardly
 // below the music's treble. A cache file's name is a hash of the song's path, size and time and of the encoder's version, so
@@ -301,11 +301,24 @@ std::wstring Lower(std::wstring s) {
 	return s;
 }
 
-// custom/music in the folder given (the executable's); JSRF_CUSTOM names another custom folder (a test's own songs)
+// mods/music in the folder given (the executable's); JSRF_CUSTOM names another mods folder (a test's own songs).
+// Up to 0.9.10 it was custom/music: what is there is moved, once, song by song, as an update has made mods/music by
+// then.
 fs::path Folder(const fs::path & beside) {
 	wchar_t own[MAX_PATH];
 	if (GetEnvironmentVariableW(L"JSRF_CUSTOM", own, MAX_PATH)) return fs::path(own) / L"music";
-	return beside / L"custom" / L"music";
+	fs::path music = beside / L"mods" / L"music", old = beside / L"custom";
+	std::error_code error;
+	if (fs::is_directory(old / L"music", error)) {
+		fs::create_directories(music, error);
+		std::vector<fs::path> entries;
+		for (auto & entry : fs::directory_iterator(old / L"music", error)) entries.push_back(entry.path());
+		for (auto & entry : entries)
+			if (!fs::exists(music / entry.filename(), error)) fs::rename(entry, music / entry.filename(), error);
+		fs::remove(old / L"music", error);   // (when nothing is left in them)
+		fs::remove(old, error);
+	}
+	return music;
 }
 
 struct SongFile {

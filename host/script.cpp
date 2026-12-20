@@ -22,6 +22,10 @@
 //                                                      ("where" numbers them) or from the point, facing it: for a
 //                                                      character, in its outer box, where the right trigger talks to it
 //   where                                              the first player's place and the talk characters', in the log
+//   say TEXT                                           a line of the online world's chat, said as if typed (a command
+//                                                      of it: say /who); the lines that are up there are the screens
+//                                                      "chat TEXT", one each: wait chat "3 of 64 here"
+//                                                      (and "announce TEXT", an admin's that is written large)
 //   shot                                               a screenshot of the next frame (shotNNN.bmp)
 //   log TEXT
 //   exit                                               the run ends, exit code 0
@@ -53,6 +57,7 @@ extern "C" int HostTalkCharacter(int n, int * index, int * event, float * at);  
 extern "C" int HostTalkInside(int n, const float * point);
 extern "C" int HostTalkOffered(void);
 extern "C" void HostNetCancel(void);
+extern "C" int HostNetSay(const char * text);   // host/online.cpp
 
 namespace {
 
@@ -162,7 +167,8 @@ void Read() {
 			if (good && t.size() == 4) step.talk = atoi(t[2].c_str());
 			for (int i = 0; good && t.size() == 5 && i < 3; i++) step.at[i] = (float)atof(t[1 + i].c_str());
 			if (good) step.distance = (float)atof(t.back().c_str());
-		} else if (step.verb != "where" && step.verb != "shot" && step.verb != "log" && step.verb != "exit") good = false;
+		} else if (step.verb == "say") good = step.text.size() > 4;
+		else if (step.verb != "where" && step.verb != "shot" && step.verb != "log" && step.verb != "exit") good = false;
 		if (!good) {
 			HostLog("script: line %d is not a step: %s", number, step.text.c_str());
 			End(4, "script: a line that is no step");
@@ -260,7 +266,7 @@ void HostScriptTick() {
 	if (talk) HostScreen("talk");
 	else if (HostPlaying() && HostTalkOffered() >= 0) HostScreen("cantalk talk=%d", HostTalkOffered());   // (the talk mark is over them: the right trigger talks)
 	for (const std::string & said : s_now)
-		if (said.compare(0, 4, "step") && said.compare(0, 7, "cantalk")) busy = HostGameSeconds();
+		if (said.compare(0, 4, "step") && said.compare(0, 7, "cantalk") && said.compare(0, 5, "chat ") && said.compare(0, 9, "announce ")) busy = HostGameSeconds();
 	if (!HostPlaying()) busy = HostGameSeconds();
 	else HostScreen("play chapter=%d mission=%d character=%d%s", chapter, mission, character, HostGameSeconds() - busy >= 0.5 ? " free" : "");
 	s_last.swap(s_now);
@@ -362,6 +368,13 @@ void HostScriptTick() {
 				        HostPlayerState(f, i) && HostTalkInside(n, f) ? HostTalkInside(n, f) == 2 ? ": the player is in its inner box" : ": the player is in its outer box" : "");
 			HostLog("script %d: on screen: %s", step.line, Shown().c_str());
 			done = true;
+		} else if (step.verb == "say") {
+			done = HostNetSay(step.text.c_str() + 4) != 0;
+			if (done) HostLog("script %d: %s", step.line, step.text.c_str());
+			else if (now - s_since > 30) {
+				HostLog("script %d: %s: not online in 30 s, or no line of chat. On screen: %s", step.line, step.text.c_str(), Shown().c_str());
+				End(4, "script: nobody to say it to");
+			}
 		} else if (step.verb == "shot") {
 			HostShotNow();
 			done = true;

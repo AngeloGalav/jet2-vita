@@ -1241,6 +1241,16 @@ BOOL RemoveDirectoryW(const wchar_t * name) {
 	return FALSE;
 }
 
+BOOL MoveFileExW(const wchar_t * from, const wchar_t * to, DWORD) {
+	if (!access(Native(to).c_str(), F_OK)) {
+		SetLastError(ERROR_ALREADY_EXISTS);
+		return FALSE;
+	}
+	if (!rename(Native(from).c_str(), Native(to).c_str())) return TRUE;
+	SetLastError(ErrorOf(errno));
+	return FALSE;
+}
+
 BOOL DeleteFileW(const wchar_t * name) {
 	if (!unlink(Native(name).c_str())) return TRUE;
 	SetLastError(ErrorOf(errno));

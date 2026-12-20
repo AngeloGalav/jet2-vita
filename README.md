@@ -17,7 +17,7 @@ https://github.com/user-attachments/assets/05224739-4bc6-4676-8ae0-cd2356d2ade7
 
 - **480 Hz.** Game logic at 480 ticks a second. No interpolation, no frame generation.
 - **Online.** 64 players in a constant gang war for territory, with races, Tagger's Tag, cash and bets.
-- **DLAA**, 8x MSAA, 200% supersampling
+- 8x MSAA, 400% supersampling
 - **Vulkan** and **Metal**
 - **20x object draw distance**, any resolution, widescreen
 - **HD font, HUD and menus**
@@ -41,7 +41,7 @@ Or install the release's `android.apk` and pick an ISO that is on the phone. Kee
 
 ## Custom music
 
-Put `.mp3`, `.flac` or `.wav` files in `custom/music`. **N** or a click of the right stick skips a song.
+Put `.mp3`, `.flac` or `.wav` files in `mods/music`. **N** or a click of the right stick skips a song.
 
 
 ## Online

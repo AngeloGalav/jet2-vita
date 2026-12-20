@@ -88,6 +88,7 @@ static void FreeCamText() {
 // being typed, then the lines said, newest lowest
 extern "C" int HostNetChatLine(int line, char * text, int size, float * alpha);
 extern "C" int HostNetCode(char * text, int size);
+extern "C" int HostNetAnnounce(char * text, int size, float * alpha);
 static const float NET_CHAT_WIDTH = 250.0f;   // of the 640 the picture is wide
 static void NetChatText() {
 	char text[256];
@@ -100,6 +101,38 @@ static void NetChatText() {
 		float x = 320.0f - (labelWidth + gap + TextStringWidth(0.5f, text)) * 0.5f;
 		drawText(x, 452.0f, 1.1f, 0xFFFFFFFF, 0.5f, 0.5f, label);
 		drawText(x + labelWidth + gap, 452.0f, 1.1f, 0xFFFFA000, 0.5f, 0.5f, text);
+	}
+	// an admin's announcement (the server's say): large, in the middle of the picture's upper half, its rows wrapped
+	// at the spaces, each over a dark copy of itself so that it reads on any stage
+	if (HostNetAnnounce(text, sizeof text, &alpha)) {
+		const float SCALE = 1.0f, WIDTH = 520.0f, ROW = 34.0f;
+		char rows[6][256];
+		int count = 0;
+		char * rest = text;
+		while (*rest != 0 && count < 6) {
+			int fit = (int)strlen(rest);
+			for (;;) {
+				char held = rest[fit];
+				rest[fit] = 0;
+				float width = TextStringWidth(SCALE, rest);
+				rest[fit] = held;
+				if (width <= WIDTH || fit <= 1) break;
+				int space = fit - 1;
+				while (space > 0 && rest[space] != ' ') space--;
+				fit = space > 0 ? space : fit - 1;
+			}
+			memcpy(rows[count], rest, fit);
+			rows[count++][fit] = 0;
+			rest += fit;
+			while (*rest == ' ') rest++;
+		}
+		DWORD solid = (DWORD)(alpha * 255.0f) << 24;
+		float top = 160.0f - (float)(count - 1) * ROW * 0.5f;   // (under the gauges of the top right corner)
+		for (int row = 0; row < count; row++) {
+			float x = 320.0f - TextStringWidth(SCALE, rows[row]) * 0.5f, at = top + (float)row * ROW;
+			drawText(x + 2.0f, at + 2.0f, 1.1f, solid, SCALE, SCALE, rows[row]);
+			drawText(x, at, 1.1f, solid | 0xFFD020, SCALE, SCALE, rows[row]);
+		}
 	}
 	float left = HudWindowDx(-1);   // the chat is from the window's left edge
 	for (int line = 0; line < 8 && y > 200.0f; line++) {

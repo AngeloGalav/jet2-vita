@@ -219,6 +219,8 @@ static void ReadOptions() {
 		else if (!strcmp(line, "mouselook")) g_options.mouseLook = value != 0;   // (2 was Locked, which is gone)
 		else if (!strcmp(line, "mousesens")) g_options.mouseSens = std::clamp(value, 1, 1000);
 		else if (!strcmp(line, "camerarecenter")) g_options.cameraRecenter = value != 0;
+		else if (!strcmp(line, "bars")) g_options.bars = value != 0;
+		else if (!strcmp(line, "xboxdsp")) g_options.xboxDsp = value != 0;
 		else if (!strcmp(line, "sticksens")) g_options.stickSens = std::clamp(value, 10, 400);
 		else if (!strcmp(line, "stickdead")) g_options.stickDead = std::clamp(value, 0, 60);
 		else if (!strcmp(line, "farplane")) g_options.drawDistance = value;
@@ -283,6 +285,7 @@ static void ReadOptions() {
 	g_options.anisotropy = std::clamp(g_options.anisotropy, 1, 16);
 	g_options.msaa = g_options.msaa >= 8 ? 8 : g_options.msaa >= 4 ? 4 : g_options.msaa >= 2 ? 2 : 1;
 	g_options.renderScale = std::clamp(g_options.renderScale, 50, 400);
+	if (g_options.renderScale > 100) g_options.renderScale -= g_options.renderScale % 100;   // (150 of an older jsrf.ini is 100)
 	if (g_options.language > 5) g_options.language = -1;
 	g_options.paperWhite = std::clamp(g_options.paperWhite, 50, 500);
 	if (g_options.hdrPeak != 0) g_options.hdrPeak = std::clamp(g_options.hdrPeak, 400, 10000);
@@ -361,6 +364,12 @@ extern "C" int HostFreeLook(void) {
 
 // The camera's other settings for the same file: whether the view is given back, and the right stick's sensitivity and
 // dead zone, in percent.
+// Whether the scenes have their black bars (src/JSRF/Menu/ScreenBars.cpp's draw, x64/edits.py): the launcher's
+// Cutscene Bars.
+extern "C" int HostCutsceneBars(void) {
+	ReadOptions();
+	return g_options.bars;
+}
 extern "C" int HostCameraRecenter(void) {
 	ReadOptions();
 	return g_options.cameraRecenter;
@@ -541,7 +550,7 @@ extern "C" void HostSoundSettingSet(int which, int value) {
 // view stays where the player left it), 21 the right stick's sensitivity and 22 its dead zone. Each takes effect at once and is written to jsrf.ini.
 static const int s_anisotropies[] = { 1, 2, 4, 8, 16 };
 static const int s_samples[] = { 1, 2, 4, 8 };
-static const int s_scales[] = { 50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400 };
+static const int s_scales[] = { 50, 75, 100, 200, 300, 400 };   // (over 100, whole scales alone: between them the picture comes down soft)
 static const int s_whites[] = { 80, 100, 120, 140, 160, 180, 200, 220, 240, 260, 280, 300, 350, 400, 450, 500 };
 // A step of a value in whole steps of size between low and high: from one off the steps, to the next step that way
 static int StepBy(int value, int size, int direction, int low, int high) {

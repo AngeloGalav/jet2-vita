@@ -134,6 +134,42 @@ struct BufferDesc {
 
 constexpr int SINC_PHASES = 512, HISTORY = 512;  // the resampler's phases; the frames a voice keeps for it (a power of two)
 
+// The console's own path of a 3D sound, jsrf.ini's xboxdsp=1 (the launcher's Xbox DSP): a filter of its direction to
+// each ear (the XDK's HRTF, 31 taps a side, whatever the console played through), into the four ear bins of the
+// effects image, whose crosstalk canceller and fold of both ears into the centre follow. Off, as it is unless asked
+// for, the sound is placed for what the player listens on (host/spatial.cpp).
+struct HrtfFilter {
+	BYTE coefficients[31];
+	BYTE delay;
+};
+
+// The Xbox 4134 HRTF impulse responses and lookup table used by DirectSound. A coefficient is a sign and seven bits
+// of magnitude, in 128ths.
+const HrtfFilter s_hrtfFilters[] = {
+#include "../Jet2Decomp/src/XDK/DSound/hrtffull.flt"
+};
+const WORD s_hrtfFilterIndex[61][31] = {
+#include "../Jet2Decomp/src/XDK/DSound/hrtffull.idx"
+};
+static_assert(sizeof(s_hrtfFilters) / sizeof(*s_hrtfFilters) == 2222);
+// The filter of a 3D buffer whose 3D is disabled (mcpvoice.cpp).
+const HrtfFilter s_hrtfDisabled = { { 0x00, 0x55, 0x55, 0x9F, 0x22, 0x41, 0x06, 0xA4, 0x11, 0x27, 0xAA, 0xB2, 0x2D, 0x2D, 0x09, 0x0D,
+	0x92, 0x96, 0x13, 0x0B, 0x9B, 0x81, 0x0D, 0x91, 0x07, 0x16, 0x05, 0x05, 0x06, 0x06, 0x02 }, 0 };
+constexpr int HRTF_FADE = 128;  // samples a change of direction fades over
+
+// One ear's filter as the mixer uses it.
+struct HrtfEar {
+	float taps[31] = {};
+	int delay = 0;
+};
+
+struct HrtfPair {
+	const HrtfFilter * left = nullptr;
+	const HrtfFilter * right = nullptr;
+};
+
+int XboxDsp() { return g_options.xboxDsp; }
+
 struct Buffer {
 	LONG refs = 1;
 	BYTE * data = nullptr;
@@ -160,6 +196,8 @@ struct Buffer {
 	double magPos = 0;
 	float thetaS = 0;
 	float where[3] = {};  // its direction from the listener, to the right, up and ahead: its place (host/spatial.cpp)
+	float azimuth = 0, elevation = 0;   // and in the console's degrees, with the pair of filters of it (XboxDsp)
+	HrtfPair filterPair;
 	LONG distanceVolume = 0, coneVolume = 0, frontVolume = 0, rearVolume = 0, dopplerPitch = 0;
 	LONG sourceDirect = 0, sourceDirectHF = 0, sourceRoom = 0, sourceRoomHF = 0;
 	int directIir = 0, reverbIir = 0;
@@ -182,6 +220,14 @@ struct Buffer {
 	bool gainsSet = false;
 	float directState = 0, reverbState = 0;
 	spatial::Source place;
+	// the console's path (XboxDsp): each ear's filter, the one it fades from, and the sound they are of
+	HrtfEar ears[2], previousEars[2];
+	HrtfPair loadedPair;
+	int hrtfFade = 0;  // samples of the cross-fade from the previous filters left
+	bool hrtfLoaded = false;
+	bool hrtfFlat = false;  // loaded for 1: each ear's level and delay alone
+	float hrtfHistory[128] = {};
+	DWORD hrtfWrite = 0;
 	// the ADPCM block decoded last
 	long long block = -1;
 	SHORT decoded[64][2];
@@ -612,7 +658,9 @@ DWORD CommitListener() {
 		if (GetEffectData(s_reverbIndex, 0, &s_reverb, 0x118)) {
 			// The XDK initializes here as well as in CalculateI3dl2, so the delay lines' lengths were turned from bytes
 			// to words twice: a quarter of what the decay filters are reckoned for, and the sewers' reverb (2.81 s) rang
-			// for some 10. Here they are turned once (CalculateI3dl2's), as the reverb was designed.
+			// for some 10. Here they are turned once (CalculateI3dl2's), as the reverb was designed; with the console's
+			// path asked for (XboxDsp), twice, as it was.
+			if (XboxDsp()) ReverbInitialize(s_reverb);
 			ReverbCalculate(s_reverb, s_listenerI3dl2);
 			s_reverb.flags |= 4;
 			SetEffectData(s_reverbIndex, 0x10, &s_reverb.flags, 4, true);
@@ -630,6 +678,31 @@ DWORD CommitListener() {
 LONG RatioToPitch(float ratio) { return lrintf(4096.0f * log2f(ratio)); }
 
 LONG CalculatePitch(DWORD frequency) { return frequency == RATE ? 0 : RatioToPitch((float)frequency * (1.0f / RATE)); }
+
+HrtfPair GetHrtfFilterPair(float azimuth, float elevation) {
+	int nElevation = FloatToLong(elevation >= 0.0f ? elevation + 3.0f : elevation - 3.0f) / 6 * 6;
+	int absElevation = abs(nElevation);
+	float absAzimuth = fabsf(azimuth);
+	int nAzimuth;
+	if (absElevation == 90) nAzimuth = 0;
+	else if (absElevation > 60) nAzimuth = FloatToLong(absAzimuth + 6.0f) / 12 * 12;
+	else if (absElevation > 30) nAzimuth = FloatToLong(absAzimuth + 3.0f) / 6 * 6;
+	else nAzimuth = FloatToLong(absAzimuth + 1.5f) / 3 * 3;
+	nAzimuth /= 3;
+	nElevation = (nElevation + 90) / 6;
+	if (nAzimuth < 0 || nAzimuth >= 61) nAzimuth = 0;
+	if (nElevation < 0 || nElevation >= 31) nElevation = 0;
+	WORD index = s_hrtfFilterIndex[nAzimuth][nElevation];
+	HrtfPair pair;
+	if (azimuth >= 0) {
+		pair.left = &s_hrtfFilters[index];
+		pair.right = &s_hrtfFilters[index + 1];
+	} else {
+		pair.right = &s_hrtfFilters[index];
+		pair.left = &s_hrtfFilters[index + 1];
+	}
+	return pair;
+}
 
 // CHrtfSource::Calculate3d over the functions of CFullHrtfSource
 void Calculate3d(Buffer & b, DWORD mask) {
@@ -670,6 +743,30 @@ void Calculate3d(Buffer & b, DWORD mask) {
 		} else {
 			b.where[0] = b.where[1] = b.where[2] = 0.0f;
 		}
+		// the console's own reckoning of the same direction, in degrees, and the filters of it (CFullHrtfSource)
+		const Vector3 & f = s_listener.orientFront, & t = s_listener.orientTop, & r = s_listenerRight;
+		float dotFront = f.x * n.x + f.z * n.z + f.y * n.y;
+		float dotRight = r.x * n.x + r.z * n.z + r.y * n.y;
+		if (b.magPos != 0.0) {
+			float dotTop = t.x * n.x + t.z * n.z + t.y * n.y;
+			float absTop = fabsf(dotTop);
+			float magnitude = (float)sqrt((double)(dotRight * dotRight + dotFront * dotFront));
+			if (absTop < magnitude) b.elevation = absTop / magnitude * 45.0f;
+			else b.elevation = 90.0f - (magnitude / absTop * 45.0f);
+			if (dotTop < 0.0f) b.elevation = -b.elevation;
+			float absFront = fabsf(dotFront), absRight = fabsf(dotRight);
+			if (absFront > absRight) b.azimuth = absRight / absFront * 45.0f;
+			else if (absRight == 0.0f) b.azimuth = 0.0f;
+			else b.azimuth = 90.0f - (absFront / absRight * 45.0f);
+		} else {
+			b.elevation = 0.0f;
+			b.azimuth = 0.0f;
+		}
+		if (!(b.elevation == b.elevation)) b.elevation = 0.0f;  // a degenerate orientation
+		if (!(b.azimuth == b.azimuth)) b.azimuth = 0.0f;
+		if (dotFront < 0.0f) b.azimuth = 180.0f - b.azimuth;
+		if (dotRight < 0.0f) b.azimuth = -b.azimuth;
+		b.filterPair = GetHrtfFilterPair(b.azimuth, b.elevation);
 	}
 	if (mask & CALC_DISTANCE) {
 		float rolloff = s_listener.rolloffFactor * s.rolloffFactor;
@@ -778,6 +875,64 @@ void ConvertPitch(Buffer & b) {
 	b.pitchRegister = std::clamp<LONG>(pitch, PITCH_MIN, PITCH_MAX);
 }
 
+// A coefficient is a sign (bit 7) and a small float: three bits of exponent e and four of mantissa m,
+// (16 + m) 2^(e-1) / 2048, or m / 2048 where e is 0, from 1/2048 to 31/32. So a console has them, measured with a
+// steady level through single taps (01h gave 1/2048, 20h 1/64, 40h 1/16, 7Fh 31/32: the emusyne project's research).
+// The voice's headroom of three bits (CFG_FMT_HEADROOM_SRC1_FLT3) changes nothing of a voice that plays from memory.
+// Up to 0.9.10 a coefficient was taken for seven bits of magnitude in 128ths under those three bits, m / 1024: the
+// largest taps an eighth of what they are and the small ones twice, a filter far quieter and duller than the console's.
+float Coefficient(BYTE c) {
+	const unsigned e = (c >> 4) & 7, m = c & 15;
+	float value = (float)(e ? (16 + m) << (e - 1) : m) * (1.0f / 2048.0f);
+	return (c & 0x80) ? -value : value;
+}
+
+// How loud a filter leaves the body of a sound: its gain over 250 Hz to 2 kHz.
+float FilterLevel(const HrtfFilter & f) {
+	static const float bands[] = { 250.0f, 500.0f, 1000.0f, 2000.0f };
+	float power = 0.0f;
+	for (float hz : bands) {
+		float w = 2.0f * (float)PI * hz / RATE, re = 0.0f, im = 0.0f;
+		for (int i = 0; i < 31; i++) {
+			float c = Coefficient(f.coefficients[i]);
+			re += c * cosf(w * i);
+			im -= c * sinf(w * i);
+		}
+		power += re * re + im * im;
+	}
+	return sqrtf(power / (float)std::size(bands));
+}
+
+// CMcpxVoiceClient::LoadHrtfFilter, for the console's path (XboxDsp): the pair of the voice's direction, which the
+// mixer fades over to from the pair it had. The ear away from the source hears it later, by its filter's delay. For 1
+// each ear has its filter's level and delay and none of its colour: the sound is as loud and from the same side, and
+// not muffled.
+void LoadHrtfFilter(Buffer & b, bool snap) {
+	HrtfPair pair = b.filterPair;
+	if (b.params3D.mode == MODE_DISABLE || !pair.left) pair = { &s_hrtfDisabled, &s_hrtfDisabled };
+	const bool flat = false;   // (each ear's level and delay alone: not offered)
+	if (b.hrtfLoaded && !snap && pair.left == b.loadedPair.left && pair.right == b.loadedPair.right && flat == b.hrtfFlat) return;
+	LONG itd = b.azimuth >= 0.0f ? (LONG)pair.left->delay : -(LONG)pair.right->delay;
+	HrtfEar next[2];
+	const HrtfFilter * filters[2] = { pair.left, pair.right };
+	for (int ear = 0; ear < 2; ear++) {
+		if (flat) next[ear].taps[0] = FilterLevel(*filters[ear]);
+		else for (int i = 0; i < 31; i++) next[ear].taps[i] = Coefficient(filters[ear]->coefficients[i]);
+	}
+	next[0].delay = itd > 0 ? itd : 0;
+	next[1].delay = itd < 0 ? -itd : 0;
+	if (snap || !b.hrtfLoaded) {
+		b.hrtfFade = 0;
+	} else {
+		memcpy(b.previousEars, b.ears, sizeof b.ears);
+		b.hrtfFade = HRTF_FADE;
+	}
+	memcpy(b.ears, next, sizeof next);
+	b.loadedPair = pair;
+	b.hrtfFlat = flat;
+	b.hrtfLoaded = true;
+}
+
 // CMcpxVoiceClient::Commit3dSettings: recalculates what the buffer's and the listener's changes cover and gives it
 // to the voice. A voice that is not playing keeps its mask until it plays.
 void Commit3d(Buffer & b) {
@@ -797,6 +952,7 @@ void Commit3d(Buffer & b) {
 	b.parameterMask &= ~mask;
 	ConvertVolumes(b);
 	ConvertPitch(b);
+	if (XboxDsp()) LoadHrtfFilter(b, !b.hrtfLoaded);
 }
 
 // A change to a 3D buffer: now, or with the next CommitDeferredSettings.
@@ -1019,15 +1175,15 @@ float Attenuation(WORD value) { return value >= 0xFFF ? 0.0f : powf(10.0f, value
 // A frame of one voice: into the bins, and a 3D voice's own sound into the output's channels.
 // A 3D sound is one channel with a direction (after the low pass of its occlusion), which host/spatial.cpp places for
 // the output there is, in place of the console's path for the four bins of its ears: a filter of its direction to each
-// ear (the XDK's HRTF, 31 taps of 8 bits that dull everything: the top octave of a sound straight ahead by 15 dB, all
-// above 2 kHz of one behind by 20 or more), then the image's crosstalk canceller, and both ears into the centre as
+// ear (the XDK's HRTF, 31 taps a side, the same whatever it is heard through), then the image's crosstalk canceller, and both ears into the centre as
 // well, which left some 9 dB between the sides and a comb from the ears' delays. Its distance, cone, doppler,
 // occlusion and reverb are the game's, as they were, and its send to the reverb goes through the bins.
-// OBJECT_LEVEL keeps a sound as loud as the console's path left it. Against that path, measured over the same play, a
-// sound panned into the front bins wants 0.37 (one in front 0.348, all of a run 0.398); the effects image passes the
-// front bins on to the surround ones at half, which the fold to two speakers adds at -3 dB, 1.354 times in all; and a
-// placed sound goes past the image: 0.37 times 1.354.
-constexpr float OBJECT_LEVEL = 0.5f;
+// OBJECT_LEVEL keeps a sound as loud as the console's path leaves it (jsrf.ini's xboxdsp=1), measured over the same
+// play; a placed sound goes past the effects image.
+// (0.5 up to 0.9.10, which had the console's filters an eighth of what they are at their largest taps, Coefficient:
+// the sound effects were some 3 dB quieter against the music than a console has them. Measured again over the same
+// ten seconds of play with the filters right, the placed sounds are as loud as the console's path at 0.68 to 0.71.)
+constexpr float OBJECT_LEVEL = 0.7f;
 void MixVoice(Buffer & b, float bins[BINS][FRAME], float placed[spatial::MAX_CHANNELS][FRAME]) {
 	Region region = RegionOf(b);
 	if (!region.total) return;
@@ -1082,8 +1238,10 @@ void MixVoice(Buffer & b, float bins[BINS][FRAME], float placed[spatial::MAX_CHA
 
 	// a 3D voice: the low pass of its occlusion (OBJECT_LEVEL has the rest), and of its send to the reverb
 	bool spatial = Is3D(b);
-	float direct[FRAME], reverb[FRAME];
+	const bool xbox = spatial && XboxDsp() != 0;   // the console's path: the pair of filters of its direction, an ear to each side's bins
+	float direct[FRAME], reverb[FRAME], ears[2][FRAME];
 	if (spatial) {
+		if (xbox && !b.hrtfLoaded) LoadHrtfFilter(b, true);
 		float directA = b.directIir * (1.0f / 65536.0f), reverbA = b.reverbIir * (1.0f / 65536.0f);
 		for (int i = 0; i < FRAME; i++) {
 			float in = source[0][i];
@@ -1091,14 +1249,39 @@ void MixVoice(Buffer & b, float bins[BINS][FRAME], float placed[spatial::MAX_CHA
 			b.reverbState = in + (b.reverbState - in) * reverbA;
 			direct[i] = b.directState;
 			reverb[i] = b.reverbState;
+			if (!xbox) continue;
+			b.hrtfHistory[b.hrtfWrite] = b.directState;
+			for (int ear = 0; ear < 2; ear++) {
+				const HrtfEar & now = b.ears[ear];
+				const int taps = b.hrtfFlat ? 1 : 31;
+				float sum = 0.0f;
+				DWORD at = b.hrtfWrite - (DWORD)now.delay;
+				for (int tap = 0; tap < taps; tap++) sum += b.hrtfHistory[(at - tap) & 127] * now.taps[tap];
+				if (b.hrtfFade > 0) {
+					const HrtfEar & before = b.previousEars[ear];
+					float old = 0.0f;
+					at = b.hrtfWrite - (DWORD)before.delay;
+					for (int tap = 0; tap < 31; tap++) old += b.hrtfHistory[(at - tap) & 127] * before.taps[tap];
+					sum = old + (sum - old) * (1.0f - (float)b.hrtfFade / HRTF_FADE);
+				}
+				ears[ear][i] = sum;
+			}
+			if (b.hrtfFade > 0) b.hrtfFade--;
+			b.hrtfWrite = (b.hrtfWrite + 1) & 127;
 		}
 	}
+	static const BYTE spatialBins[4] = { 6, 8, 7, 9 };  // the HRTF's bins, whatever the voice names
 	for (DWORD slot = 0; slot < 8; slot++) {
 		float target = 0.0f;
 		BYTE bin = 0;
 		const float * from = source[(slot % b.channels) & 1];
 		bool place = false;
-		if (spatial && slot < 4) {
+		if (xbox && slot < 4) {
+			if (slot >= b.mixBinCount) continue;
+			bin = spatialBins[slot];
+			from = ears[slot >> 1];
+			target = Attenuation(b.volumeRegisters[slot]) * 0.5f;   // (the bins' headroom of one bit)
+		} else if (spatial && slot < 4) {
 			// the console's four ear bins (the front pair and the rear) are one sound here, at the level of the first,
 			// placed by where it is
 			if (slot) continue;
@@ -1138,7 +1321,7 @@ void MixVoice(Buffer & b, float bins[BINS][FRAME], float placed[spatial::MAX_CHA
 // ---------------------------------------------------------------- the frame: voices, global processor, downmix
 
 struct Stats {
-	float peak = 0, peakBins[BINS] = {};
+	float peak = 0, peakMix = 0, peakBins[BINS] = {};   // (peakMix: of the mix before the limiter)
 	int voices = 0, voices3D = 0, frames = 0, limited = 0;
 	uint64_t instructions = 0;
 	double seconds = 0;
@@ -1208,6 +1391,11 @@ void Frame(float * out) {
 	// out). The console limits the sum to 24 bits, which a loud moment clips; here the sum keeps its size and a limiter
 	// that looks 64 samples ahead turns every channel down over the peak of the loudest instead.
 	spatial::Bed(speakers, mix);
+	// The whole mix is at half the console's level, music and effects alike, so that it fits: the console's sum went
+	// past full scale under music alone (1.53 times at the most over every stage of the story, a quarter of the time
+	// over at all), which the console cut off and the limiter here turned down and let back up, the effects with it.
+	// At half, the loudest of that is 0.77 and the limiter is left for what is louder still.
+	constexpr float MASTER = 0.5f;
 	constexpr int AHEAD = 64;
 	constexpr float CEILING = 0.98f;
 	static float delayed[AHEAD][spatial::MAX_CHANNELS], wanted[AHEAD], limiterGain = 1.0f;
@@ -1226,9 +1414,10 @@ void Frame(float * out) {
 		float peak = 0.0f;
 		for (int c = 0; c < channels; c++) {
 			out[i * channels + c] = delayed[limiterAt][c];
-			delayed[limiterAt][c] = mix[c][i];
-			peak = std::max(peak, fabsf(mix[c][i]));
+			delayed[limiterAt][c] = mix[c][i] * MASTER;
+			peak = std::max(peak, fabsf(mix[c][i] * MASTER));
 		}
+		if (s_statsOn) s_stats.peakMix = std::max(s_stats.peakMix, peak);
 		wanted[limiterAt] = peak > CEILING ? CEILING / peak : 1.0f;
 		limiterAt = (limiterAt + 1) % AHEAD;
 		float lowest = 1.0f;
@@ -1299,7 +1488,7 @@ void Mix(float * out) {
 		if (s_stats.frames >= 1500 * 2) {
 			char text[256] = "";
 			for (int bin = 0; bin < 11; bin++) sprintf(text + strlen(text), " %.2f", s_stats.peakBins[bin]);
-			HostLog("sound: peak %.3f, %.1f + %.1f 3D voices, %.0f instructions a frame, %.1f%% of a processor, limiter on %.1f%%; bins%s", s_stats.peak,
+			HostLog("sound: peak %.3f (%.3f before the limiter), %.1f + %.1f 3D voices, %.0f instructions a frame, %.1f%% of a processor, limiter on %.1f%%; bins%s", s_stats.peak, s_stats.peakMix,
 				(double)s_stats.voices / s_stats.frames, (double)s_stats.voices3D / s_stats.frames,
 				(double)s_stats.instructions / s_stats.frames, s_stats.seconds / (s_stats.frames / 1500.0) * 100.0,
 				s_stats.limited * 100.0 / (s_stats.frames * FRAME), text);
@@ -1399,7 +1588,14 @@ spatial::Layout WantedOutput() {
 #endif
 	uint32_t bits = 0;
 	for (uint32_t m = mask & 0x3FFFF; m; m &= m - 1) bits++;
+#ifdef _WIN32
+	// Windows says which speaker each channel is. A device that does not (a sound interface of eight or eighteen
+	// outputs, which are sockets and not speakers about a listener) is two speakers, its first pair: taken for 7.1,
+	// every sound to the side or behind went to outputs with nothing on them.
+	if (bits != channels || (mask & ~0x3FFFFu)) mask = 0;
+#else
 	if (bits != channels || (mask & ~0x3FFFFu)) mask = channels <= 8 ? usual[channels] : 0;
+#endif
 	if (channels <= 2 || !mask) {
 		if (headphones) layout.kind = spatial::HEADPHONES;
 		return layout;
@@ -1780,6 +1976,8 @@ HRESULT __stdcall IDirectSoundBuffer_Play(Buffer * b, DWORD, DWORD, DWORD flags)
 		b->gainsSet = false;
 		b->directState = b->reverbState = 0;
 		b->place.generation = 0;
+		memset(b->hrtfHistory, 0, sizeof b->hrtfHistory);
+		b->hrtfLoaded = false;
 		if (Is3D(*b)) {
 			b->parameterMask |= s_listenerMask;
 			Commit3d(*b);

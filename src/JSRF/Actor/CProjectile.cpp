@@ -84,9 +84,16 @@ CProjectile::CProjectile(CActBase * lpParent, eACTID ActID, eACTFLAG ActFlag, D3
 // with those of CHomingProjectile and CFallingProjectile: VC7 emits one per class and
 // the linker folded them.
 
+// PC port: what the online game does with a projectile (Mission/NetItems.cpp)
+void NetItemFlies(CProjectile * projectile);
+void NetItemBlast(CProjectile * projectile);
+void NetItemGone(CProjectile * projectile);
+void NetItemMine(const D3DVECTOR * at);
+
 // Address: 0x00086460
 // Status: matching
 CProjectile::~CProjectile() {
+	NetItemGone(this);   // PC port: however it ends (its blast, its 1200 frames, its mission's end), the online game forgets it
 	if (this->projectileQuery.collider != NULL) {
 		g_collisionManager.freeCollider(this->projectileQuery.collider);
 	}
@@ -94,12 +101,6 @@ CProjectile::~CProjectile() {
 		g_collisionManager.freeCollider(this->blastQuery.collider);
 	}
 }
-
-// PC port: what the online game does with a projectile (Mission/NetItems.cpp)
-void NetItemFlies(CProjectile * projectile);
-void NetItemBlast(CProjectile * projectile);
-void NetItemGone(CProjectile * projectile);
-void NetItemMine(const D3DVECTOR * at);
 
 // Address: 0x000864E0
 // Status: matching
@@ -134,7 +135,6 @@ void CProjectile::Exec0Default() {
 		}
 		break;
 	case 3:
-		NetItemGone(this);
 		this->SetDelete(this);
 		this->SetDeleteChild(this->m_lpChild);
 		break;

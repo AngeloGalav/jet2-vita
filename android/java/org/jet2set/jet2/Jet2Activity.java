@@ -19,7 +19,7 @@ import org.libsdl.app.SDLActivity;
 
 // What the launcher's and the game's activities share. Each is SDL's, in a process of its own that ends with it, as
 // the two programs are on a computer. The app's folder of the shared storage (Android/data/org.jet2set.jet2/files) is
-// what the folder of the release is there: game, save, custom/music, hd, jsrf.ini, jsrf.log.
+// what the folder of the release is there: game, save, mods/music, hd, jsrf.ini, jsrf.log.
 public abstract class Jet2Activity extends SDLActivity {
     static final String TAG = "Jet2";
 
@@ -58,7 +58,7 @@ public abstract class Jet2Activity extends SDLActivity {
         String stamp = Long.toString(info.lastUpdateTime);
         File hd = new File(home, "hd"), done = new File(getFilesDir(), "hd.stamp");
         if (hd.isDirectory() && done.exists() && stamp.equals(new String(Files.readAllBytes(done.toPath()), StandardCharsets.UTF_8))) return;
-        new File(home, "custom/music").mkdirs();
+        new File(home, "mods/music").mkdirs();
         hd.mkdirs();
         for (String name : getAssets().list("hd")) {
             try (InputStream in = getAssets().open("hd/" + name); OutputStream out = new FileOutputStream(new File(hd, name))) {

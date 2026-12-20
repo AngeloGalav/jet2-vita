@@ -41,6 +41,7 @@ void HostStartOnline(int mission);           // host/start.cpp
 void HostNetWorld(void);
 int  HostNetWorldGraffiti(void);
 unsigned long HostFrameNumber(void);
+void HostScreen(const char * format, ...);   // host/script.cpp: a test's script steps on what is up here
 }
 
 static BOOL s_open;
@@ -145,6 +146,7 @@ BOOL NetLobbyInput() {
 	BOOL back = (in.pressedButtonMask & (8 | 2)) != 0, choose = (in.pressedButtonMask & (4 | 1)) != 0;
 	BOOL rename = (in.pressedButtonMask & 0x20) != 0;   // X
 	if (HostNetNameText(text, sizeof text)) {
+		HostScreen("online:name");
 		int key = HostNetNameKey();   // (the keyboard is the name's while it is typed: Enter and Esc come from there)
 		if (key == 1) choose = TRUE;
 		if (key == 2) back = TRUE;
@@ -169,6 +171,7 @@ BOOL NetLobbyInput() {
 		LobbyCharacter list[PERSONAS];
 		int count = Characters(list), rows = count < PERSONAS ? count + 1 : count;
 		if (s_row >= rows) s_row = 0;
+		HostScreen("online:character row=%d rows=%d", s_row, rows);
 		int direction = (in.heldButtonMask & 0x1000) || in.lStickY <= -0.5f ? -1 : (in.heldButtonMask & 0x2000) || in.lStickY >= 0.5f ? 1 : 0;
 		if (direction != 0 && direction != s_direction) {
 			s_row = (s_row + direction + rows) % rows;
@@ -192,6 +195,7 @@ BOOL NetLobbyInput() {
 	} else if (Picking()) {
 		HostCrossMenu();
 		if (s_cursor == 0) s_cursor = HostNetGang() != 0 ? HostNetGang() : 1;
+		HostScreen("online:gang cursor=%d", s_cursor);
 		int direction = (in.heldButtonMask & 0x1000) || in.lStickY <= -0.5f ? -1 : (in.heldButtonMask & 0x2000) || in.lStickY >= 0.5f ? 1 : 0;
 		if (direction != 0 && direction != s_direction) {
 			s_cursor = (s_cursor - 1 + direction + GANGS) % GANGS + 1;
@@ -205,6 +209,7 @@ BOOL NetLobbyInput() {
 			return TRUE;
 		}
 	}
+	if (!Choosing() && !Picking()) HostScreen("online:wait state=%d", state);
 	if (back) {
 		HostNetCancel();
 		s_open = FALSE;

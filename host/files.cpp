@@ -1,5 +1,7 @@
-// Xbox drives on the host: D: is the disc's files, T:, U: and Z: are folders beside the executable.
+// The game's paths on the host: D: is the disc's files, U: (and T:) the save folder beside the executable, Z: the cache
+// folder beside it. save has the game's save, JSRFDATA.SAV; a graffiti the player drew and saved is a folder of mods\\graffiti.
 #include <windows.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,7 +62,49 @@ static std::string ItalianFile(const char * rest) {
 	return rest;
 }
 
+// The save folder: JSRF_SAVE, a test's own (tools/test.py, tools/flow.py), else save beside the executable.
+static const std::wstring & SaveFolder() {
+	static std::wstring folder = [] {
+		const char * own = getenv("JSRF_SAVE");
+		std::wstring base = own ? Widen(own) : ExecutableFolder() + L"save";
+		CreateDirectoryW(base.c_str(), nullptr);
+		return base + L"\\";
+	}();
+	return folder;
+}
+
+// The game's cache of the disc's files, which it makes again when it is not there: cache beside the executable (in a
+// test's save folder when it has its own). Up to 0.9.10 it was save\Z, which is moved, so save has only saves.
+static const std::wstring & CacheFolder() {
+	static std::wstring folder = [] {
+		std::wstring base = getenv("JSRF_SAVE") ? SaveFolder() + L"cache" : ExecutableFolder() + L"cache";
+		std::wstring old = SaveFolder() + L"Z";
+		if (GetFileAttributesW(old.c_str()) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(base.c_str()) == INVALID_FILE_ATTRIBUTES)
+			MoveFileExW(old.c_str(), base.c_str(), 0);
+		CreateDirectoryW(base.c_str(), nullptr);
+		return base + L"\\";
+	}();
+	return folder;
+}
+
+// The graffiti the player drew and saved, a folder each: mods\graffiti beside the executable, where the songs are
+// (mods\music, host/music.cpp); in a test's own save folder when it has one. The game has them as U:\$graffiti\.
+static const std::wstring & GraffitiFolder() {
+	static std::wstring folder = [] {
+		std::wstring base = ExecutableFolder() + L"mods";
+		if (getenv("JSRF_SAVE")) base = SaveFolder() + L"graffiti";
+		else {
+			CreateDirectoryW(base.c_str(), nullptr);
+			base += L"\\graffiti";
+		}
+		CreateDirectoryW(base.c_str(), nullptr);
+		return base + L"\\";
+	}();
+	return folder;
+}
+
 static std::wstring Translate(const char * name) {
+	if (!_strnicmp(name, "U:\\$graffiti\\", 13)) return GraffitiFolder() + Widen(name + 13);
 	// port: a custom song, D:\$custom\N.adx, is the cache file of song N (host/music.cpp)
 	if (!_strnicmp(name, "D:\\$custom\\", 11)) return HostCustomMusicFile(atoi(name + 11));
 	if (name[0] && name[1] == ':') {
@@ -68,14 +112,10 @@ static std::wstring Translate(const char * name) {
 		std::wstring base;
 		if (drive == 'D') {
 			base = DataFolder();
-		} else if (drive == 'T' || drive == 'U' || drive == 'Z') {
-			// JSRF_SAVE: a test's own save folder (tools/test.py), else save beside the executable
-			const char * own = getenv("JSRF_SAVE");
-			base = own ? Widen(own) : ExecutableFolder() + L"save";
-			CreateDirectoryW(base.c_str(), nullptr);
-			base += std::wstring(L"\\") + (wchar_t)drive;
-			CreateDirectoryW(base.c_str(), nullptr);
-			base += L"\\";
+		} else if (drive == 'T' || drive == 'U') {
+			base = SaveFolder();
+		} else if (drive == 'Z') {
+			base = CacheFolder();
 		} else {
 			return Widen(name);
 		}
@@ -188,21 +228,81 @@ BOOL __stdcall HostGetDiskFreeSpaceEx(const char *, ULARGE_INTEGER * available, 
 
 DWORD __stdcall XGetDiskSectorSizeA(const char *) { return 2048; }
 
-DWORD __stdcall XCreateSaveGame(const char * root, const wchar_t * title, DWORD disposition, DWORD, char * path, UINT size) {
-	char folder[64];
+// Where a version up to 0.9.10 kept what is saved: save\U\HASH\, the hash of the save's title. On Windows that was one
+// folder for a title. On a Mac, Linux and Android the hash read the title past its end (the game's text is of 16-bit
+// characters, the host's wchar_t there of 32) and took in whatever lay after it in memory, another in every run of the
+// game: a save was not found once the game had been closed, and each run that saved left a folder of its own.
+static std::wstring OldSaveFolder(const char16_t * title) {
 	unsigned hash = 2166136261u;
-	for (const wchar_t * p = title; *p; p++) hash = (hash ^ *p) * 16777619u;
-	snprintf(folder, sizeof folder, "%c:\\%08X\\", root[0], hash);
-	std::wstring where = Translate(folder);
-	bool exists = GetFileAttributesW(where.c_str()) != INVALID_FILE_ATTRIBUTES;
+	for (const char16_t * p = title; *p; p++) hash = (hash ^ *p) * 16777619u;
+	wchar_t name[16];
+	swprintf(name, 16, L"%08X", hash);
+	return SaveFolder() + L"U\\" + name + L"\\";
+}
+
+// The game's save of an older version is moved to save\JSRFDATA.SAV: the one of the title's folder, else the newest of
+// the folders the runs left.
+static void MoveOldSave(const std::wstring & old, const std::wstring & file) {
+	const std::wstring name = L"JSRFDATA.SAV", drive = SaveFolder() + L"U\\";
+	std::wstring from = old + name;
+	if (GetFileAttributesW(from.c_str()) == INVALID_FILE_ATTRIBUTES) {
+		from.clear();
+		ULONGLONG newest = 0;
+		WIN32_FIND_DATAW entry, found;
+		HANDLE find = FindFirstFileW((drive + L"*").c_str(), &entry);
+		if (find == INVALID_HANDLE_VALUE) return;
+		do {
+			if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || entry.cFileName[0] == L'.') continue;
+			std::wstring candidate = drive + entry.cFileName + L"\\" + name;
+			HANDLE one = FindFirstFileW(candidate.c_str(), &found);
+			if (one == INVALID_HANDLE_VALUE) continue;
+			FindClose(one);
+			ULONGLONG time = ((ULONGLONG)found.ftLastWriteTime.dwHighDateTime << 32) | found.ftLastWriteTime.dwLowDateTime;
+			if (found.nFileSizeLow > 20 && (from.empty() || time > newest)) { from = candidate; newest = time; }
+		} while (FindNextFileW(find, &entry));
+		FindClose(find);
+		if (from.empty()) return;
+	}
+	if (!MoveFileExW(from.c_str(), file.c_str(), 0)) return;
+	HostLog("save: an older version's save is now save\\JSRFDATA.SAV");
+	RemoveDirectoryW(from.substr(0, from.size() - name.size() - 1).c_str());   // (when nothing else is in them)
+	RemoveDirectoryW(drive.c_str());
+}
+
+// The folder of a save by its title. The game's own save ("JSRF Game Save Data", one file, JSRFDATA.SAV) is in the save
+// folder itself; a saved graffiti is mods\graffiti\TITLE\ (GraffitiFolder). The game is told there is no save by the folder not being
+// there, so the game's own is there when its file is.
+DWORD __stdcall XCreateSaveGame(const char * root, const char16_t * title, DWORD disposition, DWORD, char * path, UINT size) {
+	static const char16_t game[] = u"JSRF Game Save Data";
+	bool own = std::char_traits<char16_t>::length(title) == 19 && !memcmp(title, game, sizeof game);
+	std::string folder = std::string(1, root[0]) + ":\\";
+	std::wstring old = OldSaveFolder(title), where;
+	bool exists;
+	if (own) {
+		where = SaveFolder();
+		std::wstring file = where + L"JSRFDATA.SAV";
+		if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) MoveOldSave(old, file);
+		exists = GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES;
+	} else {
+		folder = "U:\\$graffiti\\";
+		for (const char16_t * p = title; *p && folder.size() < 60; p++)
+			folder += *p < 128 && (isalnum(*p) || *p == ' ' || *p == '-') ? (char)*p : '_';
+		folder += "\\";
+		where = Translate(folder.c_str());
+		exists = GetFileAttributesW(where.c_str()) != INVALID_FILE_ATTRIBUTES;
+		if (!exists && GetFileAttributesW(old.c_str()) != INVALID_FILE_ATTRIBUTES) {
+			exists = MoveFileExW(old.substr(0, old.size() - 1).c_str(), where.substr(0, where.size() - 1).c_str(), 0);
+			RemoveDirectoryW((SaveFolder() + L"U").c_str());
+		}
+	}
 	if (disposition == OPEN_EXISTING && !exists) return ERROR_FILE_NOT_FOUND;
 	if (disposition == CREATE_NEW && exists) return ERROR_ALREADY_EXISTS;
-	CreateDirectoryW(where.c_str(), nullptr);
-	snprintf(path, size, "%s", folder);
+	if (!own) CreateDirectoryW(where.c_str(), nullptr);
+	snprintf(path, size, "%s", folder.c_str());
 	return ERROR_SUCCESS;
 }
 
-DWORD __stdcall XDeleteSaveGame(const char *, const wchar_t *) { return ERROR_SUCCESS; }
+DWORD __stdcall XDeleteSaveGame(const char *, const char16_t *) { return ERROR_SUCCESS; }
 
 // The signature of saved games: the host's own, as the console's key is not to be had.
 HANDLE __stdcall XCalculateSignatureBegin(DWORD) {
@@ -280,10 +380,45 @@ static bool DialogueFits(const unsigned char * s, size_t size, int languages, si
 	return marks == pages;
 }
 
+// A page's frames are how long it stays once its text is all written (CEventPlayer::StepSubtitles counts them from
+// then). The European discs' dialogue says so otherwise, by a bit of its fourth word (7 where the others have 3): there
+// a page's frames are counted from when it begins, the writing of its text among them, a character every so many
+// frames (the second word; 137 for a page of 36 characters that the USA disc has as 65). Read as the others', every
+// page stayed for as long again as its text took to write, and the subtitles fell seconds behind the voice. Such a
+// section, of five languages, is made the others' kind where it is: each page's frames less its text's writing.
+static void DialoguePageHolds(unsigned char * s, size_t size, size_t textAt) {
+	unsigned * w = (unsigned *)s;
+	if (!(w[3] & 4)) return;
+	w[3] &= ~4u;
+	const unsigned delay = w[1];
+	size_t lines = 0;
+	for (int i = 0; i < 5; i++) lines += w[4 + i];
+	const unsigned * pageCounts = w + 9;
+	unsigned * frames = w + 9 + 5 * lines;
+	size_t at = textAt, line = 0;
+	for (int language = 0; language < 5; language++)
+		for (unsigned j = 0; j < w[4 + language]; j++, line++)
+			for (unsigned page = 0; page < pageCounts[line]; page++, frames++) {
+				unsigned characters = 0;
+				while (at + 1 < size && !(s[at] == '$' && s[at + 1] == 'r')) {
+					if (s[at] == '$') at += 2;   // a mark of the text (a new line, a colour): not written
+					else if (language == 0 && s[at] >= 0x81 && (s[at] <= 0x9F || s[at] >= 0xE0)) at += 2, characters++;   // Shift JIS
+					else at++, characters++;
+				}
+				at += 2;
+				unsigned writing = characters * delay;
+				if (*frames) *frames = *frames > writing ? *frames - writing : 1;
+			}
+}
+
 void __cdecl HostEventDialogue(void * section, unsigned size) {
 	unsigned char * s = (unsigned char *)section;
 	size_t text5, text6;
-	if (DialogueFits(s, size, 5, &text5) || !DialogueFits(s, size, 6, &text6)) return;
+	if (DialogueFits(s, size, 5, &text5)) {
+		DialoguePageHolds(s, size, text5);
+		return;
+	}
+	if (!DialogueFits(s, size, 6, &text6)) return;
 	const int kept[5] = { 0, 1, 2, 3, HostLanguageChosen() == 5 ? 5 : 4 };
 	const unsigned * w = (const unsigned *)s;
 	const unsigned * count = w + 4;
@@ -322,6 +457,7 @@ void __cdecl HostEventDialogue(void * section, unsigned size) {
 	memcpy(s, out.data(), made);
 	memcpy(s + made, text.data(), text.size());
 	memset(s + made + text.size(), 0, size - made - text.size());
+	DialoguePageHolds(s, size, made);
 	static bool said;
 	if (!said) {
 		said = true;

@@ -1,6 +1,6 @@
-// Custom music: the songs a player puts in custom/music beside the executable (.mp3, .flac, .wav, in folders too) play
+// Custom music: the songs a player puts in mods/music beside the executable (.mp3, .flac, .wav, in folders too) play
 // as radio songs. The launcher writes each as a WAV, which the game's CRI player plays as it does an ADX, into
-// custom/music/.cache (host/musiccache.h) before the game starts. The game plays the songs that are encoded and nothing else: a song the
+// mods/music/.cache (host/musiccache.h) before the game starts. The game plays the songs that are encoded and nothing else: a song the
 // launcher has not encoded (the game started without it) is not listed. The game asks for a song's path
 // (D:\$custom\N.adx), and host/files.cpp opens the cache file of song N (HostCustomMusicFile).
 #include <windows.h>

@@ -1,7 +1,7 @@
 // Input logging, always on (JSRF_INPUTLOG=0 leaves it off, for tests): every run writes one file,
 // logs\session-YYYYMMDD-HHMMSS.jsrfinput beside the executable (the newest KEPT_SESSIONS are kept, jsrf.log names this
 // run's), so that a player's crash comes with what is needed to play the session again on
-// another machine: the build, the settings (jsrf.ini as it was), the saves as they were at boot (save\U and save\T),
+// another machine: the build, the settings (jsrf.ini as it was), the saves as they were at boot (save\JSRFDATA.SAV and mods\graffiti),
 // then every change of every pad (after the keyboard is mapped onto the first), which pads were plugged in when, and
 // where the first player was (stage, position, angle, speed, the game's random number) at each change and once a
 // second, with the game's clock and the wall clock beside it.
@@ -297,11 +297,17 @@ static void StartLog() {
 		}
 		fclose(ini);
 	}
-	// the saves (U: the saved games, T: the title's own); Z: is a cache of the disc and is made again
+	// the saves: the game's own, the graffiti, and an older version's (save\U, which the game moves when it looks for
+	// its save, host/files.cpp). Not the online key, which stays on the machine.
 	std::vector<std::wstring> files;
+	if (GetFileAttributesW((SaveFolder() + L"\\JSRFDATA.SAV").c_str()) != INVALID_FILE_ATTRIBUTES) files.push_back(L"JSRFDATA.SAV");
 	Files(SaveFolder(), L"U\\", files);
-	Files(SaveFolder(), L"T\\", files);
 	for (const std::wstring & rel : files) EmbedFile(SaveFolder() + L"\\" + rel, rel);
+	// the graffiti the player saved (mods\graffiti; a test's are in its save folder), as graffiti\ of the replay's
+	std::wstring mods = getenv("JSRF_SAVE") ? SaveFolder() : ExeFolder() + L"mods";
+	files.clear();
+	Files(mods, L"graffiti\\", files);
+	for (const std::wstring & rel : files) EmbedFile(mods + L"\\" + rel, rel);
 	fprintf(s_log, "start\n");
 	fflush(s_log);
 	HostLog("input logging to logs%ls", name);

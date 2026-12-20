@@ -1465,8 +1465,11 @@ static struct {
 // draw of one of the game's objects over a scene that was drawn (s_scaleScene: a draw with depth to the back buffer).
 static bool s_scaleScene, s_scaleOverlay;
 
-// From one target's picture to another of another size: 16 taps over each pixel's place when it is made smaller (a
-// 400% scene comes down through all its pixels, not every fourth), the sampler's own when larger
+// From one target's picture to another of another size. Made smaller, each pixel is the mean of the ones it stands
+// for: as many taps a side as the scale is (two at 200%, four at 400%, rounded up between), each at the middle of
+// its share of the pixel, which at the whole scales is the middle of a pixel of the larger picture, so nothing of the
+// neighbours comes in. (It was 16 taps whatever the scale: at 200% they fell between the pixels and each took in a
+// quarter of the next one over, a picture softer than the one drawn at 100%.) Made larger, the sampler's own.
 static void ScaledCopy(gpu::Texture * to, UINT toWidth, UINT toHeight, gpu::Texture * from, UINT fromWidth, UINT fromHeight) {
 	static gpu::Shader * ps;
 	if (!ps) {
@@ -1476,14 +1479,16 @@ static void ScaledCopy(gpu::Texture * to, UINT toWidth, UINT toHeight, gpu::Text
 			"struct V2P { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
 			"float4 main(V2P i) : SV_Target {\n"
 			"  float4 c = 0;\n"
-			"  for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++)\n"
-			"    c += t.Sample(s, i.uv + (float2(x, y) * 0.25 - 0.375) * k.xy);\n"
-			"  return float4(c.rgb / 16, 1);\n}\n";
+			"  int n = (int)k.z;\n"
+			"  for (int y = 0; y < n; y++) for (int x = 0; x < n; x++)\n"
+			"    c += t.Sample(s, i.uv + ((float2(x, y) + 0.5) / n - 0.5) * k.xy);\n"
+			"  return float4(c.rgb / (n * n), 1);\n}\n";
 		ps = g_gpu->CreateShader(gpu::STAGE_PIXEL, pixel, 0);
 	}
 	static float k[4];
 	k[0] = fromWidth > toWidth ? 1.0f / toWidth : 0;
 	k[1] = fromHeight > toHeight ? 1.0f / toHeight : 0;
+	k[2] = (float)std::clamp((int)std::max((fromWidth + toWidth - 1) / toWidth, (fromHeight + toHeight - 1) / toHeight), 1, 4);
 	DrawOver(to, toWidth, toHeight, from, ps, k);
 }
 
@@ -1750,7 +1755,7 @@ static void UpdateBackBufferSize() {
 	s_pictureWidth = s_backWidth;
 	s_pictureHeight = s_backHeight;
 	int scale = g_options.renderScale;
-	while (scale > 100 && ((unsigned long long)s_pictureWidth * scale / 100 > 16384 || (unsigned long long)s_pictureHeight * scale / 100 > 16384)) scale -= 25;
+	while (scale > 100 && ((unsigned long long)s_pictureWidth * scale / 100 > 16384 || (unsigned long long)s_pictureHeight * scale / 100 > 16384)) scale -= 100;
 	s_backWidth = s_pictureWidth * scale / 100;
 	s_backHeight = s_pictureHeight * scale / 100;
 }
@@ -1788,15 +1793,17 @@ void HostRemakeTargets() {
 }
 void HostSetVSync(bool on) { if (g_gpu) g_gpu->SetVSync(on); }
 bool HostHdrShown() { return s_hdr10; }
-// DLAA: NVIDIA's DLSS at the picture's own resolution, where the system (Windows) and the card have it.
-bool HostCanDlaa() { return g_gpu && g_gpu->CanAntiAlias(); }
+// DLAA: NVIDIA's DLSS at the picture's own resolution (Windows, an RTX card), MetalFX's on a Mac. It is not offered
+// for now, in the settings or the launcher, and jsrf.ini's dlaa=1 is MSAA: the picture is not good enough with it.
+// JSRF_DLAA=1 has it as it was, where the system and the card do.
+static bool DlaaOffered() {
+	static const bool offered = getenv("JSRF_DLAA") && atoi(getenv("JSRF_DLAA"));
+	return offered;
+}
+bool HostCanDlaa() { return DlaaOffered() && g_gpu && g_gpu->CanAntiAlias(); }
 static void UpdateDlaa() {
 	bool on = g_options.dlaa && HostCanDlaa();
-#ifdef __APPLE__
-	if (g_options.dlaa && !on) HostLog("anti-aliasing: MetalFX's temporal anti-aliasing is not available on this Mac");
-#else
-	if (g_options.dlaa && !on) HostLog("anti-aliasing: DLAA needs Windows and an NVIDIA RTX card");
-#endif
+	if (g_options.dlaa && !on) HostLog("anti-aliasing: DLAA is not offered for now: MSAA in its place");
 	s_dlaa = on;
 }
 int HostMaxSamples() { return g_gpu ? (int)g_gpu->Samples(8) : 8; }
@@ -3155,6 +3162,14 @@ static void EndScene() {
 	s_sceneOpen = false;
 	if (Dumping()) out("scene end (%s)", s_sceneDrawn ? "drawn" : "nothing drawn");
 	if (!s_sceneDrawn) {
+		s_sceneReset = true;
+		return;
+	}
+	// A scene that ends once the picture is at the size it is shown (ShowAtPictureSize: something of the world drawn
+	// after the overlay began) is not smoothed: its picture is not of the scene's size, nor of the depth's, and DLSS
+	// was made again for that size and again for the scene's the frame after, a hitch each time and, at a render
+	// scale of 400%, a lost device in the end.
+	if (s_shown.target == BackTarget()) {
 		s_sceneReset = true;
 		return;
 	}

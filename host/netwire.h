@@ -108,7 +108,18 @@ const int RACE_FIELD = 16, RIVALS_MOST = 28, LAPS_USUAL = 2, LAPS_MOST = 5;
 // 5: the player buys something with their cash (below): a is what kind of thing, b which.
 // 6: the player rammed another, victim, with a boost dash: who is knocked down in their own game, as the versus
 // game's is (the rammer's game pushes its player out of the other before the two overlap in the victim's).
-enum { ITEM_TAKEN = 1, ITEM_BLAST, ITEM_MINE, ITEM_TAGGED, ITEM_BUY, ITEM_RAM };
+// 7: the server's own doing, on an admin's word (server.cpp's Command), which it takes from no game and which comes
+// from no player's slot: a is what (ADMIN_, below), victim whom it is for (0: everyone in the place), at where.
+enum { ITEM_TAKEN = 1, ITEM_BLAST, ITEM_MINE, ITEM_TAGGED, ITEM_BUY, ITEM_RAM, ITEM_ADMIN };
+// What an admin does to the players of a place. A drop is pickups thrown out from a place, as an enemy's are, which
+// every game there has for its own player: a is ADMIN_DROP and the pickup's kind (a can, five cans, a red can of
+// health, a box of the versus games' items), b how many (DROP_MOST at the most), and with DROP_ROUND each game throws
+// them from where its own player is. A bomb goes off at the one it is for and a mine is laid at the place, as a
+// race's; a slap knocks them down as a boost dash does; a power is ten seconds of b (the versus items' invincibility,
+// or invisibility); a fill is all the cans and health they can have; a move puts them at the place.
+enum { ADMIN_DROP = 0, ADMIN_BOMB = 8, ADMIN_MINE, ADMIN_SLAP, ADMIN_POWER, ADMIN_FILL, ADMIN_MOVE };
+enum { DROP_CAN = 0, DROP_CANS = 1, DROP_HEALTH = 2, DROP_BOX = 5, DROP_MOST = 20, DROP_ROUND = 0x80 };
+enum { POWER_INVINCIBLE, POWER_INVISIBLE };
 struct Item { uint8_t kind, a, b, victim; float at[3]; };
 inline void PutItem(Writer & w, const Item & e) { w.u8(e.kind); w.u8(e.a); w.u8(e.b); w.u8(e.victim); w.bytes(e.at, sizeof e.at); }
 inline bool GetItem(Reader & r, Item & e) {
@@ -116,7 +127,7 @@ inline bool GetItem(Reader & r, Item & e) {
 	r.bytes(e.at, sizeof e.at);
 	for (float v : e.at)
 		if (!(v > -1e6f && v < 1e6f)) return false;
-	return r.ok && e.kind >= ITEM_TAKEN && e.kind <= ITEM_RAM && e.victim <= MOST_PLAYERS;
+	return r.ok && e.kind >= ITEM_TAKEN && e.kind <= ITEM_ADMIN && e.victim <= MOST_PLAYERS;
 }
 
 // When a state was made, on the clock of the game that hears it: its stamp and the least that any of its player's took
@@ -353,12 +364,20 @@ struct Account { uint32_t cash, characters; uint8_t tags[(BOARD_TAGS + 7) / 8]; 
 
 // Beat, Corn, Gum, Combo, Rhyth, Soda, Yoyo, NT-3000, Garam, Boogie, Cube, Love Shockers, Poison Jam, Noise Tank,
 // Immortals, Doom Riders, Rapid 99, Pots, Gouji, Roboy, Clutch, Jazz, A.KU.MU, Zero Beat: the GGs as they join in the
-// story, then the rival gangs, then those the story has last or the versus game alone. But the three who corner best,
-// whom those who run the game for time play: the Love Shockers and the Immortals are cheap, so that the best is not
-// for the rich alone, and Gum is the dearest of all
+// story, then the rival gangs, then those the story has last or the versus game alone. A price is for the look of
+// one more than for how they skate (the disc's numbers differ little: how fast they gather speed and turn, their
+// health, their cans): the GGs one begins the story with are cheap, the rare ones dear, and Gum and Pots the dearest of all.
+// The Love Shockers, who are the Immortals in every number, and Combo, who is Poison Jam in every number, cost one
+// race won: whoever is not in a gang has its own character's like
+// A gang's own character (Poison Jam, Noise Tank, Immortals) is its players' alone, for as long as they are in it:
+// nobody buys one (its price is 0), and one bought before that was so is no longer its buyer's (the server gave them
+// what they paid: GANG_PAID). The gang it is the own character of, or 0
+inline int GangOfCharacter(int character) { return character == 12 ? 1 : character == 14 ? 2 : character == 13 ? 3 : 0; }
+const uint32_t GANG_PAID[4] = { 0, 500, 150, 500 };   // by the gang: what its character cost while it was sold
 inline int CharacterPrice(int character) {
-	static const uint16_t price[CHARACTERS] = { 150, 100, 1750, 200, 200, 300, 150, 600, 250, 250, 350, 150, 500, 500,
-	                                            150, 500, 500, 750, 1500, 600, 350, 300, 1250, 1000 };
+	if (GangOfCharacter(character)) return 0;
+	static const uint16_t price[CHARACTERS] = { 100, 100, 2000, 50, 200, 200, 100, 1000, 200, 1000, 500, 50, 500, 500,
+	                                            150, 500, 500, 2000, 1000, 500, 200, 200, 1500, 1500 };
 	return character >= 0 && character < CHARACTERS ? price[character] : 0;
 }
 // The character a gang's players have from the start, who is the gang's own (Yoyo for one in no gang)
@@ -367,7 +386,7 @@ inline int GangCharacter(int gang) {
 	return gang >= 1 && gang <= GANGS ? own[gang] : YOYO;
 }
 inline bool OwnsCharacter(const Account & a, int character, int gang) {
-	return character == GangCharacter(gang) || (character >= 0 && character < CHARACTERS && (a.characters >> character & 1));
+	return character == GangCharacter(gang) || (character >= 0 && character < CHARACTERS && !GangOfCharacter(character) && (a.characters >> character & 1));
 }
 
 // A graffiti of the board, for a player of a gang: free when it is the gang's own; else by its size and how far down

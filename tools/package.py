@@ -11,7 +11,7 @@ in it: the player unpacks it, adds the disc image and plays, and installs nothin
                                               their names made @rpath ones and every file signed again (ad hoc)
 
 PATH is the hd folder of the game's redrawn pictures (the launcher's font among them). Each also has README.md and
-an empty custom/music. The Windows and Linux ones are made on Windows (the Linux build is made there, by build.py
+an empty mods/music. The Windows and Linux ones are made on Windows (the Linux build is made there, by build.py
 --target x86_64-linux-gnu), the macOS one on the Mac.
 """
 import argparse
@@ -32,7 +32,7 @@ DIST = PORT / 'dist'
 
 def common(folder, hd):
     shutil.copytree(hd, folder / 'hd', dirs_exist_ok=True)
-    (folder / 'custom/music').mkdir(parents=True, exist_ok=True)
+    (folder / 'mods/music').mkdir(parents=True, exist_ok=True)
     shutil.copy2(PORT / 'README.md', folder / 'README.md')
     # the Android app, for the launcher to put the player's game in (made on the Mac by tools/android.py)
     app = DIST / f'Jet2-v{VERSION}-android.apk'

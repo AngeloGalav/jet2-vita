@@ -7,17 +7,25 @@ tells the server what became of its own (host/netwire.h's Item), and does to its
 - a mine this player laid is laid in the others' games too, where it goes off under their own player as any mine;
 - a bomb or a mine of this player's that went off at another player goes off at that player in their game, wherever
   they are by then, and the game's own rules say what it does to them (nothing to one who is down or invincible). A
-  bot (tools/netbots.cpp) has no body to hit: a bomb goes off when it is close one, and the bot is told. */
+  bot (tools/netbots.cpp) has no body to hit: a bomb goes off when it is close one, and the bot is told.
+
+And what an admin of the world does to the players of a stage, any stage (netwire.h's ITEM_ADMIN, the server's own to
+send): pickups thrown out from a place as an enemy's are, a bomb at a player, a mine, a knock down, the versus items'
+powers, cans and health, a move to a place (Admin, below). */
 
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "CMission.hpp"
 #include "../Actor/CProjectile.hpp"
+#include "../Actor/ThrownPickup.hpp"
+#include "../Player/PlayerEffects.hpp"
 #include "../Event/Action.hpp"
 #include "../Player/CPlayer.hpp"
 
-enum { TAKEN = 1, BLAST, MINE, RAM = 6 };   // netwire.h's
+enum { TAKEN = 1, BLAST, MINE, RAM = 6, ADMIN };   // netwire.h's
+enum { ADMIN_DROP = 0, ADMIN_BOMB = 8, ADMIN_MINE, ADMIN_SLAP, ADMIN_POWER, ADMIN_FILL, ADMIN_MOVE, DROP_MOST = 20, DROP_ROUND = 0x80 };
+extern "C" int HostPlayerPlace(const float * at, int angleY);   // Player/CPlayer.cpp
 extern "C" void HostNetItemTaken(int list, int item);   // host/online.cpp, as the rest
 extern "C" void HostNetItemAt(int kind, const float at[3], int ghost);
 extern "C" int  HostNetItemNext(int * a, int * b, float at[3], int * mine);
@@ -113,6 +121,73 @@ BOOL NetItemRammed(CPlayer * player) {
 	return TRUE;
 }
 
+// What an admin of the world did (netwire.h's ADMIN_): what, how much, where, and whether it is for this game's player
+static void Admin(CMission * mission, CPlayer * me, int what, int b, const float at[3], BOOL mine) {
+	D3DVECTOR place = { at[0], at[1], at[2] }, none = { 0.0f, 0.0f, 0.0f };
+	if (what < ADMIN_BOMB) {
+		// pickups of the kind, thrown up and out to every side of the place (as SpawnPickupPair's two are), or of where
+		// this player is: they bounce twice and lie there until this game's player takes them
+		if (what != 0 && what != 1 && what != 2 && what != 5) return;
+		int n = b & 0x7F;
+		if (b & DROP_ROUND) place = me->position;
+		static UINT turn;
+		for (int i = 0; i < n && i < DROP_MOST; i++) {
+			float angle = (float)(turn++ % 16) * 0.3926991f + (float)i * 6.2831853f / (float)n, out = 0.25f + 0.1f * (float)(i % 4);
+			D3DVECTOR velocity = { sinf(angle) * out, 1.0f, cosf(angle) * out };
+			D3DVECTOR from = { place.x + velocity.x * 10.0f, place.y + 10.0f, place.z + velocity.z * 10.0f };
+			new CThrownPickup(mission, eACTID_NOTINDEXED, eACTFLAG_NONE, &from, &velocity, (DWORD)what);
+		}
+		HostLog("items: an admin drops %d pickups of kind %d at %.0f %.0f %.0f", n, what, place.x, place.y, place.z);
+		return;
+	}
+	switch (what) {
+	case ADMIN_BOMB: {   // the blast alone, at this player if it is theirs, where the other was if not
+		if (mine) place = me->position;
+		s_making = TRUE;
+		CProjectile * blast = new CFallingProjectile(mission, eACTID_NOTINDEXED, eACTFLAG_NONE, &place, &none);
+		s_making = FALSE;
+		blast->state = 1;
+		Keep(blast);
+		HostLog("items: an admin's bomb goes off%s", mine ? " at this player" : "");
+		break;
+	}
+	case ADMIN_MINE:
+		s_making = TRUE;
+		Keep(new CMine(mission, eACTID_NOTINDEXED, eACTFLAG_NONE, &place, &none));
+		s_making = FALSE;
+		HostLog("items: an admin's mine is laid at %.0f %.0f %.0f", at[0], at[1], at[2]);
+		break;
+	case ADMIN_SLAP:
+		if (!mine) break;
+		s_rammed = TRUE;
+		HostLog("items: an admin slapped this player");
+		break;
+	case ADMIN_POWER:   // as the versus item of it, used (CPlayer::useItem)
+		if (!mine) break;
+		me->powerupTimer = 600;
+		me->invincible = b == 0, me->invisible = b != 0;
+		if (b == 0) {
+			new CPickupEffect(me, eACTID_NOTINDEXED, eACTFLAG_NONE, 0x15, 0xB);
+			me->PlayInvincibleEnable();
+		} else me->PlayInvisibleEnable();
+		HostLog("items: an admin made this player %s", b == 0 ? "invincible" : "invisible");
+		break;
+	case ADMIN_FILL:
+		if (!mine) break;
+		me->setQuantities(me->cansMax, -1, -1);
+		me->stamina = me->staminaMax;
+		me->PlayCanPickup();
+		new CPickupEffect(me, eACTID_NOTINDEXED, eACTFLAG_NONE, 0x13, 0xB);
+		HostLog("items: an admin filled this player's cans and health");
+		break;
+	case ADMIN_MOVE:
+		if (!mine || me != (CPlayer *)g_lpActMan->GetAction(eACTID_PLAYER_MIN)) break;
+		HostPlayerPlace(at, (int)me->angleY);
+		HostLog("items: an admin moved this player to %.0f %.0f %.0f", at[0], at[1], at[2]);
+		break;
+	}
+}
+
 // What the others did, done here: each tick of a race (NetRaceGoes)
 void NetItemsTick(CPlayer * me) {
 	Test(me);
@@ -128,6 +203,10 @@ void NetItemsTick(CPlayer * me) {
 				s_rammedRival = NetRivalPlayer(mine - 2);
 				HostLog("items: the game's own racer %d was rammed", mine - 2);
 			}
+			continue;
+		}
+		if (kind == ADMIN) {
+			if (mission != NULL && NetDoorsInWorld()) Admin(mission, me, a, b, at, mine == 1);
 			continue;
 		}
 		if (mission == NULL || !NetDoorsInWorld() || (kind != TAKEN && !NetDoorsOnTrack())) continue;

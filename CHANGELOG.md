@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.9.11 (2026-12-19)
+
+- **Saves load again** on macOS, Linux and Android, where a save made in one session was not found in the next. Your save from an older version is found and kept.
+- **One save folder on every system:** `save/JSRFDATA.SAV`. Custom music is in `mods/music` and saved graffiti in `mods/graffiti`; what you had is moved for you.
+- **Sound effects are louder against the music**, as on an Xbox, and the whole mix has more headroom, so loud moments no longer press against the limiter. Turn your system's volume up a little.
+- **European discs:** the subtitles of the scenes keep time with the picture.
+- **Cutscene Bars:** a new setting in the launcher, to play the scenes without the black bars.
+- **Touch Controls** (Android): a new setting in the launcher, to keep them off the screen while a gamepad is connected.
+- **Xbox DSP:** a new setting in the launcher, 3D sound the way the Xbox did it.
+- The launcher says what each setting does, at the bottom, as you change it.
+- **Render Scale** above 100% is sharper: 200% was softer than it should be. It is 200%, 300% or 400% now.
+- DLAA is out of the settings for now.
+- A sound interface of many outputs gets stereo on Windows, where its side and rear outputs got sound nobody heard.
+- **Online:** characters have new prices, and a gang's own character is its gang's alone.
+
 ## v0.9.10 (2026-12-18)
 
 - **Sound Output:** a new setting, in the launcher and in Settings: Auto, Headphones, Stereo Speakers, 5.1 or 7.1. Auto goes by your sound device.

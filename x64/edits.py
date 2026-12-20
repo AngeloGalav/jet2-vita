@@ -690,6 +690,14 @@ HOOKS = {
     # What a test's script steps on (host/script.cpp, JSRF_SCRIPT): each of these screens says, every tick it reads the
     # pad, that it does and what is under its cursor. The save menu: its list of devices, of the three saves or the
     # Yes and No (cursor 0 is Yes), whether it saves or loads, and which of the three saves are used.
+    # The black bars of the event scenes and the talks are not drawn when the player has them off (jsrf.ini's bars=0,
+    # host/window.cpp): the scene is the whole picture, its subtitles over it.
+    'JSRF/Menu/ScreenBars.cpp': [
+        ('\t\tthis->child->SetScale(this->scale, 0);\n\t\tif (this->child->BeginBatch() >= 0) {',
+         '\t\tthis->child->SetScale(this->scale, 0);\n\t\tif (HostCutsceneBars() && this->child->BeginBatch() >= 0) {'),
+        ('void CScreenBars::DrawListDefault(unsigned phase) {',
+         'extern "C" int HostCutsceneBars(void);   // host/window.cpp\nvoid CScreenBars::DrawListDefault(unsigned phase) {'),
+    ],
     'JSRF/Menu/CSaveMenu.cpp': [
         ('''		if (this->inputEnabled_MAYBE) {
 			InputMenu();''', '''		if (this->inputEnabled_MAYBE) {

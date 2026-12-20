@@ -23,6 +23,7 @@ extern "C" int  HostNetCash(void);
 extern "C" int  HostNetOwnsCharacter(int character);
 extern "C" int  HostNetOwnsTag(int tag);
 extern "C" int  HostNetCharacterPrice(int character);
+extern "C" int  HostNetCharacterGang(int character);
 extern "C" int  HostNetTagPrice(int tag);
 extern "C" void HostNetBuy(int kind, int which);   // 0 a character, 1 a graffiti
 extern "C" int  HostNetState(void);
@@ -159,6 +160,7 @@ void NetGraffitiBuy(int tag) {
 BOOL NetCharacterTake(int character) {
 	if (HostNetState() != 3 || HostNetOwnsCharacter(character)) return TRUE;
 	static double asked;
+	if (HostNetCharacterGang(character) != 0) return FALSE;   // (another gang's own: not sold)
 	if (HostNetCash() >= HostNetCharacterPrice(character) && HostGameSeconds() - asked >= 1.0) {
 		asked = HostGameSeconds();
 		HostNetBuy(0, character);
@@ -179,6 +181,7 @@ void NetCharacterPrice(int character) {
 	char text[96];
 	int cash = HostNetCash(), price = HostNetCharacterPrice(character);
 	if (HostNetOwnsCharacter(character)) sprintf(text, "You have $$%d", cash);
+	else if (HostNetCharacterGang(character) != 0) sprintf(text, "Only for %s", HostGangName(HostNetCharacterGang(character), 1));
 	else if (cash >= price) sprintf(text, "$$%d: confirm to buy   (you have $$%d)", price, cash);
 	else sprintf(text, "Locked: $$%d   (you have $$%d)", price, cash);
 	drawText(320.0f - TextStringWidth(0.6f, text) * 0.5f, 444.0f, 1.1f, HostNetOwnsCharacter(character) ? 0xFFFFFFFF : 0xFFFFE040, 0.6f, 0.6f, text);

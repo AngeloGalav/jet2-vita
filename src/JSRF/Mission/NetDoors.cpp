@@ -171,6 +171,14 @@ static void ComeIn(Coordinates & place, int door, float from, float to) {
 void NetDoorsMission(MissionBin * bin, UINT missionId) {
 	if (bin == NULL || !Online()) return;
 	int arena = ArenaOf(missionId);
+	if (arena < 0 && missionId >> 16 == CHAPTER) {
+		// A stage of the world has no items of its own: a box of them is an admin's to drop there (NetItems.cpp), and
+		// with no weights every one held Invincibility (CPlayer::rollVsItem). The world's are the items that are
+		// one's own business, as a bomb or a mine is nobody else's off a track: invincibility, invisibility, a can
+		// and twenty cans, whatever the place
+		static const BYTE items[8] = { 0, 30, 0, 0, 0, 30, 10, 30 };
+		for (int place = 0; place < 4; place++) memcpy(bin->playerItemWeights + place * 8, items, sizeof items);
+	}
 	if (arena >= 0) {
 		// (an arena's own: the mission left and the one gone to are both there for a moment)
 		static Cmd starts[ARENAS][64], listens[ARENAS][1], blocks[ARENAS][1];

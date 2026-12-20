@@ -56,6 +56,7 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
     private float moveX, moveY, moveToX, moveToY, lookX, lookY;
     private int padBits;
     private boolean moving, shown = true, chatDown, startHeld;
+    private boolean pad, always = true;   // a gamepad is connected; a touch brings the controls back all the same (jsrf.ini's touch)
 
     public TouchPad(Context context) {
         super(context);
@@ -64,6 +65,15 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
         paint.setTypeface(Typeface.DEFAULT_BOLD);
         paint.setTextAlign(Paint.Align.CENTER);
         setFocusable(false);
+        // the launcher's Touch Controls: touch=0, and the controls stay away while a gamepad is connected
+        java.io.File home = context.getExternalFilesDir(null);
+        if (home == null) home = context.getFilesDir();
+        try (java.io.BufferedReader ini = new java.io.BufferedReader(new java.io.FileReader(new java.io.File(home, "jsrf.ini")))) {
+            for (String line; (line = ini.readLine()) != null;)
+                if (line.trim().equals("touch=0")) always = false;
+        } catch (Exception e) {
+            // (no settings yet)
+        }
     }
 
     @Override
@@ -84,7 +94,7 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
     @Override public void onInputDeviceChanged(int id) { lookForPads(); }
 
     private void lookForPads() {
-        boolean pad = false;
+        pad = false;
         for (int id : InputDevice.getDeviceIds()) {
             InputDevice device = InputDevice.getDevice(id);
             pad |= device != null && !device.isVirtual() && device.isExternal() && (device.getSources() & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD;
@@ -172,6 +182,7 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
         int source = event.getSource();
         if ((source & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) return false;   // (SDL's, for mouse look)
         if (!shown) {
+            if (!always && pad) return true;   // (not the mouse's either)
             shown = true;   // a pad is plugged in, and the screen is touched all the same
             invalidate();
         }
