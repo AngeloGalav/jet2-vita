@@ -6,9 +6,10 @@ in it: the player unpacks it, adds the disc image and plays, and installs nothin
                                               libdxcompiler.so beside it (both look beside themselves first),
                                               SDL3 the portable one tools/sdl3_linux.py builds; refused unless every
                                               file runs on glibc 2.38 and links only what every system has
-  python3 tools/package.py macos --hd PATH    dist/Jet2-vV-macos.tar.gz: Jet2.app (the launcher, the game), and the
-                                              libraries Homebrew gave the build (SDL3, libcrypto), libdxcompiler.dylib,
-                                              their names made @rpath ones and every file signed again (ad hoc)
+  python3 tools/package.py macos --hd PATH    dist/Jet2-vV-macos.tar.gz: Jet2.app (the launcher, the game), SDL3 and
+                                              libdxcompiler.dylib, their names made @rpath ones and every file
+                                              signed again (ad hoc); refused unless every file runs on tools/fetch.py's
+                                              DEPLOYMENT of macOS
 
 PATH is the hd folder of the game's redrawn pictures (the launcher's font among them). Each also has README.md and
 an empty mods/music. The Windows and Linux ones are made on Windows (the Linux build is made there, by build.py
@@ -24,6 +25,10 @@ import sys
 import tarfile
 import zipfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fetch   # noqa: E402
+import sdl3   # noqa: E402
 
 PORT = Path(__file__).resolve().parent.parent
 VERSION = (PORT / 'VERSION').read_text().strip()
@@ -54,7 +59,8 @@ def windows(hd):
     folder = fresh(name)
     shutil.copy2(PORT / 'Jet2.exe', folder / 'Jet2.exe')
     shutil.copy2(PORT / 'launcher.exe', folder / 'launcher.exe')
-    for dll in ('dxcompiler.dll', 'dxil.dll', 'nvngx_dlss.dll'):
+    shutil.copy2(PORT / 'SDL3.dll', folder / 'SDL3.dll')
+    for dll in ('dxcompiler.dll', 'dxil.dll'):
         if (PORT / dll).exists():
             shutil.copy2(PORT / dll, folder / dll)
     common(folder, hd)
@@ -81,8 +87,8 @@ def linux(hd):
     # ALSA, libdecor and a dozen more outright, and will not load where any one is missing (libXss on a stock Ubuntu
     # desktop); SDL's own loads each of them when it is there, and links nothing but the C library
     sdl = PORT / '.local/sdl3-linux/libSDL3.so.0'
-    if not sdl.exists():
-        sys.exit(f'no {sdl.relative_to(PORT)}: build it on Linux with tools/sdl3_linux.py')
+    if not sdl.exists() or not sdl3.current(sdl.parent):
+        sys.exit(f'no {sdl.relative_to(PORT)} of SDL {sdl3.VERSION}: build it on Linux with tools/sdl3_linux.py')
     shutil.copy2(sdl.resolve(), folder / 'libSDL3.so.0')
     portable(folder)
     common(folder, hd)
@@ -100,9 +106,9 @@ def linux(hd):
 
 
 # What a Linux release may link outside its own folder: the C library, and what every desktop and SteamOS has
-# (libstdc++ and zlib for libdxcompiler.so, the Vulkan loader with the GPU's driver, OpenSSL 3 for online)
+# (libstdc++ and zlib for libdxcompiler.so, the Vulkan loader with the GPU's driver)
 SYSTEM_LIBRARIES = {'libc.so.6', 'libm.so.6', 'libdl.so.2', 'libpthread.so.0', 'librt.so.1', 'ld-linux-x86-64.so.2',
-                    'libgcc_s.so.1', 'libstdc++.so.6', 'libz.so.1', 'libvulkan.so.1', 'libssl.so.3', 'libcrypto.so.3'}
+                    'libgcc_s.so.1', 'libstdc++.so.6', 'libz.so.1', 'libvulkan.so.1'}
 GLIBC_FLOOR = (2, 38)   # Ubuntu 24.04, Debian 13, Fedora 39, SteamOS: build.py's host/posix/glibc_compat.h keeps to it
 
 
@@ -170,13 +176,18 @@ def run(*args):
 
 
 def libraries(binary):
-    """Homebrew's libraries a Mach-O file links: (the name it has of each, the file)"""
+    """The libraries a Mach-O file links that are not macOS's: (the name it has of each, the file)"""
     found = []
     for line in run('otool', '-L', str(binary)).splitlines()[1:]:
         path = line.strip().split(' (')[0]
-        if path.startswith('/opt/homebrew/'):
+        if not path.startswith(('/usr/lib/', '/System/', '@')):
             found.append((path, Path(path).resolve()))
     return found
+
+
+def made_for(binary):
+    """The oldest macOS a Mach-O file says it runs on."""
+    return tuple(int(n) for n in re.search(r'minos (\d+)\.(\d+)', run('vtool', '-show-build', str(binary))).groups())
 
 
 def macos(hd):
@@ -192,7 +203,7 @@ def macos(hd):
     shutil.copy2(PORT / 'launcher', mac / 'launcher')
     shutil.copy2(PORT / 'libdxcompiler.dylib', mac / 'libdxcompiler.dylib')
     programs = [mac / 'Jet2', mac / 'launcher']
-    # every Homebrew library they link, and those those link, beside Jet2, each by its @rpath name
+    # every library they link that is not macOS's, and those those link, beside Jet2, each by its @rpath name
     todo, have = list(programs), {}
     while todo:
         binary = todo.pop()
@@ -205,11 +216,10 @@ def macos(hd):
                 run('install_name_tool', '-id', f'@rpath/{base}', str(have[base]))
                 todo.append(have[base])
             run('install_name_tool', '-change', path, f'@rpath/{base}', str(binary))
-    for binary in [*programs, *have.values()]:
-        rpaths = re.findall(r'cmd LC_RPATH\n\s+cmdsize \d+\n\s+path (\S+)', run('otool', '-l', str(binary)))
-        for rpath in rpaths:
-            if rpath.startswith('/opt/homebrew'):
-                run('install_name_tool', '-delete_rpath', rpath, str(binary))
+    floor = tuple(int(n) for n in fetch.DEPLOYMENT.split('.'))
+    newer = [f'{b.name} (macOS {".".join(map(str, made_for(b)))})' for b in [*programs, *have.values(), mac / 'libdxcompiler.dylib'] if made_for(b) > floor]
+    if newer:
+        sys.exit(f'not for macOS {fetch.DEPLOYMENT}: ' + ', '.join(newer))
     # each finds them beside itself
     for program in programs:
         if 'path @executable_path ' not in run('otool', '-l', str(program)):
@@ -219,6 +229,7 @@ def macos(hd):
             run('install_name_tool', '-add_rpath', '@loader_path', str(lib))
     (app / 'Resources').mkdir()
     shutil.copy2(PORT / 'art/jet2.icns', app / 'Resources/jet2.icns')
+    number = re.match(r'[\d.]+', VERSION).group(0)
     (app / 'Info.plist').write_text(f'''<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -229,9 +240,9 @@ def macos(hd):
 	<key>CFBundleName</key><string>Jet2</string>
 	<key>CFBundleDisplayName</key><string>Jet2</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>{re.match(r"[\d.]+", VERSION).group(0)}</string>
+	<key>CFBundleShortVersionString</key><string>{number}</string>
 	<key>CFBundleVersion</key><string>{VERSION}</string>
-	<key>LSMinimumSystemVersion</key><string>27.0</string>
+	<key>LSMinimumSystemVersion</key><string>{fetch.DEPLOYMENT}</string>
 	<key>LSApplicationCategoryType</key><string>public.app-category.action-games</string>
 	<key>LSSupportsGameMode</key><true/>
 	<key>GCSupportsGameMode</key><true/>

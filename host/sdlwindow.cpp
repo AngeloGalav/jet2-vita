@@ -1,14 +1,14 @@
-// The game's window on the systems that are not Windows: SDL's. What the window is for every system, the settings and
-// what the game asks of them, is host/window.cpp; this is what that file has Windows do itself: the window and its
-// icon, its size in fullscreen and out of it, the events, and the keys, the mouse and the clipboard that the host's
-// other units ask Windows for (winuser.h).
+// The game's window, SDL's on every system: the window and its icon, its size in fullscreen and out of it, the events,
+// the keys and the mouse. What the window is for, the settings and what the game asks of them, is host/window.cpp.
 //
 // SDL's video and events belong to one thread, the one that makes the window: the game's. Everything here is called
-// on it. Sizes are in pixels to the host, as on Windows; SDL counts a window's in the desktop's own units, which on a
-// scaled desktop are larger than a pixel (the window's pixel density is how many pixels each is).
+// on it. Sizes are in pixels to the host; SDL counts a window's in the desktop's own units, which on a scaled desktop
+// are larger than a pixel on some systems (the window's pixel density is how many pixels each is).
 #include <SDL3/SDL.h>
 #include <windows.h>
+#ifndef _WIN32
 #include <winuser.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <string>
@@ -18,14 +18,16 @@
 #include "host.h"
 #include "icon.h"
 #include "sdlkeys.h"
+#include "pads.h"
 #ifdef __APPLE__
 // (the Objective-C runtime's own two, declared here: its headers' BOOL is not windows.h's)
 extern "C" void * sel_registerName(const char * name);
 extern "C" void objc_msgSend(void);
 #endif
 
-extern "C" int HostNetKey(unsigned message, unsigned long long key);  // host/net.cpp: the chat's keys
+extern "C" int HostNetKey(unsigned message, unsigned long long key);  // host/online.cpp: the chat's keys
 extern "C" int HostNetTyping(void);                                    // host/online.cpp: a line is being typed
+extern "C" void HostNetChatScroll(float rows);
 void HostReadOptions();                                               // host/window.cpp
 void HostFitWindow();
 void HostMouseMoved(int x, int y);
@@ -33,10 +35,7 @@ bool HostMouseLook();
 
 #ifdef __ANDROID__
 extern std::atomic<bool> g_surfaceNew;   // host/gpu_vulkan.cpp
-void HostErrorBox(const char * text) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Jet2", text, (SDL_Window *)g_window); }
 #endif
-
-static SDL_Window * Window() { return (SDL_Window *)g_window; }
 
 // SDL's video, started by whichever asks for the monitor or the window first
 static void Start() {
@@ -68,7 +67,7 @@ static void Start() {
 // The monitor the game's window is on (the primary one before there is a window).
 static SDL_DisplayID Display() {
 	Start();
-	SDL_DisplayID display = g_window ? SDL_GetDisplayForWindow(Window()) : 0;
+	SDL_DisplayID display = g_window ? SDL_GetDisplayForWindow(g_window) : 0;
 	return display ? display : SDL_GetPrimaryDisplay();
 }
 
@@ -133,7 +132,7 @@ bool HostWindowRoom(int & width, int & height) {
 	SDL_Rect usable;
 	if (!SDL_GetDisplayUsableBounds(display, &usable)) return false;
 	int top = 0, left = 0, bottom = 0, right = 0;
-	if (g_window) SDL_GetWindowBordersSize(Window(), &top, &left, &bottom, &right);
+	if (g_window) SDL_GetWindowBordersSize(g_window, &top, &left, &bottom, &right);
 	float density = Density(display);
 	width = (int)((usable.w - left - right) * density);
 	height = (int)((usable.h - top - bottom) * density);
@@ -141,7 +140,7 @@ bool HostWindowRoom(int & width, int & height) {
 }
 
 // ---- the keys ------------------------------------------------------------------------------------------------------
-// A key is Windows' number to the host (host/posix/sdlkeys.h has the two numbers of each).
+// A key is Windows' number to the host (host/sdlkeys.h has the two numbers of each).
 
 // The keyboard and the mouse as they are now, read from the system once a millisecond at most: SDL has them as of its
 // events, which HostPumpMessages takes once a frame, and the game reads its keys every tick.
@@ -153,7 +152,7 @@ static void Refresh() {
 	SDL_PumpEvents();
 }
 
-static bool Down(int key) {
+bool HostKeyDown(int key) {
 	if (!g_window) return false;
 	Refresh();
 	if (key >= VK_LBUTTON && key <= VK_XBUTTON2) {
@@ -172,12 +171,16 @@ static bool Down(int key) {
 	return false;
 }
 
-SHORT GetAsyncKeyState(int key) { return Down(key) ? (SHORT)0x8000 : 0; }
-SHORT GetKeyState(int key) { return Down(key) ? (SHORT)0x8000 : 0; }
+bool HostWindowFront() { return !HostBackground() && g_window && SDL_GetKeyboardFocus() == g_window; }
 
-HWND GetForegroundWindow(void) { return g_window && SDL_GetKeyboardFocus() == Window() ? g_window : nullptr; }
+void HostWindowTitle(const char * text) {
+	if (g_window) SDL_SetWindowTitle(g_window, text);
+}
 
-BOOL SetWindowTextA(HWND window, const char * text) { return window && SDL_SetWindowTitle((SDL_Window *)window, text); }
+// (not in the background: tests)
+void HostErrorBox(const char * text) {
+	if (!HostBackground()) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Jet2", text, g_window);
+}
 
 // A key's name for a hint on the screen (host/input.cpp), as the keyboard's layout has it; false when it has none
 bool HostKeyName(int key, char * name, int size) {
@@ -189,39 +192,25 @@ bool HostKeyName(int key, char * name, int size) {
 	return true;
 }
 
-// ---- the mouse and the clipboard -----------------------------------------------------------------------------------
+// ---- the mouse -------------------------------------------------------------------------------------------------
 
 // Whether the pointer is over the picture: not the window's title or its edge, nor another window
-bool HostPointerInWindow() { return g_window && SDL_GetMouseFocus() == Window(); }
+bool HostPointerInWindow() { return g_window && SDL_GetMouseFocus() == g_window; }
 
 // Mouse look's hold of the pointer (host/input.cpp): hidden and kept in the window, where the mouse's own motion
 // comes (not the pointer's, which stops at the screen's edge), or let go
 void HostMouseHold(bool hold) {
 	if (HostBackground()) return;   // (a test never holds the pointer)
-	if (g_window && SDL_GetWindowRelativeMouseMode(Window()) != hold) SDL_SetWindowRelativeMouseMode(Window(), hold);
+	if (g_window && SDL_GetWindowRelativeMouseMode(g_window) != hold) SDL_SetWindowRelativeMouseMode(g_window, hold);
 }
-
-std::string HostClipboardGet() {
-	std::string text;
-	if (char * held = SDL_GetClipboardText()) {
-		text = held;
-		SDL_free(held);
-	}
-	return text;
-}
-
-void HostClipboardSet(const char * text) { SDL_SetClipboardText(text); }
 
 // Whether the display the window is on shows HDR now, and the brightest it shows, in nits: SDL has it as a factor of
 // the white of the desktop, and that white as a factor of 80 nits.
-bool gpu::DisplayHdr(HWND window, float * peak) {
-	SDL_Window * w = (SDL_Window *)window;
-	if (!w || !SDL_GetBooleanProperty(SDL_GetDisplayProperties(SDL_GetDisplayForWindow(w)), SDL_PROP_DISPLAY_HDR_ENABLED_BOOLEAN, false))
-		return false;
-	SDL_PropertiesID properties = SDL_GetWindowProperties(w);
+bool gpu::DisplayHdr(SDL_Window * window, float * peak) {
+	SDL_PropertiesID properties = SDL_GetWindowProperties(window);
+	if (!SDL_GetBooleanProperty(properties, SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN, false)) return false;
 	float white = SDL_GetFloatProperty(properties, SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT, 1.0f);
-	float headroom = SDL_GetFloatProperty(properties, SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT, 1.0f);
-	if (peak && headroom > 1.0f) *peak = 80.0f * white * headroom;
+	if (peak) *peak = 80.0f * white * SDL_GetFloatProperty(properties, SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT, 1.0f);
 	return true;
 }
 
@@ -230,6 +219,13 @@ bool gpu::DisplayHdr(HWND window, float * peak) {
 void HostResizeWindow();
 
 void HostCreateWindow() {
+#ifdef _WIN32
+	// Windows 11 puts a process whose window is behind others or minimised in its efficiency mode (slow cores, low
+	// clocks, a coarse timer): the game's sound and frames fell behind after an Alt+Tab. It is told not to.
+	PROCESS_POWER_THROTTLING_STATE throttling = { PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+		PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, 0 };
+	SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &throttling, sizeof throttling);
+#endif
 	Start();
 	HostReadOptions();
 	HostFitWindow();
@@ -243,14 +239,24 @@ void HostCreateWindow() {
 	const SDL_WindowFlags background = HostBackground() ? SDL_WINDOW_NOT_FOCUSABLE : 0;
 	g_window = SDL_CreateWindow("Jet2", 640, 480, api | background | SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 	if (!g_window) HostFatal("SDL made no window: %s", SDL_GetError());
-	SetWindowIcon(Window());
+	SetWindowIcon(g_window);
+	if (const SDL_DisplayMode * mode = SDL_GetDesktopDisplayMode(Display())) {
+		int width, height, displays = 0;
+		HostMonitorSize(width, height);
+		SDL_free(SDL_GetDisplays(&displays));
+		HostLog("the display: %dx%d at %.0f Hz, %d monitors", width, height, mode->refresh_rate, displays);
+	}
 	HostResizeWindow();
-	SDL_ShowWindow(Window());
-	SDL_SyncWindow(Window());
-#ifdef __APPLE__
-	// and it goes behind every other window, as the Windows host's does (orderBack:)
+	SDL_ShowWindow(g_window);
+	SDL_SyncWindow(g_window);
+	// and it goes behind every other window
+#ifdef _WIN32
 	if (HostBackground())
-		if (void * window = SDL_GetPointerProperty(SDL_GetWindowProperties(Window()), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr))
+		SetWindowPos((HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(g_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr), HWND_BOTTOM,
+		             0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+#elif defined(__APPLE__)
+	if (HostBackground())
+		if (void * window = SDL_GetPointerProperty(SDL_GetWindowProperties(g_window), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr))
 			((void (*)(void *, void *, void *))objc_msgSend)(window, sel_registerName("orderBack:"), nullptr);
 #endif
 }
@@ -263,8 +269,8 @@ void HostResizeWindow() {
 	g_options.fullscreen = true;   // an app has the whole screen
 #endif
 	HostFitWindow();
-	SDL_Window * window = Window();
-	if (g_options.fullscreen) {
+	SDL_Window * window = g_window;
+	if (g_options.fullscreen && !HostBackground()) {
 		SDL_SetWindowFullscreen(window, true);
 	} else {
 		SDL_DisplayID display = Display();
@@ -326,6 +332,22 @@ static void Text(const char * text) {
 	}
 }
 
+// A test's key and wheel (host/script.cpp), as the system's would come
+void HostTestKey(int key) {
+	SDL_Event event = {};
+	event.type = SDL_EVENT_KEY_DOWN;
+	event.key.scancode = ScancodeOf(key);
+	event.key.key = SDL_GetKeyFromScancode(event.key.scancode, SDL_KMOD_NONE, false);
+	event.key.down = true;
+	SDL_PushEvent(&event);
+}
+void HostTestWheel(float notches) {
+	SDL_Event event = {};
+	event.type = SDL_EVENT_MOUSE_WHEEL;
+	event.wheel.y = notches;
+	SDL_PushEvent(&event);
+}
+
 void HostPumpMessages() {
 	SDL_Event event;
 	while (SDL_PollEvent(&event)) {
@@ -347,6 +369,9 @@ void HostPumpMessages() {
 			if (x || y) HostMouseMoved(x, y);
 			break;
 		}
+		case SDL_EVENT_MOUSE_WHEEL:
+			HostNetChatScroll(event.wheel.y * 3.0f);   // (three rows a notch; up is to the older lines)
+			break;
 		case SDL_EVENT_KEY_DOWN:
 			KeyDown(event.key);
 			break;
@@ -355,14 +380,18 @@ void HostPumpMessages() {
 			break;
 		}
 	}
+#ifdef __ANDROID__
+	// a finger scrolls the chat while a line of it is typed (the chat's rows are 17 of the picture's 480)
+	HostNetChatScroll(pads::Dragged(HostNetTyping() != 0) * 480.0f / 17.0f);
+#endif
 	// characters are asked of the system only while a line is typed: with them on, macOS holds a key to offer its
 	// accents (W held to skate brings the picker up, and the game stalls under it)
 	static int typed = 0;
 	int type = HostNetTyping() != 0 && !HostBackground();
 	if (type != typed) {
 		typed = type;
-		if (type) SDL_StartTextInput(Window());
-		else SDL_StopTextInput(Window());
+		if (type) SDL_StartTextInput(g_window);
+		else SDL_StopTextInput(g_window);
 	}
 	// no pointer over the picture in fullscreen, nor with mouse look
 	static int hidden = -1;

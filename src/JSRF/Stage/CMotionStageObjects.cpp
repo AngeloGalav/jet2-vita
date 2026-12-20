@@ -18,8 +18,11 @@ and 0x000B2270 (kind 0), 0x00011C80 (kind 1, Nop1Arg) and 0x000B2B60 (kind 2) at
 // The flags the draw list sets (drawn, visible) are read as "drawn in the last 60 Hz frame": the draws of a frame set
 // bit 0, the frame's last Exec1 moves it to bit 1, where the ticks after the frame's first read it. A tick that is
 // not drawn therefore takes nothing away, and at 60 Hz a flag is what it was.
+// (In a race session, host/online.cpp, everything is as if drawn: what a racer meets is not for one machine's camera
+// to say, when every machine has to have the same race.)
+extern "C" int HostRaceBegun(void);
 static inline BOOL Seen(int flag) {
-	return (flag & (g_frame ? 1 : 2)) != 0;
+	return HostRaceBegun() || (flag & (g_frame ? 1 : 2)) != 0;
 }
 
 static inline void SeenFrameEnd(int * flag) {

@@ -26,6 +26,8 @@
 //                                                      of it: say /who); the lines that are up there are the screens
 //                                                      "chat TEXT", one each: wait chat "3 of 64 here"
 //                                                      (and "announce TEXT", an admin's that is written large)
+//   key NAME                                           a key of the keyboard, for the chat: t enter esc up down
+//   wheel NOTCHES                                      the mouse's wheel, up positive
 //   shot                                               a screenshot of the next frame (shotNNN.bmp)
 //   log TEXT
 //   exit                                               the run ends, exit code 0
@@ -58,8 +60,17 @@ extern "C" int HostTalkInside(int n, const float * point);
 extern "C" int HostTalkOffered(void);
 extern "C" void HostNetCancel(void);
 extern "C" int HostNetSay(const char * text);   // host/online.cpp
+void HostTestKey(int key);                      // host/sdlwindow.cpp
+void HostTestWheel(float notches);
 
 namespace {
+
+int KeyOf(const std::string & name) {
+	static const struct { const char * name; int key; } keys[] = { { "t", 'T' }, { "enter", VK_RETURN }, { "esc", VK_ESCAPE }, { "up", VK_UP }, { "down", VK_DOWN } };
+	for (auto & k : keys)
+		if (name == k.name) return k.key;
+	return 0;
+}
 
 struct Step {
 	int line;
@@ -168,6 +179,8 @@ void Read() {
 			for (int i = 0; good && t.size() == 5 && i < 3; i++) step.at[i] = (float)atof(t[1 + i].c_str());
 			if (good) step.distance = (float)atof(t.back().c_str());
 		} else if (step.verb == "say") good = step.text.size() > 4;
+		else if (step.verb == "key") good = t.size() == 2 && KeyOf(t[1]) != 0, step.button = good ? t[1] : "";
+		else if (step.verb == "wheel") good = t.size() == 2, step.distance = good ? (float)atof(t[1].c_str()) : 0;
 		else if (step.verb != "where" && step.verb != "shot" && step.verb != "log" && step.verb != "exit") good = false;
 		if (!good) {
 			HostLog("script: line %d is not a step: %s", number, step.text.c_str());
@@ -375,6 +388,11 @@ void HostScriptTick() {
 				HostLog("script %d: %s: not online in 30 s, or no line of chat. On screen: %s", step.line, step.text.c_str(), Shown().c_str());
 				End(4, "script: nobody to say it to");
 			}
+		} else if (step.verb == "key" || step.verb == "wheel") {
+			HostLog("script %d: %s", step.line, step.text.c_str());
+			if (step.verb == "key") HostTestKey(KeyOf(step.button));
+			else HostTestWheel(step.distance);
+			done = true;
 		} else if (step.verb == "shot") {
 			HostShotNow();
 			done = true;

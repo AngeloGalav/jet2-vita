@@ -7,6 +7,7 @@
 // session's key (XChaCha20-Poly1305, host/monocypher.cpp), numbered, and dropped unless it opens, which nobody but
 // the two ends can make it do. The key comes of an exchange (X25519) between the game's key for this session and two
 // of the server's: the one it keeps for good, which a game may check, and one made for the session.
+#include <map>
 #include <stdint.h>
 #include <string.h>
 #include <string>
@@ -29,6 +30,7 @@ enum Type : uint8_t {
 	ITEMS,
 	GUESTS,
 	LINK, SAVE,                                            // (0.9.16: a server before it drops them unread)
+	RACEPAD, RACEPADS,                                     // (a race session, below: likewise)
 	TYPES
 };
 inline bool Sealed(int type) { return type >= JOIN && type < TYPES; }
@@ -58,6 +60,26 @@ inline std::string LinkCode(const std::string & typed) {
 		if (c >= '0' && c <= '9') code += c;
 	return code;
 }
+
+// ---- a race session ----
+// A race whose racers are the same in every racer's game: each game has all of them as players of its own, every one
+// given the same input in the same tick, so that what one does to another (a ram, a bomb, a pickup taken first) is
+// what happened in every game, not what one game says of it. The server names the racers in an order (their slots)
+// and the tick it is, at RACE_RATE a second from a moment early in the count (tick 0, where every game begins the
+// race anew) to the tick the race begins at; it keeps what every racer did in each tick and gives each game what it
+// has not got. A game tells its own racer's (RACEPAD: the event, its tick, how far it has each racer's, and its own
+// from where the server has them) and is answered at once (RACEPADS: the event, the server's tick, the tick the race
+// begins at, the racers, how far the server has that game's own, then of each racer a run of ticks from where the
+// game has them). A run is ticks of the same RacePad as one entry, as host/net.cpp's.
+//
+// A RacePad is what a player's pad comes to once their own camera has been reckoned with: the way the stick points
+// in the world and how far, the buttons as the game's players have them, the lock-on's press, the right stick.
+const int RACE_RATE = 120, RACE_MOST = 10, RACE_ZERO_MS = 1500;
+const int RACE_LATE = 30;   // the ticks after its own a pad may come to the server in: later, the server has filled it
+// (a quarter of a second: a pad is told RACE_DELAY ticks before its tick, so a game whose packets take longer than
+// that and a little to reach the server is the one that is late)
+struct RacePad { uint16_t angle, magnitude; uint8_t buttons, flags; int8_t rightX, rightY; };
+inline bool SamePad(const RacePad & a, const RacePad & b) { return !memcmp(&a, &b, sizeof a); }
 
 // ---- reading and writing a body ----
 struct Writer {
@@ -100,6 +122,56 @@ struct Reader {
 	}
 };
 
+// A racer's pads from a tick on (a race session, above): up to `most` runs of them, as many as the body has room for.
+// The tick after the last that was put
+template <class Pads> inline uint32_t PutPads(Writer & w, const Pads & pads, uint32_t first, uint32_t from, int most) {
+	w.u32(from);
+	size_t runsAt = w.size;
+	w.u8(0);
+	int runs = 0;
+	uint32_t to = first + (uint32_t)pads.size(), t = from < first ? first : from;
+	while (t < to && runs < most && w.room() >= 1 + sizeof(RacePad) + 16) {
+		const RacePad & pad = pads[t - first];
+		uint32_t n = 1;
+		while (t + n < to && n < 255 && SamePad(pads[t + n - first], pad)) n++;
+		w.u8((uint8_t)n);
+		w.bytes(&pad, sizeof pad);
+		runs++;
+		t += n;
+	}
+	if (runsAt < w.size) w.data[runsAt] = (uint8_t)runs;
+	return t;
+}
+// And taken: those that follow what is there are added (first + size is the next tick wanted), and those further on
+// are kept (`ahead`: packets come out of order) until what is between has come. False if it was cut short
+template <class Pads, class Ahead> inline bool GetPads(Reader & r, Pads & pads, uint32_t first, bool wanted, Ahead & ahead) {
+	uint32_t from = r.u32();
+	int runs = r.u8();
+	for (int j = 0; j < runs && r.ok; j++) {
+		int n = r.u8();
+		RacePad pad;
+		r.bytes(&pad, sizeof pad);
+		if (!r.ok) return false;
+		for (int k = 0; k < n; k++, from++) {
+			if (!wanted) continue;
+			uint32_t next = first + (uint32_t)pads.size();
+			if (from == next) pads.push_back(pad);
+			else if (from > next && from - next < 1024 && ahead.size() < 4096) ahead[from] = pad;
+		}
+	}
+	for (;;) {
+		auto it = ahead.find(first + (uint32_t)pads.size());
+		if (it == ahead.end()) break;
+		pads.push_back(it->second);
+		ahead.erase(it);
+	}
+	while (!ahead.empty() && ahead.begin()->first < first + (uint32_t)pads.size()) ahead.erase(ahead.begin());
+	return r.ok;
+}
+// A packet has the pads the other side was not sent yet and RACE_AGAIN ticks before them again, for those that were
+// lost; every RACE_WHOLE-th has them from where the other side says it has them, for what is still missing then
+const int RACE_AGAIN = 3, RACE_WHOLE = 12;
+
 // ---- text: names and lines of chat ----
 // Printable ASCII only ('$' begins a code of the game's own text), no space at either end, of the length allowed
 #undef NAME_MAX   // (<limits.h> has one on POSIX systems)
@@ -114,17 +186,14 @@ inline bool PlainText(const std::string & text, size_t most, bool dollars = fals
 
 // ---- a player as the others see them ----
 // What one game tells the others of its player (src/JSRF/Player/NetGhost.cpp has the same)
-// The game's own racers in a race of the online world. A race has RACE_FILL racers at the least: where
-// fewer players are in it the rest are the game's own (if the track has a route for them), and where as many or more are, it has none: the server names one racer's game their host, which makes them as
-// the versus race does, players of the game's own that skate the track's route, and tells the server of each as it tells
-// of its own player (GUESTS: how many are in the packet, then of each its number, its state, the lap, the section and
-// its time once done). The server gives each a slot, and to all the others they are players like any. The host is the racer whose
-// answers come back soonest; when it leaves, the next one takes them on from where they were.
-// No more players than RACE_FIELD can join one. /race takes how many laps it is (/race 5, /race chuo 5): LAPS_USUAL
-// where it is not said, LAPS_MOST at the most, and one on a track that does not come round.
-// The game has 28 places for players beside its own four, which the game's own racers and the other
-// players of a host's game share.
-const int RACE_FIELD = 16, RACE_FILL = 4, RIVALS_MOST = 28, LAPS_USUAL = 2, LAPS_MOST = 5;
+// The game's own racers in a race of the online world. A race has RACE_FILL racers at the least: where fewer players
+// are in it the rest are the game's own (if the track has a route for them). Each is a racer of the race's one game in
+// every racer's machine, as a player's is, which the game's computer skates there; the server gives each a slot and a
+// name, and every racer's game tells it of them (GUESTS: how many are in the packet, then of each its number, the lap,
+// the section and its time once done). No more players than RACE_FIELD can join a race. /race takes how many laps it
+// is (/race 5, /race chuo 5): LAPS_USUAL where it is not said, LAPS_MOST at the most, and one on a track that does not
+// come round.
+const int RACE_FIELD = 16, RACE_FILL = 4, LAPS_USUAL = 2, LAPS_MOST = 5;
 
 // What a player did with the things of a race, which the others in the place have to know of. Each game has its own
 // pickups and its own bombs: one tells what became of its own, the server tells the others of the place, and each of
@@ -448,8 +517,8 @@ const Arena RACES[] = {
 	{ 88, "chuo", "Chuo Street", 3, 4, 3 },
 	{ 89, "bottom", "the Bottom point of Sewage Facility", 3, 4, 3 },
 	{ 91, "highway", "Highway Zero", 3, 4, 3 },
-	{ 92, "dogenzaka", "Dogenzaka Hill", 1, 4, 3 },
-	{ 98, "kibogaoka", "Kibogaoka Hill (Jet Dash)", 1, 1, 0 },
+	{ 92, "dogenzaka", "Dogenzaka Hill", 3, 4, 3 },
+	{ 98, "kibogaoka", "Kibogaoka Hill (Jet Dash)", 3, 1, 0 },
 	{ 99, "dino", "Sky Dinosaurian Square (Jet Dash)", 1, 1, 0 },
 };
 const int RACE_COUNT = sizeof RACES / sizeof *RACES;
@@ -471,24 +540,33 @@ inline int RaceOfMission(int mission) {   // by the mission's number in chapter 
 // The stages of the world, by the mission of each that a player comes into it by and the word the chat takes for it:
 // the Garage, the story's own and the versus game's three parks. /go takes a player to one, where the game
 // begins there (the game's own: host/online.cpp); a Tagger's Tag is played in any but the Garage (WORLD_STAGE_FIRST on)
-struct WorldStage { int mission; const char * word, * name; };
+// (tag: the mission of chapter 9 a Tagger's Tag in that stage is played in, the stage with its cans and no more, which
+// nobody of the world is in: Mission/NetDoors.cpp makes it)
+struct WorldStage { int mission; const char * word, * name; int tag; };
 const WorldStage WORLD_STAGE[] = {
-	{ 0, "garage", "the Garage" },
-	{ 10, "shibuya", "Shibuya Terminal" }, { 15, "chuo", "Chuo Street" }, { 20, "dogenzaka", "Dogenzaka Hill" },
-	{ 25, "hikage", "Hikage Street" }, { 30, "rokkaku", "Rokkaku-dai Heights" }, { 35, "sewage", "the Sewage Facility" },
-	{ 40, "kibogaoka", "Kibogaoka Hill" }, { 45, "bottom", "the bottom point of the Sewage Facility" },
-	{ 50, "fortified", "the fortified residential zone" }, { 55, "99th", "99th Street" },
-	{ 60, "dino", "Sky Dinosaurian Square" }, { 65, "expo", "the Rokkaku Expo Stadium site" }, { 70, "highway", "Highway Zero" },
-	{ 75, "skyscraper", "the skyscraper district" },
-	{ 81, "showa", "Showa Park" }, { 84, "raden", "Raden Park" }, { 86, "tsuzura", "Tsuzura Park" },   // (the versus game's)
+	{ 0, "garage", "the Garage", 0 },
+	{ 10, "shibuya", "Shibuya Terminal", 17 }, { 15, "chuo", "Chuo Street", 18 }, { 20, "dogenzaka", "Dogenzaka Hill", 23 },
+	{ 25, "hikage", "Hikage Street", 28 }, { 30, "rokkaku", "Rokkaku-dai Heights", 33 }, { 35, "sewage", "the Sewage Facility", 38 },
+	{ 40, "kibogaoka", "Kibogaoka Hill", 43 }, { 45, "bottom", "the bottom point of the Sewage Facility", 48 },
+	{ 50, "fortified", "the fortified residential zone", 53 }, { 55, "99th", "99th Street", 58 },
+	{ 60, "dino", "Sky Dinosaurian Square", 63 }, { 65, "expo", "the Rokkaku Expo Stadium site", 68 }, { 70, "highway", "Highway Zero", 73 },
+	{ 75, "skyscraper", "the skyscraper district", 78 },
+	{ 81, "showa", "Showa Park", 79 }, { 84, "raden", "Raden Park", 93 }, { 86, "tsuzura", "Tsuzura Park", 96 },   // (the versus game's)
 };
 const int WORLD_STAGES = sizeof WORLD_STAGE / sizeof *WORLD_STAGE, WORLD_STAGE_FIRST = 1;
+// The stage of the world that a mission is a Tagger's Tag's of, or -1
+inline int TagStageOf(int mission) {
+	for (int i = WORLD_STAGE_FIRST; i < WORLD_STAGES; i++)
+		if (WORLD_STAGE[i].tag == mission) return WORLD_STAGE[i].mission;
+	return -1;
+}
 // Where a player is, as UPDATE tells everyone of everyone: their mission of the world (chapter 9's), or NOWHERE
 const int NOWHERE = 255;
 // The piece of the pause screen's map of the whole city that a mission of the world is on: the story's stages in the
 // game's order of them (0 to 13), the Garage (22); an arena is on the piece of the stage it is in, and the three parks,
 // which the city's map has no piece for, are the Garage's, where their doors are. -1: none
 inline int CityPiece(int mission) {
+	if (TagStageOf(mission) >= 0) mission = TagStageOf(mission);
 	if (mission == 0 || mission == 81 || mission == 84 || mission == 86) return 22;
 	if (mission >= 10 && mission < 80) return (mission - 10) / 5;
 	switch (mission) {

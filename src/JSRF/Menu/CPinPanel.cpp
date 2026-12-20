@@ -6,7 +6,8 @@ CPinPanel, 0x00113700-0x00113C20.
 #include "../Mission/MissionMap.hpp"
 #include "../Files/Files.hpp"
 
-void NetGhostCityNames(int piece, const float * screen);   // port: Player/NetGhost.cpp
+void NetGhostCityCounts();   // port: Player/NetGhost.cpp
+BOOL PauseSettingsOpen();    // port: Menu/PauseSettings.cpp
 
 // port: online, a stage's piece of the map is tinted with the colour of the gang that has the most of the stage's
 // graffiti (of its marks, as the HUD counts them: host/online.cpp's HostNetGangShare). 0: nobody has any there, or it
@@ -109,6 +110,7 @@ void CPinPanel::Exec0CoveredPause() {
 // Status: matching
 // Draws the panels of the pins that the owner flagged, each with its mark projected on top.
 void CPinPanel::DrawListCoveredPause(unsigned pass) {
+    if (PauseSettingsOpen()) return;   // port: the settings take the screen
     float origin[3];
     float screen[2];
     D3DVECTOR projected;
@@ -176,11 +178,11 @@ void CPinPanel::DrawListCoveredPause(unsigned pass) {
                     TranslateY(screen[1] * -0.1f);
                     this->marks[i]->Draw(NULL, 0.0f);
                     PopMatrix();
-                    NetGhostCityNames((int)i, screen);   // port: online, the players who are in that stage, under its name
                 }
             }
             g_lightStack.PopPart();
             PopMatrix();
+            NetGhostCityCounts();   // port: online, how many players are in each stage
             g_pMGameGLInterface->SetDepthBias(0.0f);
             break;
         }

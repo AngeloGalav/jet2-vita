@@ -118,8 +118,7 @@ static void NoteSay() {
 		}
 }
 
-#ifdef JET2_STATE
-// build.py --state: the runs there are, for host/rollback.cpp, which saves them all (kept with the pages' lock held)
+// The runs there are, for host/rollback.cpp, which saves them all (kept with the pages' lock held)
 struct Run { char * base; size_t bytes; };
 const int RUNS = 1 << 16;
 Run s_runs[RUNS];
@@ -151,7 +150,6 @@ struct Runs {
 	}
 };
 Runs s_parked, s_parkedSaved, s_fresh, s_pool;
-#endif
 
 void * TakePages(size_t bytes) {
 	size_t size = (bytes + PIECE - 1) & ~(PIECE - 1);
@@ -161,26 +159,20 @@ void * TakePages(size_t bytes) {
 	Locked locked(&s_pagesLock);
 	Reserve();
 	base = nullptr;
-#ifdef JET2_STATE
 	base = s_parked.Take(size);
 	if (!base && (base = s_pool.Take(size))) s_fresh.Add({ base, size });
-#endif
 	if (!base) {
 	char * raw = (char *)mmap(nullptr, size + PIECE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	if (raw == MAP_FAILED) return nullptr;
 	base = (char *)(((uintptr_t)raw + PIECE - 1) & ~(uintptr_t)(PIECE - 1));
 	if (base > raw) munmap(raw, (size_t)(base - raw));
 	if (base + size < raw + size + PIECE) munmap(base + size, (size_t)(raw + size + PIECE - (base + size)));
-#ifdef JET2_STATE
 	s_fresh.Add({ base, size });
-#endif
 	}
 	uint64_t piece = (uint64_t)(uintptr_t)base >> 16;
 	SetBits(s_taken, piece, size / PIECE, true);
 	SetBits(s_first, piece, 1, true);
-#ifdef JET2_STATE
 	RunTaken(base, size);
-#endif
 	}
 	Note(base, size);   // (said outside the locks: logging may allocate)
 	return base;
@@ -194,12 +186,8 @@ bool GivePages(void * base) {
 	uint64_t piece = (uint64_t)(uintptr_t)base >> 16;
 	SetBits(s_first, piece, 1, false);
 	SetBits(s_taken, piece, bytes / PIECE, false);
-#ifdef JET2_STATE
 	RunGiven((char *)base);
 	if (mmap(base, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == base) s_parked.Add({ (char *)base, bytes });
-#else
-	munmap(base, bytes);
-#endif
 	return true;
 }
 
@@ -368,9 +356,7 @@ BOOL KernelVirtualFree(void * address, SIZE_T bytes, DWORD type) {
 BOOL VirtualProtect(void * address, SIZE_T bytes, DWORD protect, DWORD * old) {
 	if (old) *old = PAGE_READWRITE;
 	int access = protect == PAGE_NOACCESS ? PROT_NONE : protect == PAGE_READONLY ? PROT_READ : PROT_READ | PROT_WRITE;
-#ifdef JET2_STATE
 	if (InArena(address)) access = PROT_READ | PROT_WRITE;   // (host/rollback.cpp writes the game's memory back, and what a page may do is not saved)
-#endif
 	char * from = (char *)((uintptr_t)address & ~(uintptr_t)4095);
 	size_t length = ((char *)address + bytes - from + 4095) & ~(size_t)4095;
 	return mprotect(from, length, access) == 0;
@@ -418,7 +404,6 @@ BOOL KernelHeapFree(HANDLE heap, DWORD, void * block) {
 }
 BOOL HeapDestroy(HANDLE) { return TRUE; }
 
-#ifdef JET2_STATE
 // For host/rollback.cpp. The runs of the arena as they are now: how many, and up to `most` of them
 int HostStateRuns(void ** bases, size_t * sizes, int most) {
 	Locked locked(&s_pagesLock);
@@ -462,7 +447,6 @@ void HostStateBack(void) {
 void HostStateHeap(void ** lists, size_t * listsBytes, void ** listed, size_t * listedBytes) {
 	*lists = s_lists, *listsBytes = sizeof s_lists, *listed = s_listed, *listedBytes = sizeof s_listed;
 }
-#endif
 
 void GetSystemInfo(SYSTEM_INFO * information) {
 	memset(information, 0, sizeof *information);

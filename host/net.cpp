@@ -12,34 +12,19 @@
 // title's Online is host/online.cpp's, and has nothing of this.
 //
 // Safety: nothing but pads and a few checked numbers is ever read from the network. No file, save, name or text of
-// another player's reaches the game. Every packet carries a keyed hash (HMAC-SHA256, Windows' own, the key from the
+// another player's reaches the game. Every packet carries a keyed hash (HMAC-SHA256, host/sha256.h, the key from the
 // session's secret), and one without it is dropped before anything in it is looked at; a session's packets are taken
 // from its players' addresses alone.
 //
 // The machines are a star: everyone talks to the first, which passes the pads on.
 //
-// The packets are the same on every system: what Windows does with Winsock and bcrypt, the others do with their own
-// sockets and OpenSSL, to the same bytes.
-#ifdef _WIN32
+// The packets are the same on every system, and so is the code: host/posix/winsock2.h has the others' sockets by
+// Winsock's names.
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
-#include <bcrypt.h>
-#else
-#include <windows.h>
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <sys/ioctl.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <netdb.h>
-#include <poll.h>
-#include <fcntl.h>
-#include <unistd.h>
-#include <errno.h>
+#ifndef _WIN32
 #include <spawn.h>
-#include <openssl/evp.h>
-#include <openssl/hmac.h>
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,6 +42,7 @@
 #include "host.h"
 #include "video.h"
 #include "net.h"
+#include "sha256.h"
 
 #ifndef JET2_VERSION
 #define JET2_VERSION "?"
@@ -68,21 +54,6 @@ const char * HostIniPath();        // host/window.cpp
 std::wstring HostDataFolder();     // host/files.cpp
 
 #ifndef _WIN32
-// Winsock's names, for the sockets of the other systems
-typedef int SOCKET;
-#define INVALID_SOCKET (-1)
-#define SOCKET_ERROR (-1)
-#define closesocket close
-#define WSAGetLastError() errno
-#define WSAECONNRESET ECONNRESET
-#define WSAEMSGSIZE EMSGSIZE
-static int ioctlsocket(SOCKET s, unsigned long request, u_long * value) {
-	int v = (int)*value;
-	return ioctl(s, request, &v);
-}
-
-// The window's title, of the unit that has the window on these systems
-extern "C" BOOL SetWindowTextA(HWND window, const char * text);
 #ifndef FILE_ATTRIBUTE_REPARSE_POINT
 #define FILE_ATTRIBUTE_REPARSE_POINT 0x400
 #endif
@@ -101,9 +72,6 @@ enum Type : uint8_t { READY = 9, INPUT, BYE, TYPES };
 enum Refusal : uint8_t { REFUSE_VERSION = 1, REFUSE_FILES, REFUSE_FULL };
 
 SOCKET s_socket = INVALID_SOCKET;
-#ifdef _WIN32
-BCRYPT_ALG_HANDLE s_hmac;
-#endif
 uint8_t s_key[32];      // the packets' key, from it
 
 double Now() { return HostSeconds(); }
@@ -148,54 +116,16 @@ struct Reader {
 	uint32_t u32() { uint32_t v; bytes(&v, 4); return v; }
 };
 
-// The hashes are the system's: Windows' own (bcrypt), OpenSSL's (libcrypto) on the others, to the same bytes.
-void Sha256(const void * a, size_t an, const void * b, size_t bn, uint8_t out[32]) {
-	memset(out, 0, 32);
-#ifdef _WIN32
-	BCRYPT_ALG_HANDLE alg;
-	BCRYPT_HASH_HANDLE hash;
-	if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) return;
-	if (BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) >= 0) {
-		BCryptHashData(hash, (PUCHAR)a, (ULONG)an, 0);
-		BCryptHashData(hash, (PUCHAR)b, (ULONG)bn, 0);
-		BCryptFinishHash(hash, out, 32, 0);
-		BCryptDestroyHash(hash);
-	}
-	BCryptCloseAlgorithmProvider(alg, 0);
-#else
-	EVP_MD_CTX * hash = EVP_MD_CTX_new();
-	if (!hash) return;
-	unsigned size = 0;
-	if (EVP_DigestInit_ex(hash, EVP_sha256(), nullptr) > 0) {
-		EVP_DigestUpdate(hash, a, an);
-		EVP_DigestUpdate(hash, b, bn);
-		EVP_DigestFinal_ex(hash, out, &size);
-	}
-	EVP_MD_CTX_free(hash);
-#endif
-}
-
 void SetSecret(const uint8_t secret[8]) {
 	static const char purpose[] = "Jet2 multiplayer packets 2";
-	Sha256(secret, 8, purpose, sizeof purpose, s_key);
-#ifdef _WIN32
-	if (!s_hmac) BCryptOpenAlgorithmProvider(&s_hmac, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG);
-#endif
+	Sha256 hash;
+	hash.Add(secret, 8), hash.Add(purpose, sizeof purpose);
+	Sha256Hash key = hash.End();
+	memcpy(s_key, key.data(), sizeof s_key);
 }
 
-bool Tag(const uint8_t * data, size_t size, uint8_t out[TAG]) {
-	uint8_t full[32];
-#ifdef _WIN32
-	BCRYPT_HASH_HANDLE hash;
-	if (!s_hmac || BCryptCreateHash(s_hmac, &hash, nullptr, 0, s_key, sizeof s_key, 0) < 0) return false;
-	bool ok = BCryptHashData(hash, (PUCHAR)data, (ULONG)size, 0) >= 0 && BCryptFinishHash(hash, full, 32, 0) >= 0;
-	BCryptDestroyHash(hash);
-#else
-	unsigned length = 0;
-	bool ok = HMAC(EVP_sha256(), s_key, (int)sizeof s_key, data, size, full, &length) && length == 32;
-#endif
-	memcpy(out, full, TAG);
-	return ok;
+void Tag(const uint8_t * data, size_t size, uint8_t out[TAG]) {
+	memcpy(out, HmacSha256(s_key, data, size).data(), TAG);
 }
 
 bool SameAddress(const sockaddr_in & a, const sockaddr_in & b) {
@@ -226,7 +156,7 @@ void Send(const sockaddr_in & to, Type type, int slot, const Writer & body) {
 	packet[7] = 0;
 	memcpy(packet + HEADER, body.data, body.size);
 	size_t size = HEADER + body.size;
-	if (!Tag(packet, size, packet + size)) return;
+	Tag(packet, size, packet + size);
 	sendto(s_socket, (const char *)packet, (int)(size + TAG), 0, (const sockaddr *)&to, sizeof to);
 }
 
@@ -303,7 +233,7 @@ bool Receive(Packet & p) {
 		p.type = (Type)p.data[4];
 		p.slot = p.data[5];
 		uint8_t tag[TAG];
-		if (!Tag(p.data, p.size - TAG, tag)) continue;
+		Tag(p.data, p.size - TAG, tag);
 		uint8_t differs = 0;
 		for (size_t i = 0; i < TAG; i++) differs |= tag[i] ^ p.data[p.size - TAG + i];
 		if (differs) continue;
@@ -313,14 +243,12 @@ bool Receive(Packet & p) {
 }
 
 bool OpenSocket(int port) {
-#ifdef _WIN32
 	static bool started;
 	if (!started) {
 		WSADATA data;
 		if (WSAStartup(MAKEWORD(2, 2), &data)) return false;
 		started = true;
 	}
-#endif
 	if (s_socket != INVALID_SOCKET) closesocket(s_socket);
 	s_socket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 	if (s_socket == INVALID_SOCKET) return false;
@@ -332,15 +260,11 @@ bool OpenSocket(int port) {
 	}
 	u_long on = 1;
 	ioctlsocket(s_socket, FIONBIO, &on);
-#ifdef _WIN32
-	// a packet to a port that has closed comes back as an error on the next call: not wanted (SIO_UDP_CONNRESET).
+	// a packet to a port that has closed comes back as an error on Windows' next call: not wanted (SIO_UDP_CONNRESET).
 	// The other systems tell a socket that is not connected nothing of it.
 	BOOL off = FALSE;
 	DWORD bytes = 0;
 	WSAIoctl(s_socket, _WSAIOW(IOC_VENDOR, 12), &off, sizeof off, nullptr, 0, &bytes, nullptr, nullptr);
-#else
-	fcntl(s_socket, F_SETFD, FD_CLOEXEC);   // the session's process opens its own
-#endif
 	int size = 1 << 18;
 	setsockopt(s_socket, SOL_SOCKET, SO_RCVBUF, (const char *)&size, sizeof size);
 	return true;
@@ -361,16 +285,8 @@ int LocalPort() {
 // Waits for a packet, at most the time given
 void WaitSocket(double seconds) {
 	if (s_socket == INVALID_SOCKET || s_bad) { Sleep(1); return; }
-#ifdef _WIN32
-	fd_set set;
-	FD_ZERO(&set);
-	FD_SET(s_socket, &set);
-	timeval time = { 0, (long)(seconds * 1e6) };
-	select(0, &set, nullptr, nullptr, &time);
-#else
-	pollfd waited = { s_socket, POLLIN, 0 };
-	poll(&waited, 1, std::max(1, (int)(seconds * 1000.0 + 0.5)));
-#endif
+	WSAPOLLFD waited = { s_socket, POLLIN, 0 };
+	WSAPoll(&waited, 1, std::max(1, (int)(seconds * 1000.0 + 0.5)));
 }
 
 // ---- this build and this disc -----------------------------------------------------------------------------------------
@@ -674,7 +590,7 @@ void Waiting(const char * what) {
 	last = now;
 	HostPumpMessages();
 	HostKeepAlive();
-	if (what && g_window) SetWindowTextA(g_window, what);
+	if (what) HostWindowTitle(what);
 }
 
 // Before the first tick: every machine waits here until all of them are (they do not take the same time to start).
@@ -783,7 +699,6 @@ void Options() {
 	g_options.language = s_language;
 }
 
-#ifdef JET2_STATE
 }   // namespace net
 void HostStateSave();                    // host/rollback.cpp
 size_t HostStateRestore();
@@ -840,9 +755,9 @@ std::deque<Asked> s_asked, s_askedBefore;
 size_t s_askedAt;
 unsigned s_askedKey;
 
-void StreamsRewound() {   // the ticks from s_kept on are to be played again
+void StreamsRewound(uint32_t kept = s_kept) {   // the ticks from the kept one on are to be played again
 	s_askedBefore.clear();
-	while (!s_asked.empty() && s_asked.back().tick >= s_kept) {
+	while (!s_asked.empty() && s_asked.back().tick >= kept) {
 		s_askedBefore.push_front(s_asked.back());
 		s_asked.pop_back();
 	}
@@ -930,40 +845,55 @@ void RollbackTick(const LogPad & local) {
 	s_tick = tick + 1;
 }
 }   // namespace
+// (A race session of the online world that rewinds, host/online.cpp, has the same of its own ticks.)
+extern "C" int HostRaceJournal(unsigned * serving, unsigned * kept, int * replaying);
+extern "C" int HostRaceBegun(void);
+extern "C" int HostRaceReplaying(void);
+void HostStreamsRewound(uint32_t kept) { StreamsRewound(kept); }
+void HostStreamsKept(uint32_t kept) {
+	while (!s_asked.empty() && s_asked.front().tick < kept) s_asked.pop_front();
+}
+static bool Journal(uint32_t & serving, uint32_t & kept, bool & replaying) {
+	int again = 0;
+	if (HostRaceJournal(&serving, &kept, &again)) { replaying = again != 0; return true; }
+	serving = s_serving, kept = s_kept, replaying = s_replaying;
+	return s_rollback;
+}
 extern "C" int HostStreamCall(unsigned key, int * result) {
 	s_askedKey = key;
-	if (!s_rollback || !s_replaying) return 0;
-	while (s_askedAt < s_askedBefore.size() && s_askedBefore[s_askedAt].tick < s_serving) s_askedAt++;
-	if (s_askedAt < s_askedBefore.size() && s_askedBefore[s_askedAt].tick == s_serving && s_askedBefore[s_askedAt].key == key) {
+	uint32_t serving, kept;
+	bool replaying;
+	if (!Journal(serving, kept, replaying) || !replaying) return 0;
+	while (s_askedAt < s_askedBefore.size() && s_askedBefore[s_askedAt].tick < serving) s_askedAt++;
+	if (s_askedAt < s_askedBefore.size() && s_askedBefore[s_askedAt].tick == serving && s_askedBefore[s_askedAt].key == key) {
 		*result = s_askedBefore[s_askedAt].result;
 		s_asked.push_back(s_askedBefore[s_askedAt++]);
 		return 1;
 	}
 	// the tick went another way this time: the rest of what it asked the first time is no guide
-	while (s_askedAt < s_askedBefore.size() && s_askedBefore[s_askedAt].tick == s_serving) s_askedAt++;
+	while (s_askedAt < s_askedBefore.size() && s_askedBefore[s_askedAt].tick == serving) s_askedAt++;
 	return 0;
 }
 extern "C" unsigned HostNetServing(void) { return s_serving; }
-extern "C" int HostStreamModelled(void) { return s_rollback && s_session && !s_offline; }
+extern "C" int HostStreamModelled(void) { return (s_session && !s_offline) || HostRaceBegun(); }   // (every session: one that waits for its pads goes apart at a race's count without it)
 extern "C" void HostStreamDone(int result) {
-	if (s_rollback && s_kept != NONE) s_asked.push_back({ s_serving, s_askedKey, result });
+	uint32_t serving, kept;
+	bool replaying;
+	if (Journal(serving, kept, replaying) && kept != NONE) s_asked.push_back({ serving, s_askedKey, result });
 }
 namespace net {
-bool Replayed() { return s_rollback && s_replaying; }
+bool Replayed() { return (s_rollback && s_replaying) || HostRaceReplaying(); }
 unsigned Serving() { return s_serving; }
 // (asked after the tick's pads are served: the state then is that of the ticks before s_serving)
 bool Settled() { return !s_rollback || s_settled == NONE || s_serving <= s_settled; }
-#endif
 
 void Tick(const LogPad & local) {
 	if (!s_session || s_ended) return;
 	if (!s_started) Barrier();
-#ifdef JET2_STATE
 	if (s_rollback && !s_offline) {
 		RollbackTick(local);
 		return;
 	}
-#endif
 	uint32_t tick = s_tick;
 	if (Has(s_slot) == tick + s_delay) s_pads[s_slot].push_back(local);
 	if (s_offline) {
@@ -998,9 +928,7 @@ void Tick(const LogPad & local) {
 	for (int s = 0; s < s_players; s++) {
 		if (s_pads[s].size() < 4096) continue;
 		uint32_t keep = s_serving;
-#ifdef JET2_STATE
 		if (s_rollback && s_kept != NONE) keep = std::min(keep, s_kept);
-#endif
 		for (Peer & p : s_peers) keep = std::min(keep, p.has[s]);
 		while (s_first[s] + 64 < keep) {
 			s_pads[s].pop_front();
@@ -1014,9 +942,7 @@ void Pad(int port, LogPad & pad) {
 	if (port < 0 || port >= s_players || !s_started) return;
 	uint32_t at = s_serving - s_first[port];
 	if (s_serving >= s_first[port] && at < s_pads[port].size()) pad = s_pads[port][at];
-#ifdef JET2_STATE
 	else if (s_rollback && !s_pads[port].empty()) pad = s_pads[port].back();   // not here yet: the player's last
-#endif
 }
 
 void Checkpoint(unsigned long tick, unsigned hash) {
@@ -1029,7 +955,10 @@ void Checkpoint(unsigned long tick, unsigned hash) {
 
 // A machine that is ahead of the others waits for their pads every tick, and its game stutters: the one ahead runs a
 // little slower and the one behind a little faster, until they are together.
+extern "C" double HostRaceAhead(void);   // host/online.cpp: a race session of the online world keeps to the server's clock
 double Pace() {
+	double ahead = HostRaceAhead();
+	if (ahead != 0) return std::max(0.9, std::min(1.1, 1.0 + ahead * 0.02));
 	if (!s_session || s_offline || s_peers.empty()) return 1.0;
 	double lead = 0;
 	for (Peer & p : s_peers) lead += p.lead;

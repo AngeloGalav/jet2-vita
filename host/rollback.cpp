@@ -1,4 +1,4 @@
-// build.py --state (Jet2_state), JSRF_TEST_ROLLBACK=SECONDS,TICKS,ROUNDS: whether the whole game can be saved and put
+// JSRF_TEST_ROLLBACK=SECONDS,TICKS,ROUNDS: whether the whole game can be saved and put
 // back, and plays the same again from there: what a network game that rewinds does every frame.
 //
 // SECONDS into play, and then ROUNDS times over with the game going on between: the game is saved (its own data, in
@@ -15,13 +15,14 @@
 //
 // Run with JSRF_FAST=1 (every tick of the first play is drawn: what is drawn decides what a player can touch) and
 // JSRF_MUTE=1.
-#ifdef JET2_STATE
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#ifndef _WIN32
 #include <sys/mman.h>
+#endif
 #include <time.h>
 #include <atomic>
 #include <thread>
@@ -42,7 +43,25 @@ void HostStateMark(void);
 void HostStateBack(void);
 int  HostStateStacks(void ** stacks, int most);                         // posix/kernel.cpp
 unsigned HostStateHash(unsigned * parts);                               // src/JSRF/Player/CPlayer.cpp
-#ifdef __APPLE__
+#ifdef _WIN32
+int  HostStateSpans(void ** bases, size_t * wholes, void ** ats, size_t * sizes, int most);   // lowmem.cpp
+void HostStateShape(void * base, size_t whole, void ** ats, size_t * sizes, int count);
+// A section of the program by its name (host/state.h): where it begins, or ends
+static const char & Section(const char * name, bool end) {
+	const char * image = (const char *)GetModuleHandleA(nullptr);
+	const IMAGE_NT_HEADERS * nt = (const IMAGE_NT_HEADERS *)(image + ((const IMAGE_DOS_HEADER *)image)->e_lfanew);
+	const IMAGE_SECTION_HEADER * section = IMAGE_FIRST_SECTION(nt);
+	for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; i++)
+		if (!strncmp((const char *)section[i].Name, name, 8)) return image[section[i].VirtualAddress + (end ? section[i].Misc.VirtualSize : 0)];
+	HostFatal("rollback: the program has no section %s", name);
+}
+#define s_data0 Section("gdata", false)
+#define s_data1 Section("gdata", true)
+#define s_bss0 Section("gbss", false)
+#define s_bss1 Section("gbss", true)
+#define s_text0 Section("gtext", false)
+#define s_text1 Section("gtext", true)
+#elif defined(__APPLE__)
 extern const char s_data0 __asm("section$start$__DATA$__gdata"), s_data1 __asm("section$end$__DATA$__gdata");
 extern const char s_bss0 __asm("section$start$__DATA$__gbss"), s_bss1 __asm("section$end$__DATA$__gbss");
 extern const char s_text0 __asm("section$start$__TEXT$__gtext"), s_text1 __asm("section$end$__TEXT$__gtext");
@@ -57,19 +76,43 @@ bool HostStateGame(const void * code) { return (const char *)code >= &s_text0 &&
 namespace {
 
 double Now() {
+#ifdef _WIN32
+	LARGE_INTEGER count, rate;
+	QueryPerformanceCounter(&count);
+	QueryPerformanceFrequency(&rate);
+	return (double)count.QuadPart / (double)rate.QuadPart;
+#else
 	timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	return t.tv_sec + t.tv_nsec / 1e9;
+#endif
 }
 
-struct Region { char * at; size_t bytes; char * saved; char * ended; const char * name; bool run; };
+// (on Windows a run is not all committed: a region is a stretch of it that is, and base and whole are the run)
+struct Region { char * at; size_t bytes; char * saved; char * ended; const char * name; bool run; char * base; size_t whole; };
+char * Base(const Region & r) { return r.base ? r.base : r.at; }
+size_t Whole(const Region & r) { return r.base ? r.whole : r.bytes; }
 bool s_quick;   // a session's (host/net.cpp): the pages are put back without the count of their bytes, by a few threads
 std::vector<Region> s_regions;   // (the host's own allocations are the C library's: HostStateGame)
 const size_t PAGE = 16384;
 
+// Whether all of a region can be read as it is now
+bool Readable(const Region & r) {
+#ifdef _WIN32
+	MEMORY_BASIC_INFORMATION m;
+	for (char * p = r.at; p < r.at + r.bytes; p = (char *)m.BaseAddress + m.RegionSize)
+		if (!VirtualQuery(p, &m, sizeof m) || m.State != MEM_COMMIT || m.Protect != PAGE_READWRITE) return false;
+#endif
+	return true;
+}
+
 char * Room(size_t bytes) {
+#ifdef _WIN32
+	return (char *)VirtualAlloc(nullptr, bytes ? bytes : 1, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#else
 	void * p = mmap(nullptr, bytes ? bytes : 1, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	return p == MAP_FAILED ? nullptr : (char *)p;
+#endif
 }
 
 uint64_t Hash(uint64_t h, const char * p, size_t bytes) {
@@ -97,6 +140,17 @@ void Regions(std::vector<Region> & regions) {
 	HostStateBlocks(&a, &an, &b, &bn);
 	regions.push_back({ (char *)a, an, nullptr, nullptr, "blocks", false });
 	regions.push_back({ (char *)b, bn, nullptr, nullptr, "places", false });
+#ifdef _WIN32
+	{
+		const int MOST = 1 << 17;
+		static void ** bases = new void *[MOST], ** ats = new void *[MOST];
+		static size_t * wholes = new size_t[MOST], * sizes = new size_t[MOST];
+		int spans = HostStateSpans(bases, wholes, ats, sizes, MOST);
+		if (spans > MOST) HostFatal("rollback: %d stretches of memory, more than there is room to list", spans);
+		for (int i = 0; i < spans; i++) regions.push_back({ (char *)ats[i], sizes[i], nullptr, nullptr, "run", true, (char *)bases[i], wholes[i] });
+		return;
+	}
+#endif
 	static void * bases[1 << 16], * stacks[256];
 	static size_t sizes[1 << 16];
 	int runs = HostStateRuns(bases, sizes, 1 << 16), threads = HostStateStacks(stacks, 256);
@@ -178,21 +232,39 @@ size_t Restore(size_t * bytesChanged, int * taken, int * given) {
 	std::vector<Region> now;
 	Regions(now);
 	*taken = *given = 0;
-	if (!Same(now, s_regions)) for (const Region & n : now) {
-		if (!n.run) continue;
+	bool same = Same(now, s_regions);
+	char * last = nullptr;
+	if (!same) for (const Region & n : now) {
+		if (!n.run || Base(n) == last) continue;
+		last = Base(n);
 		bool was = false;
-		for (const Region & r : s_regions) was |= r.run && r.at == n.at;
-		if (!was) HostStateGive(n.at), ++*taken;
+		for (const Region & r : s_regions) was |= r.run && Base(r) == Base(n);
+		if (!was) HostStateGive(Base(n)), ++*taken;
 	}
-	if (!Same(now, s_regions)) for (const Region & r : s_regions) {
-		if (!r.run) continue;
+	last = nullptr;
+	if (!same) for (const Region & r : s_regions) {
+		if (!r.run || Base(r) == last) continue;
+		last = Base(r);
 		bool is = false;
-		for (const Region & n : now) is |= n.run && n.at == r.at;
+		for (const Region & n : now) is |= n.run && Base(n) == Base(r);
 		if (!is) {
-			if (!HostStateRetake(r.at, r.bytes)) HostFatal("rollback: a run given back since (%zu bytes) could not be taken again where it was", r.bytes);
+			if (!HostStateRetake(Base(r), Whole(r))) HostFatal("rollback: a run given back since (%zu bytes) could not be taken again where it was", Whole(r));
 			++*given;
 		}
 	}
+#ifdef _WIN32
+	// each run of the saved game has committed what it had then, and no more
+	if (!same) for (size_t i = 0; i < s_regions.size();) {
+		if (!s_regions[i].run) { i++; continue; }
+		static std::vector<void *> ats;
+		static std::vector<size_t> sizes;
+		ats.clear(), sizes.clear();
+		size_t first = i;
+		for (; i < s_regions.size() && s_regions[i].run && s_regions[i].base == s_regions[first].base; i++)
+			if (s_regions[i].bytes) ats.push_back(s_regions[i].at), sizes.push_back(s_regions[i].bytes);
+		HostStateShape(s_regions[first].base, s_regions[first].whole, ats.data(), sizes.data(), (int)ats.size());
+	}
+#endif
 	size_t pages = 0;
 	*bytesChanged = 0;
 	if (s_quick) pages = Pages(true);
@@ -262,8 +334,13 @@ void Report(int rounds) {
 
 void Forget() {
 	for (Region & r : s_regions) {
+#ifdef _WIN32
+		if (r.saved) VirtualFree(r.saved, 0, MEM_RELEASE);
+		if (r.ended) VirtualFree(r.ended, 0, MEM_RELEASE);
+#else
 		if (r.saved) munmap(r.saved, r.bytes ? r.bytes : 1);
 		if (r.ended) munmap(r.ended, r.bytes ? r.bytes : 1);
+#endif
 	}
 	s_regions.clear();
 }
@@ -378,6 +455,7 @@ int HostRollbackTick(unsigned long * ticks, double since) {
 	if (s_phase == FIRST) {
 		s_first += played;
 		for (Region & r : s_regions) {   // the end of the first play, to tell the second's from
+			if (!Readable(r)) continue;   // (let go of since it was saved)
 			r.ended = Room(r.bytes);
 			if (r.ended) memcpy(r.ended, r.at, r.bytes);
 		}
@@ -416,4 +494,3 @@ int HostRollbackTick(unsigned long * ticks, double since) {
 	Begin();
 	return 0;
 }
-#endif

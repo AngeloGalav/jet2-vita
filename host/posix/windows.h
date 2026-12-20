@@ -363,11 +363,6 @@ BOOL KernelHeapFree(HANDLE heap, DWORD flags, void * block);
 BOOL HeapDestroy(HANDLE heap);
 void GetSystemInfo(SYSTEM_INFO * information);
 
-// the window's, defined with the window (posix/window.cpp)
-BOOL SetWindowTextA(HWND window, const char * text);
-SHORT GetKeyState(int key);
-SHORT GetAsyncKeyState(int key);
-
 // the rest
 void ExitProcess(UINT code);
 BOOL TerminateProcess(HANDLE process, UINT code);
@@ -430,10 +425,6 @@ template <size_t N> int wcsncpy_s(wchar_t (& to)[N], const wchar_t * from, size_
 	to[n] = 0;
 	return 0;
 }
-// A PNG file, for the units that go through the Windows Imaging Component on Windows (png.cpp): pixels are BGRA,
-// or BGR without alpha
-bool HostPngLoad(const wchar_t * path, uint32_t ** bgra, UINT * width, UINT * height);   // *bgra is freed with free
-bool HostPngSave(const wchar_t * path, const void * pixels, UINT width, UINT height, bool alpha);
 #endif
 #ifdef __cplusplus
 extern "C" char ** environ;

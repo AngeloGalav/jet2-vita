@@ -16,7 +16,8 @@ PUBLIC RtlEnterCriticalSection
 PUBLIC RtlInitializeCriticalSection
 PUBLIC RtlLeaveCriticalSection
 
-.data
+; These are the game's, saved with it (host/rollback.cpp)
+gdata SEGMENT READ WRITE ALIGN(16) 'DATA'
 ALIGN 16
 D3D__RenderState LABEL DWORD
 	dd 82 dup(0)
@@ -43,6 +44,7 @@ ALIGN 16
 ?g_activeControllerInput_MAYBE@@3UInputs@@A LABEL BYTE
 	db 64 dup(0)
 
+gdata ENDS
 .code
 RtlEnterCriticalSection PROC
 	jmp HostEnterCriticalSection

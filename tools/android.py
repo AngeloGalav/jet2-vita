@@ -8,10 +8,11 @@ launcher's Make Android App puts the player's unpacked game in a copy of it (lau
 of the below.
 
 It needs Google's SDK in ~/Library/Android/sdk (or ANDROID_HOME): an ndk, build-tools and a platform (sdkmanager
-"ndk;29.0.14206865" "platforms;android-36" "build-tools;36.0.0"), a JDK, Homebrew's vulkan-headers, sse2neon, cmake and ninja,
-and DirectXShaderCompiler's source in .local/dxc-src, built once for the Mac (its llvm-tblgen runs in the cross build).
+"ndk;29.0.14206865" "platforms;android-36" "build-tools;36.0.0"), and nothing else: the rest
+(a JDK, cmake, ninja, the headers) is tools/fetch.py's.
 
-The first time it fetches SDL3 and builds it and libdxcompiler.so in .local/android. build.py --target makes the game and
+The first time it fetches SDL3 and DirectXShaderCompiler's source and builds them in .local/android, the second with
+the Mac's own build of it (its llvm-tblgen runs in the cross build). build.py --target makes the game and
 the launcher, libraries here; android/ has the activities that load them, which are SDL's, and the manifest. No Gradle.
 The key that signs the app is .local/android/jet2.keystore, made the first time: Android updates an installed app only
 with one signed by the same key, so it is to be kept.
@@ -27,10 +28,9 @@ from pathlib import Path
 
 PORT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PORT))
-from build import ANDROID, ANDROID_SDK, ANDROID_WORK, BREW, NDK, OUT   # noqa: E402
-
-SDL_VERSION = '3.4.18'
-DXC_SOURCE = PORT / '.local/dxc-src'
+from build import ANDROID, ANDROID_SDK, ANDROID_WORK, NDK, OUT   # noqa: E402
+import fetch   # noqa: E402  (tools/, which build.py puts in reach)
+import sdl3   # noqa: E402
 
 
 def run(*args, **kw):
@@ -48,30 +48,22 @@ def newest(folder):
 
 
 def libraries():
-    """SDL3 and the HLSL compiler for Android, and the headers of Homebrew's that know no system."""
-    include = ANDROID_WORK / 'include'
-    include.mkdir(parents=True, exist_ok=True)
-    if not (include / 'sse2neon.h').exists():
-        shutil.copy2(BREW / 'include/sse2neon.h', include / 'sse2neon.h')
-    for name in ('vulkan', 'vk_video'):
-        if not (include / name).exists():
-            shutil.copytree(BREW / 'include' / name, include / name)
+    """SDL3 and the HLSL compiler for Android."""
     sdl = ANDROID_WORK / 'sdl'
-    if not sdl.exists():
-        run('git', 'clone', '-q', '--depth', '1', '-b', f'release-{SDL_VERSION}', 'https://github.com/libsdl-org/SDL', sdl)
-    cross = ['-G', 'Ninja', f'-DCMAKE_TOOLCHAIN_FILE={NDK.parents[3] / "build/cmake/android.toolchain.cmake"}', '-DANDROID_ABI=arm64-v8a',
-             '-DANDROID_PLATFORM=android-33', '-DCMAKE_BUILD_TYPE=Release']
+    if not sdl3.current(sdl):
+        shutil.rmtree(sdl, ignore_errors=True)
+        shutil.rmtree(ANDROID_WORK / 'sdl-build', ignore_errors=True)
+        sdl3.source(ANDROID_WORK).rename(sdl)
+        sdl3.done(sdl)
+    cross = [f'-DCMAKE_TOOLCHAIN_FILE={NDK.parents[3] / "build/cmake/android.toolchain.cmake"}', '-DANDROID_ABI=arm64-v8a',
+             '-DANDROID_PLATFORM=android-33']
     if not (ANDROID_WORK / 'sdl-build/libSDL3.so').exists():
-        run('cmake', '-S', sdl, '-B', ANDROID_WORK / 'sdl-build', *cross, '-DSDL_SHARED=ON', '-DSDL_STATIC=OFF', '-DSDL_TESTS=OFF', '-DSDL_EXAMPLES=OFF')
-        run('ninja', '-C', ANDROID_WORK / 'sdl-build')
+        fetch.build(sdl, ANDROID_WORK / 'sdl-build', *cross, '-DSDL_SHARED=ON', '-DSDL_STATIC=OFF', '-DSDL_TESTS=OFF', '-DSDL_EXAMPLES=OFF')
     if not (ANDROID_WORK / 'dxc-build/lib/libdxcompiler.so').exists():
-        tools = DXC_SOURCE / 'build/bin'
-        run('cmake', '-S', DXC_SOURCE, '-B', ANDROID_WORK / 'dxc-build', '-C', DXC_SOURCE / 'cmake/caches/PredefinedParams.cmake', *cross,
-            '-DANDROID_STL=c++_static', f'-DLLVM_TABLEGEN={tools / "llvm-tblgen"}', f'-DCLANG_TABLEGEN={tools / "clang-tblgen"}',
-            '-DHLSL_INCLUDE_TESTS=OFF', '-DSPIRV_BUILD_TESTS=OFF', '-DLLVM_INCLUDE_TESTS=OFF', '-DCLANG_INCLUDE_TESTS=OFF',
-            '-DLLVM_DEFAULT_TARGET_TRIPLE=dxil-ms-dx', '-DLLVM_HOST_TRIPLE=aarch64-linux-android33', '-DCMAKE_POLICY_VERSION_MINIMUM=3.5',
-            '-DCMAKE_CXX_FLAGS=-Wno-invalid-specialization')   # (LLVM 3.7 specializes a trait the NDK's library now forbids)
-        run('ninja', '-C', ANDROID_WORK / 'dxc-build', 'dxcompiler')
+        tools = fetch.dxc().parents[1] / 'bin'
+        fetch.build(fetch.DXC_SOURCE, ANDROID_WORK / 'dxc-build', *fetch.DXC_OPTIONS, *cross, '-DANDROID_STL=c++_static',
+                    f'-DLLVM_TABLEGEN={tools / "llvm-tblgen"}', f'-DCLANG_TABLEGEN={tools / "clang-tblgen"}',
+                    '-DLLVM_HOST_TRIPLE=aarch64-linux-android33', targets=('dxcompiler',))
 
 
 def classes(work, tools, platform):
@@ -139,9 +131,8 @@ def main():
         sys.exit('There is no NDK in the Android SDK (see tools/android.py)')
     if not (args.hd / '6fd1bba934f5c9ee_font0.png').exists():
         sys.exit(f'{args.hd} has no font pages: it is not the hd folder')
-    if 'JAVA_HOME' not in os.environ and (BREW / 'opt/openjdk').exists():
-        os.environ['JAVA_HOME'] = str(BREW / 'opt/openjdk')
-        os.environ['PATH'] = str(BREW / 'opt/openjdk/bin') + ':' + os.environ['PATH']
+    os.environ['JAVA_HOME'] = str(fetch.jdk())
+    os.environ['PATH'] = f'{fetch.jdk() / "bin"}:{os.environ["PATH"]}'
     libraries()
     run(sys.executable, PORT / 'build.py', '--target', ANDROID)
     apk = pack(args.hd)

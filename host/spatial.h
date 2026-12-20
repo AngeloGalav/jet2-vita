@@ -1,42 +1,25 @@
 // Where a sound is heard from (host/spatial.cpp): the mixer's 3D sounds placed for whatever plays them, two speakers,
-// headphones or any ring or dome of speakers, and the game's own six speaker channels brought to the same output.
+// headphones, or the speakers of a 5.1 or a 7.1 system, and the game's own six speaker channels brought to the same
+// output.
 #pragma once
-#include <stdint.h>
 
 namespace spatial {
 
-constexpr int MAX_CHANNELS = 24, FRAME = 32;   // the most channels of an output; the samples of the mixer's frame
+constexpr int MAX_CHANNELS = 8, FRAME = 32;    // the most channels of an output; the samples of the mixer's frame
 constexpr int TAPS = 48, LINE = 80;            // of a filter of the head's (host/hrtf.h); the samples a source keeps for them
 
-// A speaker: degrees to the right of straight ahead and degrees up, or the low frequency one, which has no place.
-struct Speaker {
-	float azimuth, elevation;
-	bool lfe;
-};
-
-enum Kind {
+enum Output {
 	STEREO,       // two speakers in front: a sound is panned between them by how far to the side it is
 	HEADPHONES,   // the two ears: a sound through the head's filters of its direction
-	SPEAKERS      // speakers around the listener: a sound in the three nearest its direction
+	FIVE_ONE,     // speakers around the listener: a sound in the two nearest its direction
+	SEVEN_ONE
 };
-
-// An output. mask has a bit for each speaker as Windows numbers them (FromMask), in the order of the channels, or is 0
-// for speakers that are placed by the player (Parse).
-struct Layout {
-	Kind kind = STEREO;
-	int channels = 2;
-	uint32_t mask = 3;
-	Speaker speakers[MAX_CHANNELS] = { { -30.0f, 0.0f, false }, { 30.0f, 0.0f, false } };
-};
-
-Layout FromMask(uint32_t mask);                // the speakers of a Windows channel mask, each at its usual place
-bool Parse(const char * text, Layout & out);   // "-30:0,30:0,0:0,lfe,-110:0,110:0": each channel's azimuth:elevation
-void Describe(const Layout & layout, char * text, int size);   // "Headphones", "5.1", "7.1.4"
-bool Same(const Layout & a, const Layout & b);
+int Channels(Output output);
+const char * Name(Output output);   // "Headphones", "5.1"
 
 // The mixer's thread alone calls these.
-void Configure(const Layout & layout);
-const Layout & Current();
+void Configure(Output output);
+Output Current();
 
 // What a sound keeps from frame to frame. A voice that starts sets generation to 0.
 struct Source {

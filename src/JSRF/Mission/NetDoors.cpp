@@ -50,7 +50,14 @@ static const struct { UINT mission, chapter, versus; } s_arenas[] = {
 	// (host/online.cpp's HIDDEN_STAGE has the words); no door does
 	{ 1, 8, 11 }, { 2, 8, 12 }, { 3, 8, 98 }, { 4, 8, 80 }, { 6, 8, 90 },
 	{ 7, 1, 96 }, { 8, 2, 96 }, { 9, 3, 96 }, { 11, 4, 96 }, { 12, 5, 96 }, { 13, 6, 96 }, { 14, 7, 96 }, { 16, 8, 96 },
+	// The stages of a Tagger's Tag (host/netwire.h's WORLD_STAGE has their numbers): each stage of the world made of the
+	// world's own mission of it, with its cans and what stands in it and none of what walks or drives there, which
+	// every player's game would have its own of; the three parks of the versus game's own missions, as the world's are
+	{ 17, 9, 10 }, { 18, 9, 15 }, { 23, 9, 20 }, { 28, 9, 25 }, { 33, 9, 30 }, { 38, 9, 35 }, { 43, 9, 40 }, { 48, 9, 45 },
+	{ 53, 9, 50 }, { 58, 9, 55 }, { 63, 9, 60 }, { 68, 9, 65 }, { 73, 9, 70 }, { 78, 9, 75 },
+	{ 79, 24, 0 }, { 93, 24, 10 }, { 96, 24, 20 },
 };
+static const int TAGS = 25;     // and from here on those
 static const int SCENES = 12;   // the arenas from here on are those: they keep the objects their mission stands in them
 // Where one begins in those whose mission has no place to (a scene's has no player): where the world's mission of one of
 // the stages it is made of begins, moved as that stage is in it. They are: Shibuya Terminal after the tower; Shibuya
@@ -93,6 +100,7 @@ static BOOL Online() { return HostNetState() == 3; }
 
 // A mission's number in its chapter. One that is come to by an exit is named by the exit's three digits (981 for 9,81)
 // and the one the game began in by two
+extern "C" void * HostDiscFileWhole(const char * name, unsigned * size);   // host/files.cpp
 static UINT NumberOf(UINT missionId) { return (missionId & 0xFFFF) % 100; }
 static BOOL IsGarage(UINT missionId) { return missionId >> 16 == CHAPTER && NumberOf(missionId) == GARAGE; }
 
@@ -243,16 +251,35 @@ void NetDoorsMission(MissionBin * bin, UINT missionId) {
 		Command(start[count], CMD_SETPAUSEOPTS);
 		for (int i = 0; i < 7; i++) start[count].args[i].s = s_none;
 		start[count++].args[8].i = 1;
+		// A track made of a Test Run's Jet Dash, a course for one with few cans on it, has the cans of the story's own
+		// stage (the world's mission of it, whose file is read for them and kept): Kibogaoka Hill's and Sky Dinosaurian
+		// Square's, where the story has no race and the versus game no City Rush
+		if (s_arenas[arena].chapter == 32) {
+			static MissionBin * story[ARENAS];
+			static BOOL tried[ARENAS];
+			if (!tried[arena]) {
+				tried[arena] = TRUE;
+				char path[64];
+				sprintf(path, "D:\\Media\\Mission\\mssn09%02u.bin", s_arenas[arena].mission == 98 ? 40u : 60u);
+				void * block = HostDiscFileWhole(path, NULL);
+				story[arena] = block != NULL ? WideLoadMission(block) : NULL;
+			}
+			if (story[arena] != NULL && story[arena]->pickupLists.count > 0) {
+				HostLog("doors: the track has the story's cans, %u lists for its own %u", story[arena]->pickupLists.count, bin->pickupLists.count);
+				bin->pickupLists = story[arena]->pickupLists;
+			}
+		}
 		for (UINT i = 0; i < bin->pickupLists.count && count < 12; i++) {
 			Command(start[count], CMD_SPAWNPICKUPS);
 			start[count++].args[0].i = (int)i;
 		}
-		if (arena >= SCENES) {
+		if (arena >= SCENES && s_arenas[arena].chapter != 24) {
 			for (UINT i = 0; i < bin->immediateCmds.count && count < 24; i++) {
 				Cmd * cmd = (Cmd *)bin->immediateCmds.offset.p + i;
 				// (and what the story calls enemies there: the tower in Shibuya Terminal is one, Media\Enemy\Tower, and all that
 				// is seen of the last fight's place, LastStage; 160 is the paths they keep to)
-				if (cmd->header.opcode == CMD_SPAWNOBJECTS || cmd->header.opcode == CMD_SPAWNSTATIONARYCARS_MAYBE || cmd->header.opcode == CMD_SPAWNENEMYGROUP || cmd->header.opcode == 160) {
+				BOOL scene = arena < TAGS && (cmd->header.opcode == CMD_SPAWNENEMYGROUP || cmd->header.opcode == 160);
+				if (cmd->header.opcode == CMD_SPAWNOBJECTS || cmd->header.opcode == CMD_SPAWNSTATIONARYCARS_MAYBE || scene) {
 					start[count] = *cmd;
 					start[count].header.conditions.count = start[count].header.writes.count = 0;
 					count++;

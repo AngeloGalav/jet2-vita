@@ -23,6 +23,15 @@ place among them (0x00062010) and the system's last, after its destructor.
 #include "../Core/TickRate.hpp"
 #include <math.h>
 
+// port: in a race session (Player/NetGhost.cpp) the particles have random numbers of their own. Which particles a
+// machine makes depends on what its camera sees, and the game's generator is the players' too (g_fRng): a racer's
+// sparks in one machine's view would give every racer after them other numbers there than in the next machine's.
+extern "C" int HostRaceBegun(void);   // host/online.cpp
+// (Mission/CGizaProgress_MAYBE.cpp's flicker likewise.)
+static FRNG s_fxRng;
+FRNG & NetFxRng() { return HostRaceBegun() ? s_fxRng : g_fRng; }
+#define g_fRng NetFxRng()
+
 // What a system keeps between the ticks of a 60 Hz frame (Core/TickRate.hpp), in bytes of its own that nothing else
 // uses (pad_0x1534, zeroed with the rest by the constructor): the particles' ages, the lives and the counts stay in
 // whole frames, stepped on the tick that starts a frame, and the ticks between move what moves by their share.

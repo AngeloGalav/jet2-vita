@@ -16,6 +16,16 @@ follow in source order.
 #include "../Core/TickRate.hpp"
 #include "../Player/PlayerTick.hpp"
 
+// port: a race session's racers (Mission/NetSession.cpp, host/net.cpp)
+struct NetSessionInput { WORD stickAngle, stickMagnitude; BYTE buttons, flags; signed char rightX, rightY; };
+extern "C" int HostRaceTick(void);   // host/online.cpp
+extern "C" int HostRaceGo(void);
+int NetSessionRacer(const CPlayerInput * input);   // which racer of the session this is, -1 none
+int NetSessionMine();                              // this machine's own racer, -1 none
+int NetSessionComputer(int racer);
+extern "C" void HostRaceSample(const NetSessionInput * input);
+extern "C" int  HostRaceInput(int racer, NetSessionInput * input);
+
 // Evaluates x twice, as the original does (EnterMode7 calls AngleDiff
 // again for the result)
 #define ABS(x) ((x) < 0 ? -(x) : (x))
@@ -425,7 +435,13 @@ void CPlayerInput::Exec0Default() {
 	if (g_tick60 && skipper != NULL) {
 		PlayerTickOf(skipper)->inputSkipped = this->inputSkipped_MAYBE;
 	}
-	if (!g_tick60 && (this->state != 0 || this->controller == -1 || this->cutsceneActive_MAYBE != 0 || this->inputSkipped_MAYBE != 0
+	// port: a racer of a race session whom the game skated somewhere itself (through a teleporter, states 3 and 5)
+	// and then left to its pad (state 0) is the session's again
+	if (this->state == 0 && NetSessionRacer(this) >= 0) {
+		this->state = 14;
+	}
+	// port: a racer of a race session (state 14, below) has an input every tick, as a pad's player has
+	if (!g_tick60 && ((this->state != 0 && this->state != 14) || (this->controller == -1 && this->state != 14) || this->cutsceneActive_MAYBE != 0 || this->inputSkipped_MAYBE != 0
 		|| (skipper != NULL && PlayerTickOf(skipper)->inputSkipped))) {
 		this->someButtonOrStateMask &= ~0xFF0000;
 		CPlayer * player = (CPlayer *)g_lpActMan->GetAction(this->childActID);
@@ -479,6 +495,15 @@ void CPlayerInput::Exec0Default() {
 				this->state = 5;
 			}
 			switch (this->state) {
+			case 14:
+				// port: a racer of a race session (Mission/NetSession.cpp). Every machine of the session gives each
+				// racer the same input in the same tick: the stick as a direction in the world, how far it is pushed,
+				// the buttons, the lock-on's press and the right stick. This machine's own racer is read as a pad's
+				// player is, below, with its own camera; what was read is the session's to send (after this switch),
+				// and what the racer is given is what the session has for this tick, its own of a few ticks ago.
+				if (NetSessionMine() != NetSessionRacer(this)) {
+					break;
+				}
 			case 0:
 			case 2:
 				if (this->controller != -1) {
@@ -673,6 +698,41 @@ void CPlayerInput::Exec0Default() {
 			}
 		}
 	}
+	if (this->state == 14) {
+		NetSessionInput record;
+		int racer = NetSessionRacer(this);
+		if (racer == NetSessionMine()) {
+			// JSRF_TEST_AI=1 (a test): this machine's racer is skated by the game's own racers' reckoning, not its pad
+			static const char * ai = getenv("JSRF_TEST_AI");
+			if (ai != NULL) {
+				memset(&input, 0, sizeof input);
+				if (HostRaceTick() >= HostRaceGo()) this->FillComputerInput(&input);   // (held on the line until the race's tick, as a pad is)
+			}
+			record.stickAngle = input.stickAngle;
+			record.stickMagnitude = input.stickMagnitude;
+			record.buttons = (BYTE)input.buttons;
+			record.flags = (this->someButtonOrStateMask & 0x400000) ? 1 : 0;
+			record.rightX = (signed char)(this->rightStickX * 127.0f);
+			record.rightY = (signed char)(this->rightStickY * 127.0f);
+			HostRaceSample(&record);
+		}
+		if (NetSessionComputer(racer)) {
+			// one of the game's own racers: the game's computer skates it, from what the game is in every machine
+			memset(&input, 0, sizeof input);
+			if (HostRaceTick() >= HostRaceGo()) this->FillComputerInput(&input);
+		} else {
+			memset(&record, 0, sizeof record);
+			HostRaceInput(racer, &record);
+			memset(&input, 0, sizeof input);
+			input.frames = 1;
+			input.stickAngle = record.stickAngle;
+			input.stickMagnitude = record.stickMagnitude;
+			input.buttons = record.buttons;
+			this->someButtonOrStateMask = (record.flags & 1) ? 0x400000 : 0;
+			this->rightStickX = (float)record.rightX * (1.0f / 127.0f);
+			this->rightStickY = (float)record.rightY * (1.0f / 127.0f);
+		}
+	}
 	switch (this->state) {
 	default: {
 		CPlayer * player = (CPlayer *)g_lpActMan->GetAction(this->childActID);
@@ -816,6 +876,11 @@ void CPlayerInput::StartMemberState(SomePerPlayerObjMember * member) {
 	case 2:
 		this->playerMember->recordOffset = 0;
 		this->record = (InputRecord *)member->inputRecord;
+		break;
+	case 14:   // port: a race session's racer with a route (a test: JSRF_TEST_AI, above)
+		if (member->path != NULL) {
+			this->route = (Route *)member->path;
+		}
 		break;
 	case 4:
 		this->route = (Route *)member->path;

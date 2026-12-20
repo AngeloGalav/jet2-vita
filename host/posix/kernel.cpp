@@ -603,7 +603,6 @@ void SetLastError(DWORD error) { Self()->lastError = error; }
 
 // ---- threads -----------------------------------------------------------------------------------------------------------
 
-#ifdef JET2_STATE
 // For host/rollback.cpp: the stacks of the threads there are, which it leaves as they are
 extern "C" int HostStateStacks(void ** stacks, int most) {
 	Locked locked;
@@ -615,7 +614,6 @@ extern "C" int HostStateStacks(void ** stacks, int most) {
 		if (thread->stack && count < most) stacks[count++] = thread->stack;
 	return count;
 }
-#endif
 
 // A thread's stack is the arena's (memory.cpp): the game keeps pointers to what is on its stacks.
 HANDLE KernelCreateThread(SECURITY_ATTRIBUTES *, SIZE_T, LPTHREAD_START_ROUTINE routine, void * parameter, DWORD flags, DWORD * id) {

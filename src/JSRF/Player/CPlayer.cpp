@@ -46,6 +46,7 @@ static unsigned HashWords(unsigned hash, const void * data, unsigned bytes) {
 	for (unsigned i = 0; i < bytes; i++) hash = (hash ^ p[i]) * 16777619u;
 	return hash;
 }
+extern "C" int HostRaceBegun(void);   // host/online.cpp
 extern "C" unsigned HostStateHash(unsigned * parts) {
 	parts[0] = parts[1] = parts[2] = parts[3] = 0;
 	if (!g_lpActMan) return 0;
@@ -79,25 +80,14 @@ extern "C" int HostPlayerCans(int n) {
 // JSRF_AT=x,y,z,angle (host/device.cpp): the first player put there once play begins, facing that way (angleY, as a
 // report's "player" line gives it), so that a test stands where a report was taken; 0 while there is no player yet
 #include "../Event/PlayerCamera.hpp"
+extern "C" void HostPlayerSettle(void * player, const float * at);
 extern "C" int HostPlayerPlace(const float * at, int angleY) {
 	CPlayer * p = g_lpActMan ? (CPlayer *)g_lpActMan->GetAction(eACTID_PLAYER_MIN) : NULL;
 	if (!p) return 0;
-	// the body points go with it: the next move sweeps from them, and from the old place it met whatever lay between
-	for (int n = 0; n < 5; n++) {
-		p->bodyPoints[n].x += at[0] - p->position.x;
-		p->bodyPoints[n].y += at[1] - p->position.y;
-		p->bodyPoints[n].z += at[2] - p->position.z;
-	}
-	p->position.x = p->lastPosition.x = at[0];
-	p->position.y = p->lastPosition.y = at[1];
-	p->position.z = p->lastPosition.z = at[2];
+	// on the floor under that point, or the nearest rail where there is none (Player/NetGhost.cpp's NetSettle, which
+	// moves the body points with it and puts the camera behind, as after a respawn): two ticks on
 	p->angleY = (UINT)angleY;
-	p->speedForwards = 0.0f;
-	// and its camera behind it, as after a respawn, where the mission's start had put it
-	if (PlayerCamera * camera = (PlayerCamera *)g_lpActMan->GetAction(p->cameraActID)) {
-		camera->PlaceBehindPlayer(&camera->pos, &camera->target);
-		camera->hasKeptYaw = 0;
-	}
+	HostPlayerSettle(p, at);
 	return 1;
 }
 extern GraffitiSoulList g_graffitiSoulList;
@@ -234,7 +224,8 @@ void PickupList::Exec0Default() {
 		return;
 	}
 	for (UINT i = 0; i < this->count; i++) {
-		if (this->allocatedPickups[i].visible && this->allocatedPickups[i].drawn) {
+		// (in a race session a pickup is there whether this machine's camera drew it or not: host/online.cpp)
+		if (this->allocatedPickups[i].visible && (this->allocatedPickups[i].drawn || HostRaceBegun())) {
 			g_collisionManager.addColliderSphereQuery(&this->allocatedPickups[i].query);
 		}
 	}
@@ -275,7 +266,7 @@ void PickupList::Exec1Default() {
 					break;
 			}
 
-			if (g_frame && this->allocatedPickups[i].drawn && this->allocatedPickups[i].query.results != NULL) {
+			if (g_frame && (this->allocatedPickups[i].drawn || HostRaceBegun()) && this->allocatedPickups[i].query.results != NULL) {
 				NetItemTaken(this, i);   // PC port: the others in an online race lose it too (Mission/NetItems.cpp)
 				switch (this->allocatedPickups[i].type) {
 					case 5:

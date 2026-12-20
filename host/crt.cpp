@@ -197,30 +197,26 @@ extern "C" void HostHeapCheck(void (*put)(const char * line)) {
 	put(line);
 }
 
-#if defined(_WIN64) || !defined(_WIN32)
 // src/JSRF/Files/WideFiles.cpp: frees what the data-file loaders built from the block [block, block + size)
 void WideBlockFreed(void * block, size_t size);
-#endif
 extern "C" bool HostWatchFree(void * base);
 
 extern "C" {
 
-#ifdef JET2_STATE
-// build.py --state: a block is the game's only if the game's own code asked for it. What the host allocates is the C
+// A block is the game's only if the game's own code asked for it. What the host allocates is the C
 // library's, so that the arena is the game's state and nothing else, to save and put back (host/rollback.cpp)
 extern "C" bool HostStateGame(const void * code);
 extern "C" void HostStateBlocks(void ** blocks, size_t * bytes, void ** places, size_t * placesBytes);
-#endif
 
 static void * Allocate(size_t bytes, void * maker) {
 	if (bytes > 0x7FFF0000) return nullptr;
-#ifdef JET2_STATE
+#ifndef _WIN32
 	if (!HostStateGame(maker) && maker != (void *)1) return __real_calloc(1, bytes ? bytes : 1);
 #endif
 	if (Guarding() && !g_hostHoldingLow) return GuardAlloc(bytes);
 	// large blocks, the files the game loads its textures from among them, are watched for writes
 #ifdef _WIN32
-	if (g_hostHoldingLow) {
+	if (g_hostHoldingLow || (!HostStateGame(maker) && maker != (void *)1)) {   // (the host's are the process's heap's)
 		char * raw = (char *)HeapAlloc(GetProcessHeap(), 8, bytes + sizeof(Header) + 16);
 		if (!raw) return nullptr;
 		char * p = (char *)(((size_t)raw + sizeof(Header) + 15) & ~(size_t)15);
@@ -258,10 +254,8 @@ void __cdecl free(void * p) {
 	}
 #endif
 	Header * header = (Header *)p - 1;
-#if defined(_WIN64) || !defined(_WIN32)
 	if (header->mark == MARK || header->mark == MARK_WATCHED || header->mark == MARK_PROCESS || header->mark == MARK_GUARD)
 		WideBlockFreed(p, header->bytes);
-#endif
 #ifdef _WIN32
 	if (header->mark == MARK_GUARD) {
 		header->mark = 0;
@@ -317,12 +311,15 @@ size_t __cdecl _msize(void * p) { return p ? ((Header *)p - 1)->bytes : 0; }   /
 
 }
 
-#ifdef JET2_STATE
 // What the host makes for the game and the game then keeps (a texture, a buffer: host/device.cpp) is the game's
 extern "C" void * HostStateAlloc(size_t bytes) { return Allocate(bytes, (void *)1); }
 // And what the game asks for but is no part of what is saved and put back: the streams' work areas, which CRI's thread
 // plays from (src/JSRF/Sound/CTrtADXStreamManagerXbox.cpp)
+#ifdef _WIN32
+extern "C" void * HostStateOutside(unsigned bytes) { return Allocate(bytes, nullptr); }
+#else
 extern "C" void * HostStateOutside(unsigned bytes) { return __real_calloc(1, bytes ? bytes : 1); }
+#endif
 // The table of the blocks, which the heap keeps outside the arena
 static unsigned s_places[2];
 extern "C" void HostStateBlocks(void ** blocks, size_t * bytes, void ** places, size_t * placesBytes) {
@@ -342,7 +339,6 @@ extern "C" size_t HostStateMaker(const void * address, size_t * offset, size_t *
 	}
 	return 0;
 }
-#endif
 
 void * operator new(size_t bytes) { return Allocate(bytes, CALLER); }
 void * operator new[](size_t bytes) { return Allocate(bytes, CALLER); }

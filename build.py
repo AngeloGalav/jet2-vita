@@ -28,7 +28,9 @@ BUILD = PORT / 'build'
 HOST = PORT / 'host'
 VULKAN_HEADERS = PORT / '.local/vulkan-headers/include'
 DXC = PORT / '.local/dxc'
-DLSS = PORT / '.local/dlss'   # NVIDIA's DLSS SDK (github.com/NVIDIA/DLSS): DLAA on Windows
+sys.path.insert(0, str(PORT / 'tools'))
+import sdl3   # noqa: E402  (tools/sdl3.py: the SDL every system's build has)
+import fetch   # noqa: E402  (tools/fetch.py: what a build on a Mac is made with)
 OVERLAY = PORT / 'src'
 SHADOW = BUILD / 'src'
 XDK = PORT / '.local/xdk'
@@ -84,9 +86,6 @@ def check_tools():
         sys.exit('Vulkan builds need Vulkan-Headers in .local/vulkan-headers and DirectXShaderCompiler in .local/dxc')
     if not (DXC / 'bin/x64/dxcompiler.dll').exists():
         sys.exit(f'{DXC / "bin/x64/dxcompiler.dll"} is missing from DirectXShaderCompiler')
-    for part in ('include/nvsdk_ngx.h', 'lib/Windows_x86_64/x64/nvsdk_ngx_s.lib', 'lib/Windows_x86_64/rel/nvngx_dlss.dll'):
-        if not (DLSS / part).exists():
-            sys.exit(f"{DLSS / part} is missing: NVIDIA's DLSS SDK (github.com/NVIDIA/DLSS) goes in .local/dlss")
 
 
 # The functions that write a pointer through an argument and are done with it when they return: a 32-bit member's
@@ -408,15 +407,11 @@ X64_CL = ['/Zc:wchar_t-', '/Zc:forScope-', '/permissive', '/GS-', '/Zc:threadSaf
 # processor cannot. Loops are not vectorized, as VC7 did not.
 CLANG = PORT / '.local/llvm/bin'
 MAC = sys.platform == 'darwin'
-if MAC:   # Homebrew's LLVM and lld (brew install llvm lld)
-    CLANG = Path('/opt/homebrew/opt/llvm/bin')
 
 
 def tool(name):
-    """One of LLVM's programs: .local/llvm's on Windows, Homebrew's on a Mac (ld64.lld is lld's)."""
-    if MAC:
-        return str(Path('/opt/homebrew/opt/lld/bin') / name) if name.startswith('ld64') else str(CLANG / name)
-    return str(CLANG / (name + '.exe'))
+    """One of LLVM's programs, .local/llvm's (fetched on a Mac: tools/fetch.py)."""
+    return str(CLANG / (name if MAC else name + '.exe'))
 
 
 def compiler(target, name):
@@ -432,15 +427,15 @@ CLANG_FLAGS = [
 # linked to Jet2_cover or Jet2_bounds beside Jet2; the host's units are the same as the normal build's. VARIANT is
 # '-cover', '-bounds' or nothing.
 #   cover   line coverage (tools/tour.py)
-#   state   the game's data and code in sections of their own, apart from the host's, for host/rollback.cpp, which saves
-#           the whole game and puts it back (JSRF_TEST_ROLLBACK)
 #   bounds  a check of every index into a table, which says each that is past the table's end (host/bounds.cpp,
 #           tools/bounds.py). On the Xbox such a read met whatever Jet2's table was followed by; here that is
 #           wherever the linker put it, another place in every build
 VARIANT = ''
+# Every build has the game's data and code in sections of their own, apart from the host's (host/state.h), for
+# host/rollback.cpp, which keeps the whole game and puts it back: an event of the online world rewinds
+STATE_FLAGS = ['-include', str(HOST / 'state.h')]
 VARIANT_FLAGS = {'': [], '-cover': ['-fprofile-instr-generate', '-fcoverage-mapping'],
-                 '-bounds': ['-fsanitize=array-bounds', '-fno-sanitize-trap=all'],
-                 '-state': ['-include', str(HOST / 'state.h')]}
+                 '-bounds': ['-fsanitize=array-bounds', '-fno-sanitize-trap=all']}
 OUT = BUILD / 'wide'   # the objects, the host's and what the link leaves
 XDK64 = OUT / 'xdk64'
 EXE = 'Jet2.exe'
@@ -449,10 +444,9 @@ JOBS = int(os.environ.get('JOBS', os.cpu_count()))   # compilers at a time
 # same clang: SYSROOTS has the system's headers and libraries (.local/sysroot-linux-x64 is a copy of Ubuntu's
 # /usr/include and of the libraries the game links with).
 SYSROOTS = {'x86_64-linux-gnu': PORT / '.local/sysroot-linux-x64'}
-# macOS on Apple silicon, built on the Mac itself: the SDK is Xcode's, the libraries Homebrew's (SDL3, the Vulkan
-# loader and MoltenVK, OpenSSL), and the SSE the game's math is written in is NEON by sse2neon (x64/arm64)
-DARWIN = 'arm64-apple-macos14'
-BREW = Path('/opt/homebrew')
+# macOS on Apple silicon, built on the Mac itself: the SDK is Xcode's, SDL3 tools/sdl3.py's, the compiler and the other
+# libraries tools/fetch.py's, and the SSE the game's math is written in is NEON by sse2neon (x64/arm64)
+DARWIN = f'arm64-apple-macos{fetch.DEPLOYMENT}'
 # Android on ARM64, built on the Mac with Google's NDK: the game and the launcher are libraries of one app
 # (tools/android.py packs them and makes the two libraries they load, SDL3 and the HLSL compiler)
 ANDROID = 'aarch64-linux-android33'
@@ -486,9 +480,7 @@ def arm64_includes(target):
     if not target.startswith(('arm64', 'aarch64')):
         return []
     # (its PRECISE_SQRT and PRECISE_DIV are for 32-bit ARM: on ARM64 they put estimates in place of the exact instructions)
-    # (Android's: sse2neon.h alone of Homebrew's headers, which are macOS's)
-    neon = ['-I' + str(ANDROID_WORK / 'include')] if target == ANDROID else [f'-I{BREW / "include"}']
-    return [f'-I{X64_FUNCS / "arm64"}', *neon, '-DSSE2NEON_PRECISE_MINMAX=1']
+    return [f'-I{X64_FUNCS / "arm64"}', f'-I{fetch.HEADERS}', '-DSSE2NEON_PRECISE_MINMAX=1']
 
 
 def posix_command(target, suffix, flags):
@@ -503,7 +495,7 @@ def posix_command(target, suffix, flags):
             '-fms-extensions', '-fms-compatibility', '-fms-compatibility-version=19.40', '-fdeclspec', '-fshort-wchar',
             '-Xclang', '-fno-wchar', '-mms-bitfields', *CLANG_FLAGS, '-ferror-limit=30', *own, *os.environ.get('GAME_CFLAGS', '').split(),
             '-include', 'posix.h', '-include', 'ptr32.h', *arm64_includes(target), f'-I{X64_FUNCS / "posix"}', f'-I{X64_FUNCS / "include"}',
-            *(android_includes() if target == ANDROID else []), '-idirafter', str(XDK64), *VARIANT_FLAGS[VARIANT]]
+            *(android_includes() if target == ANDROID else []), '-idirafter', str(XDK64), *STATE_FLAGS, *VARIANT_FLAGS[VARIANT]]
 
 
 def android_includes():
@@ -543,7 +535,7 @@ def compile_game(env, target=None):
     """Compiles every game, MUSASHI and CRI unit of build/src, each with its own flags: by the current MSVC for Windows,
     by clang for another system (target, of SYSROOTS). An object is kept while its unit, the files it includes and its
     flags are unchanged. Returns the objects, in the order of their paths."""
-    out = OUT / (f'obj-{target}{VARIANT}' if target else 'obj')
+    out = OUT / (f'obj-{target}{VARIANT}' if target else 'obj' + VARIANT)
     to = lambda path: ['-o', str(path)]
     out.mkdir(parents=True, exist_ok=True)
     xdk64_headers()
@@ -566,15 +558,18 @@ def compile_game(env, target=None):
         # libraries are packed the same: their structures hold pointers, and the game's units and theirs share them
         flags += COMPILER['flags_game'].split()
         flags += ['/FIptr32.h']
+        # on Windows: the unit's data and code in sections of the game's own (host/state.h), but CRI's
+        if not target and unit.suffix != '.asm' and not rel.startswith('CRI/'):
+            flags += [f'/FI{HOST / "state.h"}']
         files = {unit.resolve()} if unit.suffix == '.asm' else closure(unit.resolve(), set())
         command = posix_command(target, unit.suffix, flags) if target else None
-        # --state: CRI's library plays its streams on a thread of its own and is no part of what is saved and put back
-        if command and VARIANT == '-state' and rel.startswith('CRI/'):
+        # CRI's library plays its streams on a thread of its own and is no part of what is saved and put back
+        if command and rel.startswith('CRI/'):
             at = command.index(str(HOST / 'state.h'))
             command = command[:at - 1] + command[at + 1:]
         digest = hashlib.sha256(json.dumps([CL, *flags, *(command or [])]).encode())
         digest.update(own_headers)
-        if VARIANT == '-state': digest.update((HOST / 'state.h').read_bytes())
+        digest.update((HOST / 'state.h').read_bytes())
         for f in sorted(files):
             digest.update(str(f.relative_to(SHADOW.resolve())).encode()); digest.update(f.read_bytes())
         obj = out / (rel.replace('/', '__') + ('.o' if target else '.obj'))
@@ -688,10 +683,10 @@ def link_posix(env, target, objs):
     out.mkdir(parents=True, exist_ok=True)
     clang = [compiler(target, 'clang++'), *target_flags(target), '-stdlib=libc++']
     common = [*clang, '-c', '-g', '-O2', '-fPIC', '-std=c++20', '-fms-extensions', '-fdeclspec', '-ffp-contract=off', '-w',
-              '-ferror-limit=40', *([f'-DJET2_{VARIANT[1:].upper()}'] if VARIANT else []), '-DNOMINMAX', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"',
+              '-ferror-limit=40', '-DJET2_STATE', *([f'-DJET2_{VARIANT[1:].upper()}'] if VARIANT else []), '-DNOMINMAX', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"',
               *online_defines('-D'), *arm64_includes(target), f'-I{HOST / "posix"}', f'-I{HOST}',
-              *([f'-I{BREW / "include"}', f'-I{BREW / "opt/openssl@3/include"}'] if target == DARWIN else []),
-              *([f'-I{HOST / "android"}', f'-I{ANDROID_WORK / "sdl/include"}'] if target == ANDROID else [])]
+              *([f'-I{sdl3.macos() / "include"}', f'-I{fetch.spirv_cross() / "include"}'] if target == DARWIN else []),
+              *([f'-I{ANDROID_WORK / "sdl/include"}'] if target == ANDROID else [])]
     headers = max(p.stat().st_mtime for p in [*HOST.glob('*.h'), *(HOST / 'posix').glob('*.h'), PORT / 'build.py', PORT / 'VERSION'])   # (the version is compiled in)
     sources = [s for s in sorted(HOST.glob('*.cpp')) if s.name not in WINDOWS_ONLY] + sorted((HOST / 'posix').glob('*.cpp'))
     if target == DARWIN:   # Metal 4 (gpu_metal.mm) is macOS's renderer, in place of Vulkan
@@ -703,7 +698,7 @@ def link_posix(env, target, objs):
         if obj.exists() and obj.stat().st_mtime >= max(src.stat().st_mtime, headers):
             return obj
         if src.suffix == '.mm':
-            # Objective-C++, with ARC, by Xcode's clang: Homebrew's sends class messages through stubs (objc_msgSendClass$)
+            # Objective-C++, with ARC, by Xcode's clang: LLVM's sends class messages through stubs (objc_msgSendClass$)
             # that only Apple's linker makes
             r = subprocess.run(['xcrun', 'clang++', *common[1:], '-x', 'objective-c++', '-fobjc-arc', '-o', str(obj), str(src)],
                                capture_output=True, text=True, errors='replace')
@@ -783,10 +778,10 @@ def link_posix(env, target, objs):
 </plist>
 ''')
         link = [*clang, f'-Wl,-sectcreate,__TEXT,__info_plist,{out / "Info.plist"}', f'--ld-path={tool("ld64.lld")}', *os.environ.get('GAME_LDFLAGS', '').split(), *(['-fprofile-instr-generate'] if VARIANT == '-cover' else []), '-o', str(exe), '-Wl,--error-limit=0', '-Wl,-dead_strip_dylibs',
-                f'-L{BREW / "lib"}', f'-L{BREW / "opt/openssl@3/lib"}', f'-Wl,-rpath,{BREW / "lib"}', '-Wl,-rpath,@executable_path']
-        spirv = BREW / 'opt/spirv-cross/lib'
-        libs = ['-lSDL3', '-lssl', '-lcrypto', '-lm', *[str(spirv / f'libspirv-cross-{p}.a') for p in ('c', 'msl', 'hlsl', 'cpp', 'reflect', 'glsl', 'util', 'core')],
-                *[a for f in ('Metal', 'MetalFX', 'QuartzCore', 'Foundation') for a in ('-framework', f)]]
+                f'-L{sdl3.MACOS}', '-Wl,-rpath,@executable_path']
+        spirv = fetch.spirv_cross() / 'lib'
+        libs = ['-lSDL3', '-lm', *[str(spirv / f'libspirv-cross-{p}.a') for p in ('c', 'msl', 'hlsl', 'cpp', 'reflect', 'glsl', 'util', 'core')],
+                *[a for f in ('Metal', 'QuartzCore', 'Foundation') for a in ('-framework', f)]]
         inputs = [*hosts, str(out / 'real.o'), commons, *objs]
         defsym = lambda name, to: f'-Wl,-alias,{to},{name}'
     elif target == ANDROID:
@@ -804,7 +799,7 @@ def link_posix(env, target, objs):
         # (the libraries a release has beside the program, SDL3, are found there first: -rpath $ORIGIN)
         link = [*clang, '-fuse-ld=lld', '-static-libstdc++', '-o', str(exe), '-Wl,-rpath,$ORIGIN', '-Wl,--allow-multiple-definition', '-Wl,--error-limit=0', '-Wl,--no-demangle',
                 *[f'-Wl,--wrap={n}' for n in ('malloc', 'free', 'calloc', 'realloc')]]
-        libs = ['-lSDL3', '-lvulkan', '-lssl', '-lcrypto', '-lm']
+        libs = ['-lSDL3', '-lvulkan', '-lm']
         inputs = [*hosts, str(out / 'commons.o'), *objs]
         defsym = lambda name, to: f'-Wl,--defsym={name}={to}'
 
@@ -875,8 +870,8 @@ def link_posix(env, target, objs):
         print('\n'.join(r.stderr.splitlines()[-40:]))
         sys.exit(1)
     # the HLSL compiler the Vulkan renderer loads, beside the program
-    if mac:   # built from DirectXShaderCompiler's source (.local/dxc-src), as Microsoft has no build of it for macOS
-        shutil.copy2(PORT / '.local/dxc-src/build/lib/libdxcompiler.dylib', PORT / 'libdxcompiler.dylib')
+    if mac:
+        shutil.copy2(fetch.dxc(), PORT / 'libdxcompiler.dylib')
     elif target != ANDROID:   # (tools/android.py packs Android's)
         shutil.copy2(PORT / '.local/dxc-linux/lib/libdxcompiler.so', PORT / 'libdxcompiler.so')
     print(f'linked {exe.name}, {len(extra)} aliases, {len(missing)} stubbed')
@@ -886,22 +881,22 @@ def link_posix(env, target, objs):
 
 def build_posix_launcher(target, out, clang):
     """launcher, in the repository root: launch/launcher.cpp as SDL's window, over host/posix's kernel (its threads and
-    files), pads and PNG files, as the game's host has them."""
+    files) and PNG files, and host/pads.cpp, as the game's host has them."""
     mac = target == DARWIN
     flags = [*clang, '-c', '-g', '-O2', '-fPIC', '-std=c++20', '-fms-extensions', '-fdeclspec', '-w', '-DNOMINMAX', '-DUNICODE',
              f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *online_defines('-D'), *arm64_includes(target), f'-I{HOST / "posix"}',
-             f'-I{HOST}', *([f'-I{BREW / "include"}'] if mac else []),
-             *([f'-I{HOST / "android"}', f'-I{ANDROID_WORK / "sdl/include"}'] if target == ANDROID else [])]
+             f'-I{HOST}', *([f'-I{sdl3.MACOS / "include"}'] if mac else []),
+             *([f'-I{ANDROID_WORK / "sdl/include"}'] if target == ANDROID else [])]
     objs = []
-    for src in [PORT / 'launch/launcher.cpp', HOST / 'posix/kernel.cpp', HOST / 'posix/pads.cpp', HOST / 'posix/png.cpp', HOST / 'monocypher.cpp']:   # (monocypher: the Link page's talk with the server, host/vault.h)
+    for src in [PORT / 'launch/launcher.cpp', HOST / 'posix/kernel.cpp', HOST / 'pads.cpp', HOST / 'png.cpp', HOST / 'monocypher.cpp']:   # (monocypher: the Link page's talk with the server, host/vault.h)
         obj = out / f'launcher_{src.stem}.o'
         r = subprocess.run([*flags, '-o', str(obj), str(src)], capture_output=True, text=True, errors='replace')
         if r.returncode:
             sys.exit(f'{src.name}:\n' + (r.stdout + r.stderr)[-6000:])
         objs.append(str(obj))
     if mac:
-        link = [*clang, f'--ld-path={tool("ld64.lld")}', '-o', str(PORT / 'launcher'), *objs, f'-L{BREW / "lib"}',
-                f'-Wl,-rpath,{BREW / "lib"}', '-Wl,-rpath,@executable_path', '-Wl,-rpath,@executable_path/../Frameworks', '-lSDL3',
+        link = [*clang, f'--ld-path={tool("ld64.lld")}', '-o', str(PORT / 'launcher'), *objs, f'-L{sdl3.MACOS}',
+                '-Wl,-rpath,@executable_path', '-Wl,-rpath,@executable_path/../Frameworks', '-lSDL3',
                 '-framework', 'CoreFoundation']
     elif target == ANDROID:
         link = [*clang, '-shared', '-fuse-ld=lld', '-static-libstdc++', '-o', str(out / 'liblauncher.so'), '-Wl,-soname,liblauncher.so', '-Wl,-z,defs',
@@ -998,7 +993,6 @@ def main():
     parser.add_argument('--masm', help='ml.exe of MASM 6.15.8803, copied to .local/masm the first time')
     parser.add_argument('--target', choices=sorted(SYSROOTS), help='build for another system, with clang (on a Mac, the Mac itself unless told)')
     parser.add_argument('--cover', action='store_true', help='not for Windows: Jet2_cover, the game with line coverage for tools/tour.py (LLVM_PROFILE_FILE)')
-    parser.add_argument('--state', action='store_true', help='not for Windows: Jet2_state, the game with its data apart from the host\'s, for host/rollback.cpp (JSRF_TEST_ROLLBACK)')
     parser.add_argument('--bounds', action='store_true', help='not for Windows: Jet2_bounds, the game saying each index past the end of a table, for tools/bounds.py')
     parser.add_argument('--exe', help='link the game to this name in the repository root (Jet2_music.exe) and build nothing else: a test build beside a Jet2.exe that is running')
     args = parser.parse_args()
@@ -1012,7 +1006,7 @@ def main():
         sys.exit('--cover or --bounds, one at a time')
     if (args.cover or args.bounds) and not args.target:
         sys.exit('--cover and --bounds are clang\'s, for the other systems (on Windows host/cover.cpp measures Jet2.exe as it is)')
-    VARIANT = '-cover' if args.cover else '-bounds' if args.bounds else '-state' if args.state else ''
+    VARIANT = '-cover' if args.cover else '-bounds' if args.bounds else ''
     if args.bounds:
         SHADOW = BUILD / 'src-bounds'   # (its declarations are changed: size_externs)
     if args.xdk:
@@ -1024,6 +1018,8 @@ def main():
             sys.exit(f'On a Mac the builds are the ones for {DARWIN} and {ANDROID}')
         if not (XDK_INCLUDE / 'XTL.h').exists():
             sys.exit('The XDK 4361 is not set up: its include folder goes in .local/xdk/include')
+        fetch.llvm()
+        fetch.headers()
         env = dict(os.environ)
     else:
         check_tools()
@@ -1042,12 +1038,15 @@ def main():
         return link_posix(env, args.target, objs)
     hosts = []
     headers = max([p.stat().st_mtime for p in HOST.glob('*.h')] + [(PORT / 'VERSION').stat().st_mtime])   # (the version is compiled in)
-    host_includes = [f'/I{VULKAN_HEADERS}', f'/I{DXC / "inc"}', f'/I{DLSS / "include"}',
+    host_includes = [f'/I{VULKAN_HEADERS}', f'/I{DXC / "inc"}', f'/I{sdl3.windows() / "include"}',
                      f'/DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *online_defines()]
-    host_cl = ['cl', '/Zi', f'/Fd{OUT / "host.pdb"}']
+    host_out = OUT
+    host_out.mkdir(parents=True, exist_ok=True)
+    host_includes.append('/DJET2_STATE')
+    host_cl = ['cl', '/Zi', f'/Fd{host_out / "host.pdb"}']
 
     def host_unit(src):
-        obj = OUT / (src.stem + '.obj')
+        obj = host_out / (src.stem + '.obj')
         if not obj.exists() or obj.stat().st_mtime < max(src.stat().st_mtime, headers):
             common = [*host_cl, '/nologo', '/c', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20',
                       '/DWIN32_LEAN_AND_MEAN', '/DNOMINMAX', '/D_CRT_SECURE_NO_WARNINGS', *host_includes]
@@ -1064,15 +1063,15 @@ def main():
         sys.exit(1)
     hosts += [str(r) for r in results]
     for src in sorted(HOST.glob('*.asm')):
-        obj = OUT / (src.stem + '_asm.obj')
-        r = run(env, ['ml64', '/nologo', '/c', '/Cx', f'/Fo{obj}', str(src)], cwd=OUT)
+        obj = host_out / (src.stem + '_asm.obj')
+        r = run(env, ['ml64', '/nologo', '/c', '/Cx', '/DJET2_STATE', f'/Fo{obj}', str(src)], cwd=OUT)
         if r.returncode:
             sys.exit(r.stdout[-3000:])
         hosts.append(str(obj))
     libs = ['libcmt.lib', 'libcpmt.lib', 'libvcruntime.lib', 'libucrt.lib', 'legacy_stdio_definitions.lib',
-            'kernel32.lib', 'user32.lib', 'gdi32.lib', 'ole32.lib', 'winmm.lib', 'dxgi.lib',
-            'ntdll.lib', 'xaudio2.lib', 'dbghelp.lib', 'advapi32.lib', 'windowscodecs.lib',
-            'ws2_32.lib', 'bcrypt.lib', 'winhttp.lib', 'iphlpapi.lib', str(DLSS / 'lib/Windows_x86_64/x64/nvsdk_ngx_s.lib')]
+            'kernel32.lib', 'user32.lib', 'ole32.lib', 'winmm.lib',
+            'ntdll.lib', 'dbghelp.lib', 'advapi32.lib',
+            'ws2_32.lib', 'bcrypt.lib', str(sdl3.WINDOWS / 'SDL3.lib')]
     # The game has no console (/subsystem:windows):
     # its log is jsrf.log and redirected output.
     args = ['/nologo', '/machine:x64', '/subsystem:windows', '/entry:mainCRTStartup', '/incremental:no', '/force:multiple',
@@ -1130,9 +1129,9 @@ def main():
     if r.returncode:
         sys.exit(r.stdout[-3000:])
     (BUILD / 'launcher').mkdir(exist_ok=True)   # (its objects: the launcher's own and monocypher's, for the Link page)
-    r = run(env, ['cl', '/nologo', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20', '/DUNICODE', f'/DJET2_VERSION="{version}"', *online_defines(), f'/Fo{BUILD / "launcher"}\\',
-                  f'/Fe{PORT / "launcher.exe"}', str(PORT / 'launch/launcher.cpp'), str(HOST / 'monocypher.cpp'), str(BUILD / 'launcher.res'), '/link', '/subsystem:windows',
-                  '/manifest:embed', 'user32.lib', 'gdi32.lib', 'wininet.lib'])
+    r = run(env, ['cl', '/nologo', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20', '/DUNICODE', f'/DJET2_VERSION="{version}"', *online_defines(), f'/I{sdl3.WINDOWS / "include"}', f'/Fo{BUILD / "launcher"}\\',
+                  f'/Fe{PORT / "launcher.exe"}', str(PORT / 'launch/launcher.cpp'), str(HOST / 'pads.cpp'), str(HOST / 'png.cpp'), str(HOST / 'monocypher.cpp'), str(BUILD / 'launcher.res'), '/link', '/subsystem:windows',
+                  '/entry:mainCRTStartup', '/manifest:embed', str(sdl3.WINDOWS / 'SDL3.lib')])
     if r.returncode:
         sys.exit(r.stdout[-3000:])
     # jet2-server.exe: the online world's server (server/server.cpp), here to test with (tools/nettest.py --roam); on
@@ -1142,10 +1141,10 @@ def main():
                   str(PORT / 'server/server.cpp'), str(HOST / 'monocypher.cpp')])
     if r.returncode:
         sys.exit(r.stdout[-3000:])
+    # the pads (host/pads.cpp), loaded beside both programs
+    shutil.copy2(sdl3.WINDOWS / 'SDL3.dll', PORT / 'SDL3.dll')
     # Vulkan's runtime HLSL compiler (Microsoft's DXC, HLSL to SPIR-V), loaded beside Jet2.exe
     shutil.copy2(DXC / 'bin/x64/dxcompiler.dll', PORT / 'dxcompiler.dll')
-    # DLAA's network (NVIDIA's DLSS), loaded beside Jet2.exe by the library linked into it
-    shutil.copy2(DLSS / 'lib/Windows_x86_64/rel/nvngx_dlss.dll', PORT / 'nvngx_dlss.dll')
 
 
 if __name__ == '__main__':

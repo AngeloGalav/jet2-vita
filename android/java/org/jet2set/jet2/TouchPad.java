@@ -25,6 +25,7 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
     private static final int PAD = -1, MOVE = -2, LOOK = -3, NONE = -4;
 
     static native void nativeTouch(int buttons, int lx, int ly, int rx, int ry);
+    static native void nativeDrag(float down);   // of the screen's height: the chat's, while a line of it is typed
 
     private static class Button {
         final int id;
@@ -218,6 +219,7 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
                 for (int i = 0; i < event.getPointerCount(); i++) {
                     int p = event.getPointerId(i) & 63;
                     float x = event.getX(i), y = event.getY(i);
+                    if (what[p] < 0) nativeDrag((y - lastY[p]) / Math.max(getHeight(), 1));
                     if (what[p] == MOVE) {
                         moveToX = x;
                         moveToY = y;

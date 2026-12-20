@@ -17,11 +17,8 @@ static void Add(std::string & s, const char * format, ...) {
 	s += line;
 }
 
-// velocity: the shaders of the scene under temporal anti-aliasing (DLAA; device.cpp's Velocity). The vertex shader
-// moves the picture by the frame's jitter and gives the pixel shader the vertex's place without it, in this frame and
-// in the one before; the pixel shader writes the difference to a second target.
-std::string ShaderCommonSource(bool velocity) {
-	std::string s = R"(
+std::string ShaderCommonSource() {
+	return R"(
 struct V2P {
 	float4 pos : SV_Position;
 	float4 d0 : COLOR0;
@@ -31,9 +28,8 @@ struct V2P {
 	float4 t2 : TEXCOORD2;
 	float4 t3 : TEXCOORD3;
 	float fog : TEXCOORD4;
+};
 )";
-	if (velocity) s += "\tfloat4 cur : TEXCOORD5;\n\tfloat4 prev : TEXCOORD6;\n";
-	return s + "};\n";
 }
 
 // The vertex shaders' constants (device.cpp's VertexHeader, ProgramConstants and FixedConstants): what every one
@@ -99,10 +95,6 @@ static std::string Mask(uint32_t mask) {
 	return s;
 }
 
-// The program written a second time over the constants of the frame before (p for c): a shader is made on any of the
-// compile threads.
-static thread_local bool t_previous;
-
 static std::string Operand(const uint32_t * in, uint32_t negate, uint32_t swizzle, uint32_t temp, uint32_t mux) {
 	char name[64] = "float4(0,0,0,0)";
 	if (mux == 1) {
@@ -111,8 +103,8 @@ static std::string Operand(const uint32_t * in, uint32_t negate, uint32_t swizzl
 		snprintf(name, sizeof name, "v%u", Field(in[1], 9, 4));
 	} else if (mux == 3) {
 		uint32_t index = Field(in[1], 13, 8);
-		if (Field(in[3], 1, 1)) snprintf(name, sizeof name, t_previous ? "ConstantP(%u + a0)" : "Constant(%u + a0)", index);
-		else snprintf(name, sizeof name, t_previous ? "p[%u]" : "c[%u]", index < 192 ? index : 0);
+		if (Field(in[3], 1, 1)) snprintf(name, sizeof name, "Constant(%u + a0)", index);
+		else snprintf(name, sizeof name, "c[%u]", index < 192 ? index : 0);
 	}
 	std::string s = negate ? "(-" : "(";
 	s += name;
@@ -130,16 +122,13 @@ static const char * OutputName(uint32_t index) {
 // The registers a program starts with and its instructions: the body of the shader, which leaves its outputs.
 static std::string ProgramBody(const DWORD * program, UINT length, uint16_t attributes);
 
-std::string ProgramVertexSource(const DWORD * program, UINT length, uint16_t attributes, bool velocity) {
-	std::string s = ShaderCommonSource(velocity);
+std::string ProgramVertexSource(const DWORD * program, UINT length, uint16_t attributes) {
+	std::string s = ShaderCommonSource();
 	UINT constants = ProgramConstantCount(program, length);
 	s += VertexConstantsHead;
-	if (velocity) s += "\tfloat4 jitter;\n";
 	Add(s, "\tfloat4 c[%u];\n", constants);
-	if (velocity) Add(s, "\tfloat4 p[%u];\n", constants);   // c in the frame before
 	s += "};\n";
 	Add(s, "float4 Constant(int index) { return (index < 0 || index > %u) ? float4(0,0,0,0) : c[index]; }\n", constants - 1);
-	if (velocity) Add(s, "float4 ConstantP(int index) { return (index < 0 || index > %u) ? float4(0,0,0,0) : p[index]; }\n", constants - 1);
 	s += R"(
 float Rcc(float x) {
 	float r = x == 0 ? 1.884467e19 : 1.0 / x;
@@ -167,12 +156,6 @@ float4 Mul(float4 a, float4 b) { return float4(a.x == 0 || b.x == 0 ? 0 : a.x * 
 	a.z == 0 || b.z == 0 ? 0 : a.z * b.z, a.w == 0 || b.w == 0 ? 0 : a.w * b.w); }
 )";
 	InputHeader(s, attributes);
-	if (velocity) {
-		// where the program put the vertex in the frame before
-		t_previous = true;
-		s += "float4 Previous(VIn i) {\n" + ProgramBody(program, length, attributes) + "\treturn r12;\n}\n";
-		t_previous = false;
-	}
 	s += "V2P main(VIn i) {\n";
 	s += ProgramBody(program, length, attributes);
 	// the program leaves screen coordinates and the w of clip space: back to clip space of the whole target
@@ -196,16 +179,6 @@ float4 Mul(float4 a, float4 b) { return float4(a.x == 0 || b.x == 0 ? 0 : a.x * 
 	o.d1 = saturate(oD1);
 	o.t0 = oT0; o.t1 = oT1; o.t2 = oT2; o.t3 = oT3;
 	o.fog = oFog.x;
-)";
-	if (velocity) s += R"(
-	o.cur = o.pos;
-	float4 q = Previous(i);
-	float qw = q.w;
-	if (qw == 0) qw = 1;
-	if (abs(qw) < 1e-10) qw = 1e-10;
-	float2 qn = float2(q.x * screen.x - 1 + depthRange.z, 1 - q.y * screen.y - depthRange.w);
-	o.prev = float4((qn.x * screen.z + screen.w) * qw, qn.y * qw, q.z * qw, qw);
-	o.pos.xy += jitter.xy * o.pos.w;
 )";
 	s += "\treturn o;\n}\n";
 	return s;
@@ -373,10 +346,8 @@ void RunVertexProgram(const DWORD * program, UINT length, const float v[16][4], 
 std::string FixedVertexSource(const uint32_t fixed[4], uint16_t attributes) {
 	uint32_t flags = fixed[0];
 	int lightCount = (flags >> 8) & 15;
-	bool velocity = (flags & FIXED_VELOCITY) && !(flags & FIXED_TRANSFORMED);
-	std::string s = ShaderCommonSource(velocity);
+	std::string s = ShaderCommonSource();
 	s += VertexConstantsHead;
-	if (velocity) s += "\tfloat4 jitter;\n\trow_major float4x4 previousWorldViewProjection;\n";
 	if (!(flags & FIXED_TRANSFORMED)) {
 		s += VertexConstantsTransform;
 		if (flags & FIXED_LIGHTING) s += VertexConstantsLighting;
@@ -494,17 +465,6 @@ std::string FixedVertexSource(const uint32_t fixed[4], uint16_t attributes) {
 		}
 		Add(s, "\t\to.t%d = t;\n\t}\n", stage);
 	}
-	if (velocity) s += R"(
-	o.cur = o.pos;
-	{
-		float4 was = mul(position, previousWorldViewProjection);
-		float wx = was.x * screenView.z * 0.5 + was.w * (screenView.x + screenView.z * 0.5);
-		float wy = -was.y * screenView.w * 0.5 + was.w * (screenView.y + screenView.w * 0.5);
-		o.prev = float4((wx * screen.x - was.w) * screen.z + screen.w * was.w, was.w - wy * screen.y,
-		                was.z * (depthRange.y - depthRange.x) + was.w * depthRange.x, was.w);
-	}
-	o.pos.xy += jitter.xy * o.pos.w;
-)";
 	s += "\treturn o;\n}\n";
 	return s;
 }
@@ -516,8 +476,7 @@ std::string FixedVertexSource(const uint32_t fixed[4], uint16_t attributes) {
 // [4..7] per stage: the dimension of the bound texture (0 none, 2, 3, 6 cube), bit 8 alpha kill, bit 9 projected,
 // bit 10 (PIXEL_OPAQUE, from the host) a texture without alpha that the host keeps with it: alpha read as 1.
 // Combiners: [8] count word, [9] texture modes, [10] final ABCD, [11] final EFG, then 8 x (rgb in, rgb out,
-// alpha in, alpha out) from [12]; [44] input texture, [45] dot mapping. [46] and [47] are the host's (PIXEL_KEY_VELOCITY,
-// PIXEL_KEY_HDR: with HDR the light added last, the specular colour and the final combiner's sum, goes on past white).
+// alpha in, alpha out) from [12]; [44] input texture, [45] dot mapping. [47] is the host's (PIXEL_KEY_HDR: with HDR the light added last, the specular colour and the final combiner's sum, goes on past white).
 // Texture stages: from [8], 4 x (colour op, arg0, arg1, arg2, alpha op, arg0, arg1, arg2, result).
 void MakePixelKey(uint32_t * key, bool combiners, const int * dimensions) {
 	memset(key, 0, PIXEL_KEY_SIZE * sizeof *key);
@@ -832,8 +791,7 @@ static void TextureStages(std::string & s, const uint32_t * key) {
 }
 
 std::string PixelSource(const uint32_t * key, size_t) {
-	bool velocity = key[PIXEL_KEY_VELOCITY] != 0;
-	std::string s = ShaderCommonSource(velocity);
+	std::string s = ShaderCommonSource();
 	s += PixelConstants;
 	for (int i = 0; i < 4; i++) {
 		int dimension = key[4 + i] & 0xFF;
@@ -863,7 +821,7 @@ std::string PixelSource(const uint32_t * key, size_t) {
 			Add(s, "float4 Fetch%d(float2 uv) { return float4(FetchRaw%d(uv).rgb, 1); }\n", i, i);
 		}
 	}
-	s += velocity ? "float4 Shade(V2P i) {\n" : "float4 main(V2P i) : SV_Target {\n";
+	s += "float4 main(V2P i) : SV_Target {\n";
 	s += "\tfloat4 zero = 0, v0 = i.d0, v1 = i.d1;\n";
 	switch (key[2]) {
 	case 1: s += "\tfloat fogFactor = saturate(i.fog);\n"; break;
@@ -884,10 +842,5 @@ std::string PixelSource(const uint32_t * key, size_t) {
 	static const char * view = getenv("JSRF_VIEW");
 	if (view && !key[0] && (key[4] & 0xFF) == 2 && (key[5] & 0xFF) == 2) Add(s, "\tresult = float4(%s.rgb, 1);\n", view);
 	s += "\treturn result;\n}\n";
-	// the motion: where the pixel was in the frame before less where it is, in shares of the picture
-	if (velocity)
-		s += "struct Out { float4 colour : SV_Target0; float2 motion : SV_Target1; };\n"
-		     "Out main(V2P i) {\n\tOut o;\n\to.colour = Shade(i);\n"
-		     "\to.motion = (i.prev.xy / i.prev.w - i.cur.xy / i.cur.w) * float2(0.5, -0.5);\n\treturn o;\n}\n";
 	return s;
 }

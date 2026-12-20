@@ -1,10 +1,11 @@
 // <winsock2.h> for the systems that are not Windows: Berkeley sockets under Winsock's names, as the host's units
-// that came from Windows use them (online.cpp).
+// that came from Windows use them (net.cpp, online.cpp, vault.h).
 #pragma once
 #include <windows.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <poll.h>
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -20,6 +21,8 @@ typedef int SOCKET;
 #define WSAECONNRESET ECONNRESET
 #define WSAEMSGSIZE EMSGSIZE
 #define WSAEWOULDBLOCK EWOULDBLOCK
+typedef struct pollfd WSAPOLLFD;
+#define WSAPoll poll
 #ifndef MAKEWORD
 #define MAKEWORD(low, high) ((WORD)(((BYTE)(low)) | ((WORD)((BYTE)(high))) << 8))
 #endif

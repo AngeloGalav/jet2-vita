@@ -8,86 +8,15 @@
 #include <string>
 #include "host.h"
 #include "modes.h"
-#ifdef _WIN32
-#include <dxgi1_6.h>
-#include "gpu.h"
-#endif
 
 HostOptions g_options;
-HWND g_window;
+SDL_Window * g_window;
 volatile bool g_dumpRequested;
 
+// The window itself is host/sdlwindow.cpp's, which tells this file what it asks the system for:
 void HostResizeWindow();
 void HostMonitorSize(int & width, int & height);
-
-// The window itself is Windows' here, and SDL's on the other systems (host/posix/window.cpp), which has its own
-// HostCreateWindow, HostResizeWindow, HostPumpMessages and HostMonitorSize, and tells this file what it asks the
-// system for:
-#ifndef _WIN32
-bool HostWindowRoom(int & width, int & height);                    // the largest picture a window on the desktop holds
-#endif
-
-#ifdef _WIN32
-// The monitor the game's window is on (the primary one before there is a window).
-static RECT MonitorRect() {
-	POINT point = { 0, 0 };
-	HMONITOR monitor = g_window ? MonitorFromWindow(g_window, MONITOR_DEFAULTTONEAREST)
-	                            : MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY);
-	MONITORINFO info = { sizeof info };
-	if (!GetMonitorInfoA(monitor, &info))
-		return { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
-	return info.rcMonitor;
-}
-
-void HostMonitorSize(int & width, int & height) {
-	RECT r = MonitorRect();
-	width = r.right - r.left;
-	height = r.bottom - r.top;
-}
-
-// Whether that monitor shows HDR now, and the brightest it shows, in nits (DXGI says it of every monitor, whatever draws).
-bool gpu::DisplayHdr(HWND window, float * peak) {
-	IDXGIFactory1 * factory = nullptr;
-	if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory))) return false;
-	HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
-	bool hdr = false;
-	IDXGIAdapter1 * adapter = nullptr;
-	for (UINT a = 0; !hdr && factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; a++) {
-		IDXGIOutput * output = nullptr;
-		for (UINT o = 0; !hdr && adapter->EnumOutputs(o, &output) != DXGI_ERROR_NOT_FOUND; o++) {
-			IDXGIOutput6 * output6 = nullptr;
-			DXGI_OUTPUT_DESC1 desc;
-			if (SUCCEEDED(output->QueryInterface(__uuidof(IDXGIOutput6), (void **)&output6))) {
-				if (SUCCEEDED(output6->GetDesc1(&desc)) && desc.Monitor == monitor &&
-				    desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) {
-					hdr = true;
-					if (peak) *peak = desc.MaxLuminance;
-				}
-				output6->Release();
-			}
-			output->Release();
-		}
-		adapter->Release();
-	}
-	factory->Release();
-	return hdr;
-}
-
-// The largest picture a window on the monitor holds: its work area, less a window's frame.
-static bool HostWindowRoom(int & width, int & height) {
-	POINT point = { 0, 0 };
-	HMONITOR monitor = g_window ? MonitorFromWindow(g_window, MONITOR_DEFAULTTONEAREST)
-	                            : MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY);
-	MONITORINFO info = { sizeof info };
-	if (!GetMonitorInfoA(monitor, &info)) return false;
-	RECT work = info.rcWork;
-	RECT frame = { 0, 0, 0, 0 };
-	AdjustWindowRect(&frame, WS_OVERLAPPEDWINDOW, FALSE);
-	width = work.right - work.left - (frame.right - frame.left);
-	height = work.bottom - work.top - (frame.bottom - frame.top);
-	return true;
-}
-#endif
+bool HostWindowRoom(int & width, int & height);   // the largest picture a window on the desktop holds
 
 static void FitWindowedResolution() {
 	if (g_options.fullscreen) return;
@@ -104,9 +33,6 @@ static void FitWindowedResolution() {
 	}
 }
 
-extern "C" int HostNetKey(unsigned message, unsigned long long key);   // host/online.cpp: the chat's keys
-extern "C" void HostNetCancel(void);   // host/online.cpp: leaves the online world
-
 // Mouse look (Modern, with freelook): how far the mouse has moved since host/input.cpp last took it, in its counts
 static volatile LONG s_mouseX, s_mouseY;
 bool HostMouseLook() { return g_options.mouseLook && g_options.freeLook; }
@@ -114,68 +40,20 @@ void HostMouseTake(long * x, long * y) {
 	*x = InterlockedExchange(&s_mouseX, 0);
 	*y = InterlockedExchange(&s_mouseY, 0);
 }
-#ifndef _WIN32
-// The mouse moved by so many counts (host/posix/window.cpp)
+// The mouse moved by so many counts (host/sdlwindow.cpp)
 void HostMouseMoved(int x, int y) {
 	InterlockedExchangeAdd(&s_mouseX, x);
 	InterlockedExchangeAdd(&s_mouseY, y);
 }
-#endif
 
 // The background mode, for tests (JSRF_BACKGROUND=1, set by tools/test.py and the other tools that run the game): the
-// window opens behind the others and is never made the active one, not even by a click on it, so a test never takes
-// the keyboard, the mouse or a pad from the person at the machine, and never hides or holds their pointer. The game
+// window opens behind the others, never over the whole screen whatever the settings say, and is never made the active
+// one, not even by a click on it, so a test never takes the keyboard, the mouse or a pad from the person at the machine, and never hides or holds their pointer. The game
 // plays only the test's own presses (JSRF_INPUT and the like).
 bool HostBackground() {
 	static const bool on = getenv("JSRF_BACKGROUND") && atoi(getenv("JSRF_BACKGROUND"));
 	return on;
 }
-bool HostWindowFront() { return !HostBackground() && GetForegroundWindow() == g_window; }   // (host/posix/window.cpp's on the others)
-#ifdef _WIN32
-
-static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
-	if ((message == WM_KEYDOWN || message == WM_CHAR) && HostNetKey(message, wparam)) return 0;
-	switch (message) {
-	case WM_CLOSE:
-	case WM_DESTROY:
-		HostNetCancel();   // the server is told this player has gone
-		HostLogEnded("the window was closed");
-		ExitProcess(0);
-	case WM_INPUT: {
-		// the mouse's own motion (not the pointer's, which stops at the screen's edge), for mouse look
-		RAWINPUT raw;
-		UINT size = sizeof raw;
-		if (GetRawInputData((HRAWINPUT)lparam, RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
-		    raw.header.dwType == RIM_TYPEMOUSE && !(raw.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
-			InterlockedExchangeAdd(&s_mouseX, raw.data.mouse.lLastX);
-			InterlockedExchangeAdd(&s_mouseY, raw.data.mouse.lLastY);
-		}
-		break;
-	}
-	case WM_MOUSEACTIVATE:
-		if (HostBackground()) return MA_NOACTIVATE;
-		break;
-	case WM_SETCURSOR:
-		if ((g_options.fullscreen || HostMouseLook()) && LOWORD(lparam) == HTCLIENT && !HostBackground()) {
-			SetCursor(nullptr);
-			return TRUE;
-		}
-		break;
-	case WM_SYSKEYDOWN:
-		if (wparam == VK_F4) { HostNetCancel(); HostLogEnded("Alt+F4"); ExitProcess(0); }
-		// Alt+Enter and F11 switch between the window and fullscreen (Modern; not while the key repeats)
-		if (wparam == VK_RETURN && !(lparam & 0x40000000)) HostToggleFullscreen();
-		return 0;
-	case WM_KEYDOWN:
-		if (wparam == VK_F12) g_dumpRequested = true;
-		if (wparam == VK_F10) g_burstRequested = true;
-		if (wparam == VK_F11 && !(lparam & 0x40000000)) HostToggleFullscreen();
-		break;
-	}
-	return DefWindowProcA(window, message, wparam, lparam);
-}
-#endif
-
 // jsrf.ini beside the executable, or the file JSRF_INI names (a test's own settings, tools/test.py).
 const char * HostIniPath();
 static const char * IniPath() { return HostIniPath(); }
@@ -229,12 +107,11 @@ static void ReadOptions() {
 		else if (!strcmp(line, "msaa")) g_options.msaa = value;
 		else if (!strcmp(line, "renderscale")) g_options.renderScale = value;
 		else if (!strcmp(line, "vsync")) g_options.vsync = value != 0;
-		else if (!strcmp(line, "speakers") || !strcmp(line, "speakerlist")) {
-			char text[sizeof g_options.speakerList];
+		else if (!strcmp(line, "speakers")) {
+			char text[32];
 			snprintf(text, sizeof text, "%s", equals + 1);
 			text[strcspn(text, "\r\n")] = 0;
-			if (line[8]) memcpy(g_options.speakerList, text, sizeof text);
-			else g_options.speakers = std::max(HostSoundOutputOf(text), 0);   // (a word that is none here: auto)
+			g_options.speakers = HostSoundOutputOf(text);
 		}
 		else if (!strcmp(line, "custommusic")) g_options.customMusic = std::clamp(value, 0, 2);
 		else if (!strcmp(line, "musicvolume")) g_options.musicVolume = std::clamp(value, 0, 100);
@@ -250,7 +127,6 @@ static void ReadOptions() {
 			to[strcspn(to, "\r\n")] = 0;
 		}
 		else if (!strcmp(line, "sync")) g_options.sync = value != 0;
-		else if (!strcmp(line, "dlaa")) g_options.dlaa = value != 0;
 		else if (!strcmp(line, "hdr")) g_options.hdr = value != 0;
 		else if (!strcmp(line, "paperwhite")) g_options.paperWhite = value;
 		else if (!strcmp(line, "hdrpeak")) g_options.hdrPeak = value;
@@ -263,13 +139,8 @@ static void ReadOptions() {
 		g_options.drawDistance = percent ? percent * 50 : 10000;
 	}
 	if (g_options.width <= 0 || g_options.height <= 0) {   // no size given: the desktop's
-#ifdef _WIN32
-		g_options.width = GetSystemMetrics(SM_CXSCREEN);
-		g_options.height = GetSystemMetrics(SM_CYSCREEN);
-#else
 		HostMonitorSize(g_options.width, g_options.height);
 		if (g_options.width <= 0 || g_options.height <= 0) g_options.width = 640, g_options.height = 480;
-#endif
 	}
 #ifdef __APPLE__
 	// a fullscreen picture of the whole of a MacBook's screen, as the desktop's size once was here and one of its
@@ -302,11 +173,9 @@ extern "C" int HostCustomMusicSetting(void) {
 	return g_options.customMusic;
 }
 
-#ifndef _WIN32
-// For the window's own unit (host/posix/window.cpp)
+// For the window's own unit (host/sdlwindow.cpp)
 void HostReadOptions() { ReadOptions(); }
 void HostFitWindow() { FitWindowedResolution(); }
-#endif
 
 // The object draw distance, for the game's culling: the factor its distances are multiplied by, the units over the
 // original's 500 (where the stage's objects are gone), 1 as on the Xbox, up to 20.
@@ -380,63 +249,6 @@ extern "C" int HostStickSens(void) {
 	return g_options.stickSens;
 }
 
-#ifdef _WIN32
-void HostCreateWindow() {
-	SetProcessDPIAware();
-	// Windows 11 puts a process whose window is behind others or minimised in its efficiency mode (slow cores, low
-	// clocks, a coarse timer): the game's sound and frames fell behind after an Alt+Tab. It is told not to.
-	{
-		struct { ULONG version, controlMask, stateMask; } throttling = { 1, 5, 0 };   // execution speed and timer resolution: off
-		typedef BOOL (WINAPI * SetInfo)(HANDLE, int, void *, DWORD);
-		if (auto set = (SetInfo)GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetProcessInformation"))
-			set(GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &throttling, sizeof throttling);
-	}
-	ReadOptions();
-	FitWindowedResolution();
-	WNDCLASSA wc = {};
-	wc.lpfnWndProc = WindowProc;
-	wc.hInstance = GetModuleHandleA(nullptr);
-	wc.lpszClassName = "jsrf";
-	wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-	wc.hIcon = LoadIconA(wc.hInstance, MAKEINTRESOURCEA(1));   // jet2.rc's
-	RegisterClassA(&wc);
-	g_window = CreateWindowExA(HostBackground() ? WS_EX_NOACTIVATE | WS_EX_APPWINDOW : 0, "jsrf", "Jet2", WS_OVERLAPPEDWINDOW,
-	                           CW_USEDEFAULT, CW_USEDEFAULT, 640, 480, nullptr, nullptr, wc.hInstance, nullptr);
-	// the mouse's raw input, whether or not mouse look is on now: the pause screen's settings turn it on
-	RAWINPUTDEVICE mouse = { 1, 2, 0, g_window };   // the generic desktop page's mouse
-	RegisterRawInputDevices(&mouse, 1, sizeof mouse);
-	HostResizeWindow();
-	if (HostBackground()) {
-		SetWindowPos(g_window, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-		ShowWindow(g_window, SW_SHOWNOACTIVATE);
-	} else {
-		ShowWindow(g_window, SW_SHOW);
-	}
-}
-
-// The window for the options: in fullscreen a borderless one over the whole monitor (host/device.cpp scales the picture
-// into it), else one of the resolution chosen, in the middle of the monitor.
-void HostResizeWindow() {
-	FitWindowedResolution();
-	DWORD style = g_options.fullscreen ? WS_POPUP : WS_OVERLAPPEDWINDOW;
-	SetWindowLongPtrA(g_window, GWL_STYLE, style | (IsWindowVisible(g_window) ? WS_VISIBLE : 0));
-	RECT monitor = MonitorRect();
-	RECT rect = monitor;
-	if (!g_options.fullscreen) {
-		rect = { 0, 0, g_options.width, g_options.height };
-		AdjustWindowRect(&rect, style, FALSE);
-		int w = rect.right - rect.left, h = rect.bottom - rect.top;
-		rect.left = monitor.left + (monitor.right - monitor.left - w) / 2;
-		rect.top = std::max(monitor.top, monitor.top + (monitor.bottom - monitor.top - h) / 2);
-		rect.right = rect.left + w;
-		rect.bottom = rect.top + h;
-	}
-	bool top = g_options.fullscreen && !HostBackground();
-	SetWindowPos(g_window, top ? HWND_TOP : nullptr, rect.left, rect.top, rect.right - rect.left,
-	             rect.bottom - rect.top, SWP_FRAMECHANGED | SWP_NOACTIVATE | (top ? 0 : SWP_NOZORDER));
-}
-#endif
-
 void HostSaveDisplayOptions() {
 	const char * path = IniPath();
 	FILE * input = fopen(path, "r");
@@ -471,13 +283,8 @@ void HostSaveDisplayOptions() {
 
 extern "C" void HostCycleResolution(int direction) {
 	// the common resolutions that fit the monitor, and its own (modes.h)
-#ifdef _WIN32
-	RECT monitor = MonitorRect();
-	int desktopWidth = monitor.right - monitor.left, desktopHeight = monitor.bottom - monitor.top;
-#else
 	int desktopWidth, desktopHeight;
 	HostMonitorSize(desktopWidth, desktopHeight);
-#endif
 	std::vector<std::pair<int, int>> list = modes::List(desktopWidth, desktopHeight);
 	int current = 0;
 	for (int i = 0; i < (int)list.size(); i++) {
@@ -565,7 +372,6 @@ bool HostHdrShown();   // host/device.cpp
 void HostRemakeTargets();   // host/device.cpp
 void HostSetVSync(bool on);
 int HostMaxSamples();
-bool HostCanDlaa();
 static const int s_draws[] = { 5000, 10000 };
 static const int s_objects[] = { 500, 1000, 2500, 5000, 10000 };
 
@@ -616,16 +422,8 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		SetIniValue("anisotropy", g_options.anisotropy);
 		break;
 	case 6:
-		// Off, the MSAA the card has, then DLAA where the card has it
-		if (g_options.dlaa && HostCanDlaa()) {
-			if (direction < 0) g_options.dlaa = false, g_options.msaa = HostMaxSamples();
-		} else {
-			int most = HostMaxSamples();
-			g_options.dlaa = direction > 0 && g_options.msaa >= most && HostCanDlaa();
-			if (!g_options.dlaa) g_options.msaa = std::min(Step(s_samples, g_options.msaa, direction), most);
-		}
+		g_options.msaa = std::min(Step(s_samples, g_options.msaa, direction), HostMaxSamples());   // (what the card has)
 		SetIniValue("msaa", g_options.msaa);
-		SetIniValue("dlaa", g_options.dlaa);
 		HostRemakeTargets();
 		break;
 	case 7:
@@ -670,15 +468,11 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		g_options.stickDead = std::clamp(g_options.stickDead + direction, 0, 60);
 		SetIniValue("stickdead", g_options.stickDead);
 		break;
-	case 14: {   // the sound's output: those there are here, then the player's own speakers where jsrf.ini lists them
-		int count = HostSoundOutputs() + (g_options.speakerList[0] != 0);
-		int at = std::min(g_options.speakers, HostSoundOutputs());
-		at = (at + direction + count) % count;
-		g_options.speakers = at < HostSoundOutputs() ? at : HostSoundOutputOwn();
+	case 14:   // the sound's output
+		g_options.speakers = (g_options.speakers + direction + HostSoundOutputs()) % HostSoundOutputs();
 		HostSetIniText("speakers", HostSoundOutputWord(g_options.speakers));
 		HostSoundOutputChanged();
 		break;
-	}
 	case 15:
 		g_options.customMusic = (g_options.customMusic + direction + 3) % 3;
 		SetIniValue("custommusic", g_options.customMusic);
@@ -727,12 +521,7 @@ extern "C" void HostGraphicsText(int item, char * text, int size) {
 	case 4: snprintf(text, size, g_options.noFog ? "Off" : "On"); break;
 	case 5: snprintf(text, size, g_options.anisotropy > 1 ? "%dx" : "Off", g_options.anisotropy); break;
 	case 6:
-#ifdef __APPLE__
-		if (g_options.dlaa && HostCanDlaa()) snprintf(text, size, "MetalFX");   // its temporal anti-aliasing (gpu_metal.mm)
-#else
-		if (g_options.dlaa && HostCanDlaa()) snprintf(text, size, "DLAA");
-#endif
-		else snprintf(text, size, g_options.msaa > 1 ? "%dx MSAA" : "Off", g_options.msaa);
+		snprintf(text, size, g_options.msaa > 1 ? "%dx MSAA" : "Off", g_options.msaa);
 		break;
 	case 7: snprintf(text, size, g_options.renderScale != 100 ? "%d%%" : "%d%% (native)", g_options.renderScale); break;
 	case 8: snprintf(text, size, g_options.vsync ? "On" : "Off"); break;
@@ -758,13 +547,3 @@ extern "C" void HostGraphicsText(int item, char * text, int size) {
 	default: text[0] = 0;
 	}
 }
-
-#ifdef _WIN32
-void HostPumpMessages() {
-	MSG message;
-	while (PeekMessageA(&message, nullptr, 0, 0, PM_REMOVE)) {
-		TranslateMessage(&message);
-		DispatchMessageA(&message);
-	}
-}
-#endif

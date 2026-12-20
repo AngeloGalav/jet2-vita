@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+struct SDL_Window;
+
 namespace gpu {
 
 struct Texture;   // a texture, a render target or a depth buffer
@@ -14,7 +16,6 @@ struct Shader;    // a vertex or pixel shader, made from HLSL
 struct Geometry;  // the vertices and indices of a draw that repeats, kept on the GPU (device.cpp's geometry cache)
 
 enum Format : uint8_t { FORMAT_BGRA8, FORMAT_BC1, FORMAT_BC2, FORMAT_BC3, FORMAT_DEPTH,
-                        FORMAT_MOTION /* two 16-bit floats: a target of the draws' motion (Draw::motion) */,
                         // HDR (SetHdr): a colour target of four 16-bit floats, in place of BGRA8, which holds what is
                         // brighter than white too; and the picture as an HDR display takes it (10 bits a colour, HDR10)
                         FORMAT_FLOAT16, FORMAT_HDR10 };
@@ -67,7 +68,6 @@ struct Sampler {   // compared and hashed as bytes, as State
 struct Draw {
 	Texture * colour;
 	Texture * depth;                  // or null
-	Texture * motion = nullptr;       // or null: a second target (FORMAT_MOTION) the pixel shader's SV_Target1 goes to, unblended
 	Texture * textures[4];            // or null
 	Sampler samplers[4];              // of the stages with a texture: the others' are not looked at
 	float viewport[4];                // x, y, width, height in pixels; depth 0 to 1
@@ -116,16 +116,6 @@ public:
 
 	// The most samples a target can have, wanted at most.
 	virtual UINT Samples(UINT wanted) = 0;
-	// Temporal anti-aliasing (DLAA on Windows with an NVIDIA RTX card, MetalFX on a Mac): whether there is any, and a frame of it. colour
-	// is the scene drawn moved by jitter (in pixels, x right and y down), depth its depth buffer and motion where each
-	// pixel was in the frame before less where it is, in shares of the picture's size; reset when the frame before is
-	// not the picture before this one. colour is left the smoothed picture. False when it was not done.
-	virtual bool CanAntiAlias() { return false; }
-	virtual bool AntiAlias(Texture * colour, Texture * depth, Texture * motion, float jitterX, float jitterY, bool reset) { return false; }
-	// The renderer's own upscaler (MetalFX's spatial scaler on Metal): from, a scene drawn smaller than it is shown
-	// (a render scale under 100%), brought up to the size of to and drawn into it. False when it was not done: the
-	// caller then scales it itself.
-	virtual bool Upscale(Texture * to, Texture * from) { return false; }
 	// HDR: the window's buffers as an HDR display takes them (HDR10: 10 bits a colour, the PQ curve, BT.2020's
 	// colours), or as before. True when they are HDR10 now: EndFrame's picture is then a FORMAT_HDR10 one. False
 	// where the display (DisplayHdr) or the card has no HDR.
@@ -143,11 +133,11 @@ public:
 	virtual void Resize(UINT width, UINT height) = 0;   // of the window's buffers
 };
 
-Device * CreateVulkan(HWND window, UINT width, UINT height);   // null when Vulkan 1.3 or the HLSL compiler is missing
-Device * CreateMetal(HWND window, UINT width, UINT height);    // macOS: Metal 4 (gpu_metal.mm); null without it
+Device * CreateVulkan(SDL_Window * window, UINT width, UINT height);   // null when Vulkan 1.3 or the HLSL compiler is missing
+Device * CreateMetal(SDL_Window * window, UINT width, UINT height);    // macOS: Metal 4 (gpu_metal.mm); null without it
 
 // Whether the display the window is on shows HDR now (Windows' "Use HDR" is on), and the brightest it shows, in nits.
-bool DisplayHdr(HWND window, float * peak);
+bool DisplayHdr(SDL_Window * window, float * peak);
 // The pixels of a FORMAT_FLOAT16 picture (rows of rowPitch bytes) as BGRA, for Read.
 void FloatToBgra(const void * data, UINT rowPitch, UINT width, UINT height, std::vector<uint8_t> & pixels);
 

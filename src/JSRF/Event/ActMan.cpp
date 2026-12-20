@@ -30,6 +30,7 @@ The exact source order is not unique, only its result is checked.
 #include "../Hud/Timer.hpp"
 #include "../Player/PlayerHelpers.hpp"
 #include "../Mission/CGizaProgress_MAYBE.hpp"
+#include "../Menu/CPauseScreen.hpp"
 
 // Locals of IdleSub: the graphics settings are read through GS(), a float
 // setting truncated to the 0-255 colour channel, or GSF() as a float.
@@ -47,6 +48,7 @@ extern DWORD g_textureOps[4];
 
 // The debug font (CMGameGLFont, MUSASHI/MGameGL.hpp)
 #include "../../MUSASHI/CMGameGLFont.hpp"
+void NetSettleAsk();                // Player/NetGhost.cpp: the floor under a player a test places, asked with the tick's queries
 
 // Empty in this build (the empty body at 0x00011C90)
 void DrawDebugExtras_MAYBE();
@@ -59,7 +61,7 @@ extern "C" float HostSkipPrompt(float * fill);
 float HudWindowDx(int side);   // Hud/HudEdge.hpp: how far out the window's edge on that side is from the 4:3 picture's
 void drawText(float x, float y, float z, D3DCOLOR colour, float scaleX, float scaleY, char * str);
 float TextStringWidth(float scaleFactor, char * text);
-struct SkipVertex { float x, y, z, rhw; D3DCOLOR colour; };
+struct FlatVertex { float x, y, z, rhw; D3DCOLOR colour; };
 static const float SKIP_X = 596.0f, SKIP_Y = 436.0f, SKIP_OUTER = 18.0f, SKIP_INNER = 14.0f;
 
 static void SkipPromptText() {
@@ -85,18 +87,68 @@ static void FreeCamText() {
 }
 
 // port: the chat of the online world (host/online.cpp), up the left edge of the picture from above the bottom: the line
-// being typed, then the lines said, newest lowest
+// being typed, then the lines said, newest lowest. While a line is typed the ones said before can be scrolled back to, by
+// rows (the wheel, the up and down keys, a finger on Android)
 extern "C" int HostNetChatLine(int line, char * text, int size, float * alpha);
+// (Where it is scrolled to is the host's to keep: a race that rewinds puts the game's own data back.)
+extern "C" int HostNetChatUp(int * asked, int * fresh);   // the rows it is up by; how many more were asked for and how many lines were said since the last time
+extern "C" void HostNetChatGo(int up);
+extern "C" int HostNetTyping(void);
 extern "C" int HostNetChatName(int line, unsigned * colour);
 extern "C" int HostNetCode(char * text, int size);
 extern "C" int HostNetAnnounce(char * text, int size, float * alpha);
+BOOL PauseSettingsOpen();   // Menu/PauseSettings.cpp
 static const float NET_CHAT_WIDTH = 250.0f;   // of the 640 the picture is wide
+static const float NET_CHAT_FOOT = 404.0f, NET_CHAT_ROW = 17.0f;
+enum { NET_CHAT_ROWS = 12 };
+
+// A line of the chat wrapped at its spaces to the chat's width (a word wider than that is cut). FALSE: no such line
+struct NetChatRows {
+	char  rows[8][256];
+	int   starts[8];   // where in the line each begins
+	int   count;
+	float alpha;
+};
+static BOOL NetChatWrap(int line, NetChatRows * c) {
+	char text[256];
+	int got = HostNetChatLine(line, text, sizeof text, &c->alpha);
+	c->count = 0;
+	if (!got) return FALSE;
+	char * rest = text;
+	while (*rest != 0 && c->count < 8) {
+		int fit = (int)strlen(rest);
+		for (;;) {
+			char held = rest[fit];
+			rest[fit] = 0;
+			float width = TextStringWidth(0.5f, rest);
+			rest[fit] = held;
+			if (width <= NET_CHAT_WIDTH || fit <= 1) break;
+			int space = fit - 1;
+			while (space > 0 && rest[space] != ' ') space--;
+			fit = space > 0 ? space : fit - 1;
+		}
+		c->starts[c->count] = (int)(rest - text);
+		memcpy(c->rows[c->count], rest, fit);
+		c->rows[c->count++][fit] = 0;
+		rest += fit;
+		while (*rest == ' ') rest++;
+	}
+	// the typed line's cursor, its last character, is wrapped with the line whether it is shown or not (2: not
+	// shown), so the rows do not change as it blinks
+	if (got == 2 && c->count > 0) {
+		size_t last = strlen(c->rows[c->count - 1]);
+		if (last > 0) c->rows[c->count - 1][last - 1] = 0;
+	}
+	return TRUE;
+}
+
 static void NetChatText() {
 	char text[256];
-	float alpha, y = 404.0f;
-	// how many players and bots are in the world, on the pause screen. In the middle of the picture at any shape (drawn
-	// before the chat's side is forced: the chat keeps to the window's left edge)
-	if (g_lpActMan->GetAction((eACTID)0x1167) != NULL && HostNetCode(text, sizeof text)) {
+	float alpha;
+	// how many players and bots are in the world, on the pause screen's page of the maps and none of its others. In the
+	// middle of the picture at any shape (drawn before the chat's side is forced: the chat keeps to the window's left edge)
+	CPauseScreen * pause = (CPauseScreen *)g_lpActMan->GetAction(eACTID_PAUSESCREEN);
+	if (pause != NULL && pause->page == 0 && !PauseSettingsOpen() && HostNetCode(text, sizeof text)) {
 		static char label[] = "ONLINE:";
 		float labelWidth = TextStringWidth(0.5f, label), gap = 8.0f;
 		float x = 320.0f - (labelWidth + gap + TextStringWidth(0.5f, text)) * 0.5f;
@@ -135,61 +187,51 @@ static void NetChatText() {
 			drawText(x, at, 1.1f, solid | 0xFFD020, SCALE, SCALE, rows[row]);
 		}
 	}
-	float left = HudWindowDx(-1);   // the chat is from the window's left edge
-	for (int line = 0; line < 8 && y > 200.0f; line++) {
-		int got = HostNetChatLine(line, text, sizeof text, &alpha);
-		if (!got) {
+	// how far up it is scrolled: no further than its oldest row at the top, and kept on the rows being read when another
+	// line is said under them
+	int asked, fresh, up = HostNetChatUp(&asked, &fresh), most = -1;
+	NetChatRows c;
+	if (!HostNetTyping()) up = 0;
+	else if (up != 0 || asked != 0) {
+		int rows = 0, under = NetChatWrap(0, &c) ? c.count : 0;
+		for (int line = 1; NetChatWrap(line, &c); line++) {
+			rows += c.count;
+			if (up != 0 && line <= fresh) up += c.count;
+		}
+		most = rows + under - NET_CHAT_ROWS;
+		up += asked;
+		if (up > most) up = most;
+		if (up < 0) up = 0;
+	}
+	if (HostNetTyping()) HostScreen("chat:open up=%d top=%d", up, up == most);   // (a flow waits for where it is)
+	HostNetChatGo(up);
+	float left = HudWindowDx(-1) + 24.0f;   // the chat is from the window's left edge
+	int row = 0, hidden = up;
+	for (int line = 0; row < NET_CHAT_ROWS; line++) {
+		if (!NetChatWrap(line, &c)) {
 			if (line == 0) continue;
 			break;
 		}
-		DWORD colour = ((DWORD)(alpha * 255.0f) << 24) | (line == 0 ? 0xFFA000 : 0xFFFFFF);
-		// a long line is wrapped at its spaces to the chat's width (a word wider than that is cut): its rows are
-		// found from the top, and drawn from the last up, as the lines are
-		char rows[8][256];
-		int starts[8];   // where in the line each row begins
-		int count = 0;
-		char * rest = text;
-		while (*rest != 0 && count < 8) {
-			starts[count] = (int)(rest - text);
-			int length = (int)strlen(rest), fit = length;
-			char held = 0;
-			for (;;) {
-				held = rest[fit];
-				rest[fit] = 0;
-				float width = TextStringWidth(0.5f, rest);
-				rest[fit] = held;
-				if (width <= NET_CHAT_WIDTH || fit <= 1) break;
-				int space = fit - 1;
-				while (space > 0 && rest[space] != ' ') space--;
-				fit = space > 0 ? space : fit - 1;
-			}
-			memcpy(rows[count], rest, fit);
-			rows[count][fit] = 0;
-			count++;
-			rest += fit;
-			while (*rest == ' ') rest++;
-		}
-		// the typed line's cursor, its last character, is wrapped with the line whether it is shown or not (2: not
-		// shown), so the rows do not change as it blinks
-		if (got == 2 && count > 0) {
-			size_t last = strlen(rows[count - 1]);
-			if (last > 0) rows[count - 1][last - 1] = 0;
-		}
+		DWORD colour = ((DWORD)(c.alpha * 255.0f) << 24) | (line == 0 ? 0xFFA000 : 0xFFFFFF);
 		// the name of who said it, the line's first characters, is in that player's own colour (the server's)
 		unsigned tint = 0;
 		int named = line == 0 ? 0 : HostNetChatName(line, &tint);
-		for (int row = count - 1; row >= 0; row--) {
-			int length = (int)strlen(rows[row]), own = named - starts[row];
+		for (int i = c.count - 1; i >= 0 && row < NET_CHAT_ROWS; i--) {
+			if (line != 0 && hidden > 0) {
+				hidden--;
+				continue;
+			}
+			float y = NET_CHAT_FOOT - NET_CHAT_ROW * (float)row++;
+			int length = (int)strlen(c.rows[i]), own = named - c.starts[i];
 			if (own > length) own = length;
-			if (own <= 0) drawText(left + 24.0f, y, 1.1f, colour, 0.5f, 0.5f, rows[row]);
+			if (own <= 0) drawText(left, y, 1.1f, colour, 0.5f, 0.5f, c.rows[i]);
 			else {
 				char name[256];
-				memcpy(name, rows[row], own);
+				memcpy(name, c.rows[i], own);
 				name[own] = 0;
-				drawText(left + 24.0f, y, 1.1f, (colour & 0xFF000000) | (tint & 0xFFFFFF), 0.5f, 0.5f, name);
-				if (own < length) drawText(left + 24.0f + TextStringWidth(0.5f, name), y, 1.1f, colour, 0.5f, 0.5f, rows[row] + own);
+				drawText(left, y, 1.1f, (colour & 0xFF000000) | (tint & 0xFFFFFF), 0.5f, 0.5f, name);
+				if (own < length) drawText(left + TextStringWidth(0.5f, name), y, 1.1f, colour, 0.5f, 0.5f, c.rows[i] + own);
 			}
-			y -= 17.0f;
 		}
 	}
 }
@@ -199,30 +241,10 @@ void NetGangHud();
 void NetRaceHud();   // the online world's race (Mission/NetRace.cpp)
 void MenuKeyHints();   // the keys of a menu, for a player on the keyboard (Menu/MenuKeys.cpp)
 
-// An arc of the ring from `from` to `to` (0 to 1 round from the top, clockwise), drawn both ways round so neither
-// winding is culled
-static void SkipArc(float from, float to, D3DCOLOR colour) {
-	SkipVertex v[2 * 64 + 2];
-	const float x = SKIP_X + HudWindowDx(1);   // from the window's right edge
-	int segments = (int)((to - from) * 64.0f + 0.999f);
-	if (segments < 1) return;
-	for (int side = 0; side < 2; side++) {
-		for (int i = 0; i <= segments; i++) {
-			float a = (from + (to - from) * i / segments) * 6.2831853f - 1.5707963f;
-			float c = cosf(a), s = sinf(a);
-			SkipVertex outer = { x + c * SKIP_OUTER, SKIP_Y + s * SKIP_OUTER, 0.0f, 1.0f, colour };
-			SkipVertex inner = { x + c * SKIP_INNER, SKIP_Y + s * SKIP_INNER, 0.0f, 1.0f, colour };
-			v[2 * i + side] = outer;
-			v[2 * i + 1 - side] = inner;
-		}
-		g_pMGameGLInterface->DrawTriangleStrip(v, 2 * segments + 2);
-	}
-}
-
-static void SkipPromptRing() {
-	float fill;
-	float alpha = HostSkipPrompt(&fill);
-	if (alpha <= 0.0f) return;
+// Flat shapes over the frame, in one colour each: FlatShapes first, then an arc of a ring about (x, y) from `from` to
+// `to` (0 to 1 round from the top, clockwise), a disc if it has no inner radius. Each is drawn both ways round so
+// neither winding is culled.
+void FlatShapes() {
 	for (UINT stage = 0; stage < 4; stage++) {
 		if (g_texIndexPerStage[stage] != -1) {
 			g_texIndexPerStage[stage] = -1;
@@ -234,10 +256,35 @@ static void SkipPromptRing() {
 		g_pMGameGLInterface->setAlphaBlendEnabled(TRUE);
 	}
 	g_pMGameGLInterface->SetBlendFunc(0x302, 0x303);
-	g_pMGameGLInterface->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_DIFFUSE, sizeof(SkipVertex));
+	g_pMGameGLInterface->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_DIFFUSE, sizeof(FlatVertex));
+}
+
+void FlatArc(float x, float y, float inner, float outer, float from, float to, D3DCOLOR colour) {
+	FlatVertex v[2 * 64 + 2];
+	int segments = (int)((to - from) * 64.0f + 0.999f);
+	if (segments < 1) return;
+	for (int side = 0; side < 2; side++) {
+		for (int i = 0; i <= segments; i++) {
+			float a = (from + (to - from) * i / segments) * 6.2831853f - 1.5707963f;
+			float c = cosf(a), s = sinf(a);
+			FlatVertex out = { x + c * outer, y + s * outer, 0.0f, 1.0f, colour };
+			FlatVertex in = { x + c * inner, y + s * inner, 0.0f, 1.0f, colour };
+			v[2 * i + side] = out;
+			v[2 * i + 1 - side] = in;
+		}
+		g_pMGameGLInterface->DrawTriangleStrip(v, 2 * segments + 2);
+	}
+}
+
+static void SkipPromptRing() {
+	float fill;
+	float alpha = HostSkipPrompt(&fill);
+	if (alpha <= 0.0f) return;
+	FlatShapes();
 	DWORD a = (DWORD)(alpha * 255.0f);
-	SkipArc(0.0f, 1.0f, ((a * 0x50 / 255) << 24) | 0x000000);
-	SkipArc(0.0f, fill, (a << 24) | 0xFFFFFF);
+	const float x = SKIP_X + HudWindowDx(1);   // from the window's right edge
+	FlatArc(x, SKIP_Y, SKIP_INNER, SKIP_OUTER, 0.0f, 1.0f, ((a * 0x50 / 255) << 24) | 0x000000);
+	FlatArc(x, SKIP_Y, SKIP_INNER, SKIP_OUTER, 0.0f, fill, (a << 24) | 0xFFFFFF);
 }
 
 // Address: 0x00012210
@@ -320,6 +367,7 @@ void CActMan::ActionExec() {
 	// (collisions, tags, talk and points) stays for them to meet, the queries go.
 	if (!g_tick60) {
 		TickRateResetQueries();
+		NetSettleAsk();
 		if (this->m_bCoveredPause) this->m_lpActExecRoot->recursiveExec0CoveredPause();
 		else if (this->m_bEvent) this->m_lpActExecRoot->recursiveExec0Event();
 		else if (this->m_bFreezeCam) this->m_lpActExecRoot->recursiveExec0FreezeCam();
@@ -337,6 +385,7 @@ void CActMan::ActionExec() {
 	}
 
 	g_collisionManager.reset();
+	NetSettleAsk();
 	g_lpTagManager.resetSomeList();
 	g_talkRegistry.ClearTriggers();
 	g_pointRegistry.clearFieldsInSomeLinkedList();
@@ -1055,7 +1104,7 @@ void CActMan::drawSub() {
 	}
 	sortDrawListInline(g_lpActMan);
 
-	// port: the scene is drawn, and what is laid over it follows (host/device.cpp: DLAA smooths the scene alone)
+	// port: the scene is drawn, and what is laid over it follows (host/device.cpp: the render scale and HDR are the scene's)
 	HostEndScene();
 
 	// Phase 4: the sorted cameras, with fog off

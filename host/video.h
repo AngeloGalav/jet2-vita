@@ -1,6 +1,8 @@
 #pragma once
 #include <windows.h>
 
+struct SDL_Window;
+
 struct HostOptions {
 	int width = 0, height = 0;  // 0: the desktop's (ReadOptions)
 	bool widescreen = true;
@@ -17,7 +19,6 @@ struct HostOptions {
 	int objectDistance = 500;   // the distance objects are drawn to: 500 as on the Xbox, up to 10000 (HostDrawDistance)
 	bool noFog = false;         // no fog
 	int anisotropy = 16;        // anisotropic filtering of every smoothed texture: 1 (off, as on the Xbox), 2, 4, 8 or 16
-	bool dlaa = false;          // anti-aliasing by DLAA (NVIDIA's DLSS at the full resolution) in place of MSAA: Windows, an RTX card
 	int msaa = 4;               // anti-aliasing: the samples of a pixel, 1 (none, as on the Xbox), 2, 4 or 8 (MSAA)
 	int renderScale = 100;      // percent of the resolution the picture is drawn at, then scaled to it: 50 to 400 (below 100 it is drawn smaller and scaled up)
 	bool vsync = false;         // frames are shown at the display's refresh (no tearing)
@@ -29,12 +30,10 @@ struct HostOptions {
 	int hdrColour = 0;          // the colours the game's are taken as: 0 BT.709's (as the game was made), 1 DCI-P3's, wider. Not a setting
 	int language = -1;          // the game's language: -1 the disc's own, 0 Japanese, 1 English, 2 French, 3 German, 4 Spanish
 	// What the sound is made for (host/sound.cpp's Output, jsrf.ini's speakers= by a word): 0 whatever the system's
-	// device is, 1 headphones, 2 two speakers, 3 5.1, 4 7.1, and 5 the player's own speakers, each channel's place as
-	// jsrf.ini's speakerlist= has them (spatial::Parse)
+	// device is, 1 headphones, 2 two speakers, 3 5.1, 4 7.1
 	int speakers = 0;
 	// The console's own path of a 3D sound in place of that (host/sound.cpp's XboxDsp, jsrf.ini's xboxdsp): 0 off, 1 on
 	int xboxDsp = 0;
-	char speakerList[256] = "";
 	// the game's own sound settings, which its save keeps: here once the launcher or the game has set them (-1: the
 	// save's), so that the launcher can show and set them (JSRF/Files/SaveData.cpp reads them through HostSoundSetting)
 	int musicVolume = -1, effectVolume = -1;   // percent
@@ -47,7 +46,7 @@ struct HostOptions {
 };
 extern HostOptions g_options;
 float HostFarScale();   // the far plane's factor of the original's 5000: the draw distance (host/window.cpp)
-extern HWND g_window;
+extern SDL_Window * g_window;   // the game's (host/sdlwindow.cpp)
 // Whether the window is the one in front, so the keyboard, the mouse and the pads are its; never in the background
 // mode (JSRF_BACKGROUND=1, which the tools' test runs set), whose window takes no focus and no input (host/window.cpp)
 bool HostWindowFront();
@@ -55,7 +54,15 @@ bool HostBackground();
 extern volatile bool g_dumpRequested;   // F12: a report of the next frame (see ReportFrameEnd)
 extern volatile bool g_burstRequested;  // F10: the next frames as a burst (see Burst)
 
+// The window's (host/sdlwindow.cpp), for the game's thread, which made it. A key is Windows' number of it, the mouse's
+// buttons among them, and is down only while the window has the keyboard.
 void HostPumpMessages();
+void HostWindowTitle(const char * text);
+void HostErrorBox(const char * text);                // what stops the game, said where the player sees it
+bool HostKeyDown(int key);
+bool HostKeyName(int key, char * name, int size);    // a key's name as the keyboard's layout has it; false: it has none
+bool HostPointerInWindow();                          // the pointer is over the picture
+void HostMouseHold(bool hold);                       // the pointer hidden and held in the window, or let go
 extern "C" void HostApplyDisplaySettings(int width, int height, bool fullscreen);
 extern "C" void HostCycleResolution(int direction);
 extern "C" void HostToggleFullscreen();
@@ -65,7 +72,6 @@ extern "C" int HostIsFullscreen();
 
 // The Sound Output setting (host/sound.cpp)
 int HostSoundOutputs();
-int HostSoundOutputOwn();
 const char * HostSoundOutputWord(int output);
 int HostSoundOutputOf(const char * word);
 void HostSoundOutputText(char * text, int size);

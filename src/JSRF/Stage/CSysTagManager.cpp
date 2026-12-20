@@ -372,13 +372,13 @@ extern "C" int HostNetInEvent(void);   // port: host/online.cpp
 
 void CSysTagManager::calledDuringExec() {
 	for (TagQuery * query = this->queryRoot; query != NULL; query = query->next) {
-		// port: in a Tagger's Tag of the online world (Player/NetGhost.cpp) the tag on a player's back (team 7 there) is
+		// port: in a Tagger's Tag of the online world (Player/NetGhost.cpp) the tag on a player's back is
 		// the one a player is at, whatever tag of the stage they stand in as well. The first found was, which in the
 		// versus game's arenas is a back; in a stage of the story a wall's came first and hid it.
 		// And nobody in an event of that world sprays the stage's own meanwhile.
 		BOOL hit = FALSE, event = HostNetInEvent();
 		for (CSysTagManagerChild * tag = this->tagRoot; tag != NULL; tag = tag->next) {
-			if (event && !(tag->team == 7 && tag->excludeFromTagProgress)) continue;
+			if (event && !tag->excludeFromTagProgress) continue;
 			if (tag->ownerActID != query->ownerActID) {
 				if (tag->matrixEffect_MAYBE != 0 && tag->active == 0) {
 					if (tag->secondVolume != NULL && someVecsDirectionCheck(&query->position, (D3DVECTOR *)tag->secondVolume)) {
@@ -390,7 +390,7 @@ void CSysTagManager::calledDuringExec() {
 					if (someVecsDirectionCheck(&query->position, (D3DVECTOR *)&tag->volume)) {
 						if (!hit) query->tagID = tag->id;
 						hit = TRUE;
-						if (tag->team != 7 || !tag->excludeFromTagProgress) continue;
+						if (!tag->excludeFromTagProgress) continue;
 						query->tagID = tag->id;
 						break;
 					}
@@ -946,20 +946,6 @@ void setFieldForAllTagsInList(eACTID TagListActID, UINT Value) {
 		list->setFieldForAllTags(Value);
 	}
 }
-
-// Address: 0x0003EE20
-// Status: matching
-// Relocates the offsets of a tag record in the mission file to pointers.
-#if defined(_WIN32) && !defined(_WIN64)   // the old relocation: the 64-bit build builds the tag records
-void RelocateTagRecord(TagData * record) {
-	OffPtr * slots[4] = { &record->marks.offset, &record->pointsAndNormal, &record->secondVolume, &record->matrix };
-	for (int i = 0; i < 4; i++) {
-		if (slots[i]->p != NULL) {
-			slots[i]->p = (BYTE *)record + (size_t)slots[i]->p;
-		}
-	}
-}
-#endif
 
 // Address: 0x000404C0
 // Status: matching

@@ -1,5 +1,4 @@
-// The graphics API on macOS: Metal 4 (gpu.h), with MetalFX's temporal scaler as the anti-aliasing of AntiAlias (in
-// place of DLAA) and its spatial scaler for a render scale under 100% (Upscale).
+// The graphics API on macOS: Metal 4 (gpu.h).
 //
 // Metal 4 as it is meant to be used: a MTL4CommandQueue, command buffers from a MTL4CommandAllocator of each frame,
 // one argument table for every draw's bindings (buffers by their GPU address, textures and samplers by their resource
@@ -15,20 +14,18 @@
 // follows them. A frame has a few dozen at most.
 #define BOOL WIN_BOOL   // (Windows' BOOL, the host's, is not Objective-C's)
 #define GetCurrentThread WinGetCurrentThread   // (nor is its GetCurrentThread Carbon's)
+#include "dxc.h"
 #include "gpu.h"
 #include "host.h"
 #undef BOOL
 #undef GetCurrentThread
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
-#import <MetalFX/MetalFX.h>
 #import <QuartzCore/CAMetalLayer.h>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_metal.h>
-#include <dlfcn.h>
 #include <pthread.h>
 #include <pthread/qos.h>
-#include <dxcapi.h>
 #include <spirv_cross/spirv_cross_c.h>
 #include <algorithm>
 #include <map>
@@ -59,7 +56,6 @@ MTLPixelFormat PixelFormat(Format f) {
 	case FORMAT_BC2: return MTLPixelFormatBC2_RGBA;
 	case FORMAT_BC3: return MTLPixelFormatBC3_RGBA;
 	case FORMAT_DEPTH: return DEPTH_FORMAT;
-	case FORMAT_MOTION: return MTLPixelFormatRG16Float;
 	case FORMAT_FLOAT16: return MTLPixelFormatRGBA16Float;
 	case FORMAT_HDR10: return MTLPixelFormatRGB10A2Unorm;
 	}
@@ -130,7 +126,7 @@ struct Slice {
 struct PipelineKey {
 	const void * vs, * ps;
 	uint8_t blendEnable, srcColour, dstColour, srcAlpha, dstAlpha, blendOp, writeMask, topologyClass;
-	uint8_t motion, samples, pad[2];
+	uint8_t samples, pad[3];
 	uint32_t colour;   // MTLPixelFormat
 	bool operator==(const PipelineKey & o) const { return !memcmp(this, &o, sizeof *this); }
 };
@@ -184,7 +180,7 @@ class Metal : public Device {
 	uint64_t submitted = 0;
 	CAMetalLayer * layer = nil;
 	SDL_MetalView view = nullptr;
-	HWND window = nullptr;
+	SDL_Window * window = nullptr;
 	id<CAMetalDrawable> drawable;   // EndFrame's, for Present
 	// Without vsync a frame does not wait for a drawable: [layer nextDrawable] gives one when the window server has
 	// let one go, which in a window is at its own pace whatever displaySyncEnabled says (200 a second, unevenly, of
@@ -198,9 +194,6 @@ class Metal : public Device {
 	UINT outputWidth = 0, outputHeight = 0;
 	CGSize drawableSize = {};
 	bool vsync = false;
-
-	void * dxc = nullptr;
-	DxcCreateInstanceProc dxcCreate = nullptr;
 
 	std::unordered_map<PipelineKey, id<MTLRenderPipelineState>, BytesHash> pipelines;
 	PipelineKey lastPipelineKey = {};
@@ -252,30 +245,13 @@ class Metal : public Device {
 	id<MTL4RenderCommandEncoder> encoder;
 	id<MTL4ComputeCommandEncoder> uploadEncoder;
 	std::vector<id<MTLTexture>> mipmaps;   // made this frame, their levels made from the first after the uploads
-	Texture * renderColour = nullptr, * renderDepth = nullptr, * renderMotion = nullptr;
-
-	// MetalFX
-	id<MTL4FXTemporalScaler> temporal;
-	id<MTLTexture> temporalOutput, temporalDepth;
-	id<MTL4FXSpatialScaler> spatial;
-	id<MTLTexture> spatialOutput;
-	id<MTLFence> fxFence;
+	Texture * renderColour = nullptr, * renderDepth = nullptr;
 
 	// ---- setup ----------------------------------------------------------------------------------------------------
 
 	bool Fail(const char * what, NSError * error = nil) {
 		HostLog("metal: %s%s%s", what, error ? ": " : "", error ? error.localizedDescription.UTF8String : "");
 		return false;
-	}
-
-	bool LoadDxc() {
-		// (beside the program itself: in Jet2.app, of a release)
-		std::string folder = HostRealExecutable();
-		folder = folder.substr(0, folder.find_last_of('/') + 1);
-		dxc = dlopen((folder + "libdxcompiler.dylib").c_str(), RTLD_NOW | RTLD_LOCAL);
-		if (!dxc) return Fail("libdxcompiler.dylib is missing beside the executable");
-		dxcCreate = (DxcCreateInstanceProc)dlsym(dxc, "DxcCreateInstance");
-		return dxcCreate != nullptr;
 	}
 
 	void Resident(id<MTLAllocation> allocation) {
@@ -309,14 +285,13 @@ class Metal : public Device {
 		if (!resident) return Fail("residency set", error);
 		[queue addResidencySet:resident];
 		event = [device newSharedEvent];
-		fxFence = [device newFence];
 		for (Frame & f : frames) {
 			f.allocator = [device newCommandAllocator];
 			f.uploadAllocator = [device newCommandAllocator];
 		}
 
 		// the window's layer
-		view = SDL_Metal_CreateView((SDL_Window *)window);
+		view = SDL_Metal_CreateView(window);
 		if (!view) return Fail(SDL_GetError());
 		layer = (__bridge CAMetalLayer *)SDL_Metal_GetLayer(view);
 		layer.device = device;
@@ -343,16 +318,14 @@ class Metal : public Device {
 		nearest = [device newSamplerStateWithDescriptor:sd];
 		sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear;
 		linear = [device newSamplerStateWithDescriptor:sd];
-		HostLog("metal: %s, Metal 4%s%s", device.name.UTF8String,
-		        [MTLFXTemporalScalerDescriptor supportsMetal4FX:device] ? ", MetalFX temporal" : "",
-		        [MTLFXSpatialScalerDescriptor supportsMetal4FX:device] ? ", MetalFX spatial" : "");
+		HostLog("metal: %s, Metal 4", device.name.UTF8String);
 		return true;
 	}
 
 	// The layer's drawables are the window's size, in pixels
 	void SizeLayer() {
 		int w = 0, h = 0;
-		SDL_GetWindowSizeInPixels((SDL_Window *)window, &w, &h);
+		SDL_GetWindowSizeInPixels(window, &w, &h);
 		if (w <= 0 || h <= 0) w = outputWidth, h = outputHeight;
 		CGSize size = CGSizeMake(w, h);
 		if (size.width != drawableSize.width || size.height != drawableSize.height) {
@@ -444,7 +417,7 @@ class Metal : public Device {
 			[encoder endEncoding];
 			encoder = nil;
 		}
-		renderColour = renderDepth = renderMotion = nullptr;
+		renderColour = renderDepth = nullptr;
 	}
 
 	id<MTL4ComputeCommandEncoder> Compute() {
@@ -455,7 +428,7 @@ class Metal : public Device {
 	}
 
 	// A pass over the targets, from what they have (or cleared, as the actions say)
-	void BeginPass(Texture * colour, Texture * depth, Texture * motion, const float * clearColour = nullptr, bool clearDepth = false,
+	void BeginPass(Texture * colour, Texture * depth, const float * clearColour = nullptr, bool clearDepth = false,
 	               bool clearStencil = false, float z = 1, uint8_t s = 0) {
 		EndEncoder();
 		MTL4RenderPassDescriptor * pass = [MTL4RenderPassDescriptor new];
@@ -469,12 +442,6 @@ class Metal : public Device {
 			if (clearColour) a.clearColor = MTLClearColorMake(clearColour[0], clearColour[1], clearColour[2], clearColour[3]);
 			a.storeAction = MTLStoreActionStore;
 			if (colour->msaa) colour->dirty = true;
-		}
-		if (motion) {
-			MTLRenderPassColorAttachmentDescriptor * a = pass.colorAttachments[1];
-			a.texture = motion->texture;
-			a.loadAction = MTLLoadActionLoad;
-			a.storeAction = MTLStoreActionStore;
 		}
 		if (depth) {
 			pass.depthAttachment.texture = depth->texture;
@@ -492,21 +459,20 @@ class Metal : public Device {
 		[encoder setFrontFacingWinding:MTLWindingClockwise];   // D3D's front
 		renderColour = colour;
 		renderDepth = depth;
-		renderMotion = motion;
 		Bound fresh = {};
 		bound = fresh;
 	}
 
-	void Render(Texture * colour, Texture * depth, Texture * motion) {
-		if (encoder && renderColour == colour && renderDepth == depth && renderMotion == motion) return;
-		BeginPass(colour, depth, motion);
+	void Render(Texture * colour, Texture * depth) {
+		if (encoder && renderColour == colour && renderDepth == depth) return;
+		BeginPass(colour, depth);
 	}
 
 	void BeginCommands() {
 		cb = [device newCommandBuffer];
 		[cb beginCommandBufferWithAllocator:frame().allocator];
 		encoder = nil;
-		renderColour = renderDepth = renderMotion = nullptr;
+		renderColour = renderDepth = nullptr;
 	}
 
 	id<MTL4ComputeCommandEncoder> Uploads() {
@@ -694,11 +660,6 @@ class Metal : public Device {
 			// D3D's mask is 1 r 2 g 4 b 8 a, Metal's 8 r 4 g 2 b 1 a
 			c.writeMask = (k.writeMask & 1 ? MTLColorWriteMaskRed : 0) | (k.writeMask & 2 ? MTLColorWriteMaskGreen : 0) |
 			              (k.writeMask & 4 ? MTLColorWriteMaskBlue : 0) | (k.writeMask & 8 ? MTLColorWriteMaskAlpha : 0);
-			if (k.motion) {
-				MTL4RenderPipelineColorAttachmentDescriptor * m = d.colorAttachments[1];
-				m.pixelFormat = MTLPixelFormatRG16Float;
-				m.writeMask = k.motion == 2 ? MTLColorWriteMaskAll : MTLColorWriteMaskNone;   // 1: in the pass, not written
-			}
 			NSError * error = nil;
 			double start = HostSeconds();
 			pipeline = [compiler newRenderPipelineStateWithDescriptor:d compilerTaskOptions:nil error:&error];
@@ -721,7 +682,6 @@ class Metal : public Device {
 		k.ps = &ps;
 		k.writeMask = 15;
 		k.topologyClass = 2;
-		k.motion = renderMotion ? 1 : 0;
 		k.samples = renderColour->samples;
 		k.colour = (uint32_t)renderColour->Attachment().pixelFormat;
 		return PipelineFor(k, &coverShader, &ps);
@@ -751,37 +711,13 @@ class Metal : public Device {
 		bound = fresh;
 	}
 
-	// A picture drawn over the whole of a target (MetalFX's results into the game's targets)
-	void DrawPicture(Texture * to, id<MTLTexture> from) {
-		Render(to, nullptr, nullptr);
-		MTLViewport v = { 0, 0, (double)to->width, (double)to->height, 0, 1 };
-		MTLScissorRect s = { 0, 0, to->width, to->height };
-		OwnDraw(OwnPipeline(pictureShader), from, nearest, nullptr, v, s);
-	}
-
-	// A copy into a texture of the renderer's (MetalFX's)
-	void CopyTexture(id<MTLTexture> to, id<MTLTexture> from) {
-		id<MTL4ComputeCommandEncoder> e = Compute();
-		[e copyFromTexture:from sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-		        sourceSize:MTLSizeMake(std::min(to.width, from.width), std::min(to.height, from.height), 1)
-		         toTexture:to destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
-		[e endEncoding];
-	}
-
-	// MetalFX's scalers encode their own work: they wait for fxFence, which an encoder after all that is before updates
-	void FenceForFx() {
-		id<MTL4ComputeCommandEncoder> e = Compute();
-		[e updateFence:fxFence afterEncoderStages:MTLStageBlit | MTLStageDispatch];
-		[e endEncoding];
-	}
-
 public:
-	bool Init(HWND w, UINT width, UINT height) {
+	bool Init(SDL_Window * w, UINT width, UINT height) {
 		window = w;
 		outputWidth = width;
 		outputHeight = height;
 		@autoreleasepool {
-			if (!LoadDxc() || !CreateObjects()) return false;
+			if (!dxc::Load() || !CreateObjects()) return false;
 			BeginCommands();
 			uint32_t white = 0xFFFFFFFF;
 			TextureDesc d;
@@ -821,7 +757,6 @@ public:
 		td.usage = MTLTextureUsageShaderRead;
 		if (d.target || t->depth) td.usage |= MTLTextureUsageRenderTarget;
 		if (t->depth) {
-			td.usage |= MTLTextureUsagePixelFormatView;   // (its depth alone, for MetalFX)
 			if (samples > 1) {
 				td.textureType = MTLTextureType2DMultisample;
 				td.sampleCount = samples;
@@ -891,10 +826,10 @@ public:
 	void ClearColour(Texture * target, const float rgba[4], const RECT * rects, UINT count) override {
 		@autoreleasepool {
 		if (!rects && !(encoder && renderColour == target)) {
-			BeginPass(target, nullptr, nullptr, rgba);   // a pass that begins cleared
+			BeginPass(target, nullptr, rgba);   // a pass that begins cleared
 			return;
 		}
-		if (!(encoder && renderColour == target)) Render(target, nullptr, nullptr);
+		if (!(encoder && renderColour == target)) Render(target, nullptr);
 		target->dirty = target->msaa != nil;
 		RECT all = { 0, 0, (LONG)target->width, (LONG)target->height };
 		MTLViewport v = { 0, 0, (double)target->width, (double)target->height, 0, 1 };
@@ -915,8 +850,8 @@ public:
 		if (!depth && !stencil) return;
 		@autoreleasepool {
 		// the pass begun again, the depth buffer's parts cleared as it begins
-		if (encoder && renderDepth == target) BeginPass(renderColour, target, renderMotion, nullptr, depth, stencil, z, s);
-		else BeginPass(nullptr, target, nullptr, nullptr, depth, stencil, z, s);
+		if (encoder && renderDepth == target) BeginPass(renderColour, target, nullptr, depth, stencil, z, s);
+		else BeginPass(nullptr, target, nullptr, depth, stencil, z, s);
 		}
 	}
 
@@ -974,38 +909,6 @@ public:
 		       INVALID_FILE_ATTRIBUTES;
 	}
 
-	// HLSL to SPIR-V (DXC), with gpu.h's registers as the Vulkan renderer binds them: b0 and b1 are 0 and 1, t0-t3 2-5,
-	// s0-s3 6-9. Empty when it fails.
-	std::vector<uint32_t> Spirv(Stage stage, const std::string & source) {
-		thread_local IDxcCompiler3 * dxcCompiler;
-		if (!dxcCompiler && FAILED(dxcCreate(CLSID_DxcCompiler, __uuidof(IDxcCompiler3), (void **)&dxcCompiler))) return {};
-		std::vector<LPCWSTR> args = { L"-E", L"main", L"-T", stage == STAGE_VERTEX ? L"vs_6_0" : L"ps_6_0", L"-spirv",
-		                              L"-fvk-t-shift", L"2", L"0", L"-fvk-s-shift", L"6", L"0", L"-fvk-use-dx-layout",
-		                              L"-fspv-target-env=vulkan1.1" };
-		if (stage == STAGE_PIXEL) args.push_back(L"-fvk-use-dx-position-w");
-		DxcBuffer buffer = { source.data(), source.size(), DXC_CP_UTF8 };
-		IDxcResult * result = nullptr;
-		if (FAILED(dxcCompiler->Compile(&buffer, args.data(), (UINT32)args.size(), nullptr, __uuidof(IDxcResult), (void **)&result)))
-			return {};
-		HRESULT status = E_FAIL;
-		result->GetStatus(&status);
-		IDxcBlob * object = nullptr;
-		if (SUCCEEDED(status)) result->GetOutput(DXC_OUT_OBJECT, __uuidof(IDxcBlob), (void **)&object, nullptr);
-		std::vector<uint32_t> words;
-		if (!object || !object->GetBufferSize()) {
-			IDxcBlobUtf8 * errors = nullptr;
-			result->GetOutput(DXC_OUT_ERRORS, __uuidof(IDxcBlobUtf8), (void **)&errors, nullptr);
-			HostShaderFailed(source, errors ? errors->GetStringPointer() : "");
-			if (errors) errors->Release();
-		} else {
-			words.resize(object->GetBufferSize() / 4);
-			memcpy(words.data(), object->GetBufferPointer(), words.size() * 4);
-		}
-		if (object) object->Release();
-		result->Release();
-		return words;
-	}
-
 	// SPIR-V to the Metal Shading Language (SPIRV-Cross): the bindings as the argument table has them
 	std::string Msl(Stage stage, const std::vector<uint32_t> & words) {
 		spvc_context context = nullptr;
@@ -1060,7 +963,7 @@ public:
 			fclose(f);
 		}
 		if (msl.empty()) {
-			std::vector<uint32_t> words = Spirv(stage, source);
+			std::vector<uint32_t> words = dxc::Spirv(stage, source, false);
 			if (words.empty()) return nullptr;
 			msl = Msl(stage, words);
 			if (msl.empty()) return nullptr;
@@ -1147,12 +1050,11 @@ public:
 		}
 		k.writeMask = st.writeMask;
 		k.topologyClass = st.topology == TOPOLOGY_POINTS ? 0 : st.topology <= TOPOLOGY_LINE_STRIP ? 1 : 2;
-		k.motion = r.motion ? 2 : 0;
 		k.samples = r.colour->samples;
 		k.colour = (uint32_t)r.colour->Attachment().pixelFormat;
 		for (Texture * t : r.textures)
 			if (t && t->dirty) Resolve(t);
-		Render(r.colour, r.depth, r.motion);
+		Render(r.colour, r.depth);
 		id<MTLRenderPipelineState> pipeline = PipelineFor(k, r.vertexShader, pixelShader);
 		if (!pipeline) return;
 		if (r.colour->msaa) r.colour->dirty = true;
@@ -1275,103 +1177,6 @@ public:
 		                                          MTLPrimitiveTypeTriangle, MTLPrimitiveTypeTriangleStrip };
 		[encoder drawIndexedPrimitives:types[st.topology] indexCount:indexCount indexType:indexType indexBuffer:indexAddress
 		             indexBufferLength:indexBytes];
-		}
-	}
-
-	// ---- MetalFX ----------------------------------------------------------------------------------------------------
-
-	bool CanAntiAlias() override { return [MTLFXTemporalScalerDescriptor supportsMetal4FX:device]; }
-
-	// MetalFX's temporal scaler at the picture's own size: its anti-aliasing, as Windows' DLAA
-	bool AntiAlias(Texture * colour, Texture * depth, Texture * motion, float jitterX, float jitterY, bool reset) override {
-		if (!colour || !depth || !motion || colour->msaa || depth->samples > 1) return false;
-		@autoreleasepool {
-		if (!temporal || temporal.inputWidth != colour->width || temporal.inputHeight != colour->height ||
-		    temporal.colorTextureFormat != colour->pixel) {
-			MTLFXTemporalScalerDescriptor * d = [MTLFXTemporalScalerDescriptor new];
-			d.colorTextureFormat = colour->pixel;
-			d.depthTextureFormat = DEPTH_FORMAT;   // (no view of the depth alone: Metal cannot make one of a depth-stencil)
-			d.motionTextureFormat = MTLPixelFormatRG16Float;
-			d.outputTextureFormat = colour->pixel;
-			d.inputWidth = d.outputWidth = colour->width;
-			d.inputHeight = d.outputHeight = colour->height;
-			d.inputContentMinScale = d.inputContentMaxScale = 1;
-			temporal = [d newTemporalScalerWithDevice:device compiler:compiler];
-			if (!temporal) {
-				static bool logged;
-				if (!logged) logged = true, HostLog("metal: MetalFX's temporal scaler could not be made for %ux%u", colour->width, colour->height);
-				return false;
-			}
-			NotResident(temporalOutput);
-			MTLTextureDescriptor * td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:colour->pixel width:colour->width
-			                                                                              height:colour->height mipmapped:NO];
-			td.storageMode = MTLStorageModePrivate;
-			td.usage = temporal.outputTextureUsage | MTLTextureUsageShaderRead;
-			temporalOutput = [device newTextureWithDescriptor:td];
-			Resident(temporalOutput);
-			temporalDepth = nil;
-			reset = true;
-			HostLog("metal: MetalFX temporal anti-aliasing at %ux%u", colour->width, colour->height);
-		}
-		temporalDepth = depth->texture;
-		FenceForFx();
-		temporal.colorTexture = colour->texture;
-		temporal.depthTexture = temporalDepth;
-		temporal.motionTexture = motion->texture;
-		temporal.outputTexture = temporalOutput;
-		temporal.inputContentWidth = colour->width;
-		temporal.inputContentHeight = colour->height;
-		temporal.jitterOffsetX = jitterX;
-		temporal.jitterOffsetY = jitterY;
-		// the motion is in shares of the picture's size
-		temporal.motionVectorScaleX = (float)colour->width;
-		temporal.motionVectorScaleY = (float)colour->height;
-		temporal.reset = reset;
-		temporal.depthReversed = YES;   // (device.cpp ReverseDepth)
-		temporal.fence = fxFence;
-		[temporal encodeToCommandBuffer:cb];
-		CopyTexture(colour->texture, temporalOutput);   // the smoothed picture is the scene's
-		return true;
-		}
-	}
-
-	// MetalFX's spatial scaler: a scene drawn smaller than it is shown (a render scale under 100%) brought up to it
-	bool Upscale(Texture * to, Texture * from) override {
-		if (!to || !from || to->depth || from->depth || to->width <= from->width || to->height <= from->height) return false;
-		if (![MTLFXSpatialScalerDescriptor supportsMetal4FX:device]) return false;
-		@autoreleasepool {
-		Resolve(from);
-		if (!spatial || spatial.inputWidth != from->width || spatial.inputHeight != from->height || spatial.outputWidth != to->width ||
-		    spatial.outputHeight != to->height || spatial.colorTextureFormat != from->pixel) {
-			MTLFXSpatialScalerDescriptor * d = [MTLFXSpatialScalerDescriptor new];
-			d.colorTextureFormat = from->pixel;
-			d.outputTextureFormat = from->pixel;
-			d.inputWidth = from->width;
-			d.inputHeight = from->height;
-			d.outputWidth = to->width;
-			d.outputHeight = to->height;
-			d.colorProcessingMode = from->format == FORMAT_FLOAT16 ? MTLFXSpatialScalerColorProcessingModeHDR
-			                                                       : MTLFXSpatialScalerColorProcessingModePerceptual;
-			spatial = [d newSpatialScalerWithDevice:device compiler:compiler];
-			if (!spatial) return false;
-			NotResident(spatialOutput);
-			MTLTextureDescriptor * td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:from->pixel width:to->width
-			                                                                              height:to->height mipmapped:NO];
-			td.storageMode = MTLStorageModePrivate;
-			td.usage = spatial.outputTextureUsage | MTLTextureUsageShaderRead;
-			spatialOutput = [device newTextureWithDescriptor:td];
-			Resident(spatialOutput);
-			HostLog("metal: MetalFX spatial upscaling %ux%u to %ux%u", from->width, from->height, to->width, to->height);
-		}
-		FenceForFx();
-		spatial.colorTexture = from->texture;
-		spatial.outputTexture = spatialOutput;
-		spatial.inputContentWidth = from->width;
-		spatial.inputContentHeight = from->height;
-		spatial.fence = fxFence;
-		[spatial encodeToCommandBuffer:cb];
-		DrawPicture(to, spatialOutput);   // into the target as it is (its samples too)
-		return true;
 		}
 	}
 
@@ -1498,7 +1303,7 @@ public:
 
 }  // namespace
 
-Device * CreateMetal(HWND window, UINT width, UINT height) {
+Device * CreateMetal(SDL_Window * window, UINT width, UINT height) {
 	Metal * m = new Metal;
 	if (!m->Init(window, width, height)) {
 		HostLog("metal: not available");

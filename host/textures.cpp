@@ -8,10 +8,6 @@
 // in texdump\ as <hash>_<width>x<height>_<format>.png: the names to give replacements.
 #include "xd3d.h"
 #include "video.h"
-#ifdef _WIN32
-#include <wincodec.h>
-#include <wrl/client.h>
-#endif
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -20,10 +16,7 @@
 #include <unordered_set>
 #include <vector>
 #include "host.h"
-
-#ifdef _WIN32
-using Microsoft::WRL::ComPtr;
-#endif
+#include "png.h"
 
 int HostWatchChanged(const void * data, SIZE_T bytes, uint32_t & seen);   // watch.cpp
 
@@ -214,18 +207,6 @@ static std::wstring ExecutableFolder() {
 	return s.substr(0, s.find_last_of(L'\\') + 1);
 }
 
-#ifdef _WIN32
-static IWICImagingFactory * Wic() {
-	static IWICImagingFactory * factory = [] {
-		CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-		IWICImagingFactory * f = nullptr;
-		CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f));
-		return f;
-	}();
-	return factory;
-}
-#endif
-
 // hd\'s PNGs by the hash their name starts with, looked for once
 static const std::unordered_map<uint64_t, std::wstring> & Replacements() {
 	static std::unordered_map<uint64_t, std::wstring> found = [] {
@@ -247,31 +228,6 @@ static const std::unordered_map<uint64_t, std::wstring> & Replacements() {
 		return map;
 	}();
 	return found;
-}
-
-// The PNG at path as BGRA (not premultiplied).
-static bool LoadPng(const std::wstring & path, std::vector<uint32_t> & pixels, UINT & width, UINT & height) {
-#ifndef _WIN32
-	uint32_t * bgra = nullptr;
-	if (!HostPngLoad(path.c_str(), &bgra, &width, &height)) return false;
-	pixels.assign(bgra, bgra + (size_t)width * height);
-	free(bgra);
-	return true;
-#else
-	IWICImagingFactory * wic = Wic();
-	if (!wic) return false;
-	ComPtr<IWICBitmapDecoder> decoder;
-	ComPtr<IWICBitmapFrameDecode> frame;
-	ComPtr<IWICFormatConverter> converter;
-	if (FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) ||
-	    FAILED(decoder->GetFrame(0, &frame)) || FAILED(wic->CreateFormatConverter(&converter)) ||
-	    FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0,
-	                                 WICBitmapPaletteTypeCustom)) ||
-	    FAILED(converter->GetSize(&width, &height)))
-		return false;
-	pixels.resize((size_t)width * height);
-	return SUCCEEDED(converter->CopyPixels(nullptr, width * 4, (UINT)pixels.size() * 4, (BYTE *)pixels.data()));
-#endif
 }
 
 // ---- a picture of the player's own as their graffiti ----
@@ -375,7 +331,7 @@ const std::vector<uint8_t> * ModGraffiti() {
 		if (data.nFileSizeHigh || data.nFileSizeLow > 8 << 20) { HostLog("graffiti: %ls is more than 8 MB, and left out", names[size]); continue; }
 		std::vector<uint32_t> pixels;
 		UINT wide = 0, high = 0;
-		if (!LoadPng(path, pixels, wide, high) || !wide || !high) { HostLog("graffiti: %ls is not a picture this reads", names[size]); continue; }
+		if (!HostPngLoad(path.c_str(), pixels, wide, high) || !wide || !high) { HostLog("graffiti: %ls is not a picture this reads", names[size]); continue; }
 		if (wide > 4096 || high > 4096) { HostLog("graffiti: %ls is more than 4096 pixels a side, and left out", names[size]); continue; }
 		made[size].resize(MOD_WIDE[size] * MOD_HIGH[size]);
 		ModEncode(ModFit(pixels, wide, high, MOD_WIDE[size], MOD_HIGH[size]), MOD_WIDE[size], MOD_HIGH[size], made[size].data());
@@ -393,27 +349,6 @@ extern "C" int HostModGraffiti(int size, void * out) {
 	if (picture.empty()) return 0;
 	if (out) memcpy(out, picture.data(), picture.size());
 	return 1;
-}
-
-static void SavePng(const std::wstring & path, const uint32_t * pixels, UINT width, UINT height) {
-#ifndef _WIN32
-	if (!HostPngSave(path.c_str(), pixels, width, height, true)) HostLog("could not save %ls", path.c_str());
-#else
-	IWICImagingFactory * wic = Wic();
-	if (!wic) return;
-	ComPtr<IWICStream> stream;
-	ComPtr<IWICBitmapEncoder> encoder;
-	ComPtr<IWICBitmapFrameEncode> frame;
-	WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
-	if (FAILED(wic->CreateStream(&stream)) || FAILED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE)) ||
-	    FAILED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) ||
-	    FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) ||
-	    FAILED(encoder->CreateNewFrame(&frame, nullptr)) || FAILED(frame->Initialize(nullptr)) ||
-	    FAILED(frame->SetSize(width, height)) || FAILED(frame->SetPixelFormat(&format)) ||
-	    FAILED(frame->WritePixels(height, width * 4, width * height * 4, (BYTE *)pixels)) ||
-	    FAILED(frame->Commit()) || FAILED(encoder->Commit()))
-		HostLog("could not save %ls", path.c_str());
-#endif
 }
 
 // One 4x4 block of BC1/2/3 as BGRA.
@@ -482,7 +417,7 @@ static void Dump(const XTextureInfo & info, const uint8_t * data, uint64_t hash)
 	}
 	wchar_t name[64];
 	swprintf_s(name, L"%016llx_%ux%u_%02x.png", (unsigned long long)hash, width, height, (unsigned)info.format);
-	SavePng(folder + name, pixels.data(), width, height);
+	if (!HostPngSave((folder + name).c_str(), pixels.data(), width, height, true)) HostLog("could not save %ls%ls", folder.c_str(), name);
 }
 
 // Whether the title menu's sheet in hd\ has the port's fourth entry lettered in its fourth place (tools/hdtitle.py):
@@ -494,7 +429,7 @@ extern "C" int HostTitleOnlineDrawn(void) {
 		if (it == Replacements().end()) return 0;
 		std::vector<uint32_t> pixels;
 		UINT width = 0, height = 0;
-		if (!LoadPng(it->second, pixels, width, height) || !width || !height) return 0;
+		if (!HostPngLoad(it->second.c_str(), pixels, width, height) || !width || !height) return 0;
 		UINT white = 0, all = 0;
 		for (UINT y = height * 175 / 256; y < height * 190 / 256; y += 2)
 			for (UINT x = width * 70 / 256; x < width * 190 / 256; x += 2, all++) {
@@ -513,7 +448,7 @@ static bool CreateReplacement(const XTextureInfo & info, uint64_t hash, gpu::Tex
 	if (it == Replacements().end()) return false;
 	std::vector<uint32_t> pixels;
 	UINT width, height;
-	if (!LoadPng(it->second, pixels, width, height) || width > 16384 || height > 16384) {
+	if (!HostPngLoad(it->second.c_str(), pixels, width, height) || width > 16384 || height > 16384) {
 		HostLog("hd: could not load %ls", it->second.c_str());
 		return false;
 	}

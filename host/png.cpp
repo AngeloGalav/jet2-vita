@@ -1,23 +1,24 @@
-// PNG files through SDL, for the units that read and write them through the Windows Imaging Component on Windows:
-// the replacement textures of hd, the textures dumped for them, the picture of a report.
+// PNG files by SDL (png.h).
 #include <windows.h>
-#include <stdlib.h>
+#include <string.h>
 #include <SDL3/SDL.h>
+#include "native.h"
+#include "png.h"
 
-bool HostPngLoad(const wchar_t * path, uint32_t ** bgra, UINT * width, UINT * height) {
+bool HostPngLoad(const wchar_t * path, std::vector<uint32_t> & pixels, UINT & width, UINT & height) {
 	SDL_Surface * loaded = SDL_LoadPNG(HostNativePath(path).c_str());
 	if (!loaded) return false;
 	// BGRA in memory is SDL's ARGB8888 on a little-endian machine
 	SDL_Surface * surface = SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_ARGB8888);
 	SDL_DestroySurface(loaded);
 	if (!surface) return false;
-	*width = (UINT)surface->w;
-	*height = (UINT)surface->h;
-	*bgra = (uint32_t *)malloc((size_t)surface->w * surface->h * 4);
-	for (int y = 0; *bgra && y < surface->h; y++)
-		memcpy(*bgra + (size_t)y * surface->w, (const char *)surface->pixels + (size_t)y * surface->pitch, (size_t)surface->w * 4);
+	width = (UINT)surface->w;
+	height = (UINT)surface->h;
+	pixels.resize((size_t)width * height);
+	for (UINT y = 0; y < height; y++)
+		memcpy(pixels.data() + (size_t)y * width, (const char *)surface->pixels + (size_t)y * surface->pitch, (size_t)width * 4);
 	SDL_DestroySurface(surface);
-	return *bgra != nullptr;
+	return true;
 }
 
 bool HostPngSave(const wchar_t * path, const void * pixels, UINT width, UINT height, bool alpha) {

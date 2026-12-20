@@ -1,15 +1,11 @@
 // The data the XDK's inline functions and the game write directly, and the three functions of critical sections
 // the game calls by the kernel's names (globals.asm on Windows).
 #include <windows.h>
-#ifdef JET2_STATE
-#include "../state.h"   // build.py --state: these are the game's, saved with it (host/rollback.cpp)
+#include "../state.h"   // these are the game's, saved with it (host/rollback.cpp)
 #ifdef __APPLE__
 #define DATA_SECTION ".section __DATA,__gdata"
 #else
 #define DATA_SECTION ".section gdata,\"aw\""
-#endif
-#else
-#define DATA_SECTION ".data"
 #endif
 
 extern "C" {

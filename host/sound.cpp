@@ -1,4 +1,4 @@
-// DirectSound as the Xbox has it, on a model of the console's sound chip (the MCPX) that feeds waveOut:
+// DirectSound as the Xbox has it, on a model of the console's sound chip (the MCPX) that feeds SDL's audio:
 //
 //   voices -> mix bins -> the global processor running the game's effects image -> the output's channels -> the device
 //   3D voices, each placed by where it is (host/spatial.cpp) ----------------------^
@@ -35,9 +35,7 @@
 #include "dsp56300.h"
 #include "video.h"
 #include "spatial.h"
-#ifndef _WIN32
 #include <SDL3/SDL.h>
-#endif
 
 namespace {
 
@@ -1341,7 +1339,7 @@ inline int32_t From24(uint32_t v) { return (int32_t)(v << 8) >> 8; }
 // effects run with the processor's.
 void Frame(float * out) {
 	static float bins[BINS][FRAME], mix[spatial::MAX_CHANNELS][FRAME];
-	const int channels = spatial::Current().channels;
+	const int channels = spatial::Channels(spatial::Current());
 	memset(bins, 0, sizeof bins);
 	memset(mix, 0, sizeof mix);
 	while (s_waiting) SwitchToThread();
@@ -1463,7 +1461,7 @@ void CaptureHeader() {
 
 // A block of the output: BLOCK samples of each of its channels.
 void Mix(float * out) {
-	const int channels = spatial::Current().channels;
+	const int channels = spatial::Channels(spatial::Current());
 	LARGE_INTEGER start, end, frequency;
 	QueryPerformanceCounter(&start);
 	for (int frame = 0; frame < FRAMES_A_BLOCK; frame++) Frame(out + frame * FRAME * channels);
@@ -1500,49 +1498,50 @@ void Mix(float * out) {
 // ---------------------------------------------------------------- the output
 
 // What the sound is made for, which jsrf.ini's speakers= names by a word: whatever the system's own device is,
-// headphones, two speakers, or speakers about the listener, each such set as the channel mask Windows has for it
-// (spatial::FromMask says where each speaker of a mask stands). After them, custom: the player's own speakers, each
-// channel's place as jsrf.ini's speakerlist= has them (spatial::Parse), which is the one way to speakers above the
-// listener: none of the sets has them.
-struct Output {
-	const char * word, * name;
-	uint32_t mask;
+// headphones, two speakers, or the speakers of a 5.1 or a 7.1 system (host/spatial.cpp)
+struct Setting {
+	const char * word;
+	spatial::Output output;
 };
-const Output OUTPUTS[] = {
-	{ "auto", "Auto", 0 }, { "headphones", "Headphones", 0x3 }, { "stereo", "Stereo Speakers", 0x3 }, { "5.1", "5.1", 0x3F },
-	{ "7.1", "7.1", 0x63F } };
-constexpr int OUTPUT_AUTO = 0, OUTPUT_HEADPHONES = 1, OUTPUT_COUNT = (int)std::size(OUTPUTS), OUTPUT_OWN = OUTPUT_COUNT;   // (own: speakers=custom)
+const Setting SETTINGS[] = {
+	{ "auto", spatial::STEREO }, { "headphones", spatial::HEADPHONES }, { "stereo", spatial::STEREO }, { "5.1", spatial::FIVE_ONE }, { "7.1", spatial::SEVEN_ONE } };
+constexpr int SETTING_AUTO = 0, SETTING_COUNT = (int)std::size(SETTINGS);
 
-volatile LONG s_outputAsked;   // the setting changed: the mixer looks at once
-char s_outputName[32];         // what the sound is made for now, as spatial::Describe says it
-bool s_outputOther;            // and that it is not what was asked for, which the device did not take
+volatile LONG s_outputAsked;    // the setting changed: the mixer looks at once
+volatile LONG s_output = -1;    // what the sound is made for now; -1 before there is any
+// The system's default output device as it is set up: the output it is, and its channels (0: there is none)
+volatile LONG s_deviceOutput = spatial::STEREO, s_deviceChannels;
 
 #ifdef _WIN32
-// The system's default output device as it is set up: the channel mask of its speakers, its channels above that
-// (<< 32), whether it is headphones (bit 40, by what Windows says the device is: a headset or headphones of their own
-// device, where a pair plugged into the speakers' socket is speakers to it), and bit 41, that there is one. A thread
-// of its own asks every second, so that the mixer never waits for the answer.
-volatile LONG64 s_device;
-
-LONG64 AskDevice() {
+// What Windows says of the device that SDL does not: whether it is headphones (a headset or headphones of their own
+// device, where a pair plugged into the speakers' socket is speakers to it), and which speaker each channel is. A
+// device of many channels that are no such speakers (a sound interface of eight or eighteen outputs, which are sockets)
+// is two speakers, its first pair: taken for 7.1, every sound to the side or behind went to outputs with nothing on them.
+void AskDevice() {
+	thread_local const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+	(void)com;
 	static const PROPERTYKEY formFactor = { { 0x1da5d803, 0xd492, 0x4edd, { 0x8c, 0x23, 0xe0, 0xc0, 0xff, 0xee, 0x7f, 0x0e } }, 0 };
 	IMMDeviceEnumerator * enumerator = nullptr;
 	IMMDevice * device = nullptr;
 	IAudioClient * client = nullptr;
 	IPropertyStore * store = nullptr;
 	WAVEFORMATEX * format = nullptr;
-	LONG64 found = 0;
+	int channels = 0;
+	spatial::Output output = spatial::STEREO;
 	if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void **)&enumerator)) &&
 	    SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device)) &&
 	    SUCCEEDED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void **)&client)) &&
 	    SUCCEEDED(client->GetMixFormat(&format)) && format) {
+		constexpr DWORD FRONT = 0xF, BACK = 0x30, SIDE = 0x600;   // the front three and the low frequency one, and the pairs
 		DWORD mask = format->wFormatTag == WAVE_FORMAT_EXTENSIBLE && format->cbSize >= 22 ? ((WAVEFORMATEXTENSIBLE *)format)->dwChannelMask : 0;
-		found = (LONG64)1 << 41 | (LONG64)(format->nChannels & 0xFF) << 32 | mask;
-		if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, &store))) {
+		channels = format->nChannels;
+		if (channels >= 8 && (mask & (FRONT | BACK | SIDE)) == (FRONT | BACK | SIDE)) output = spatial::SEVEN_ONE;
+		else if (channels >= 6 && (mask & FRONT) == FRONT && ((mask & BACK) == BACK || (mask & SIDE) == SIDE)) output = spatial::FIVE_ONE;
+		else if (channels <= 2 && SUCCEEDED(device->OpenPropertyStore(STGM_READ, &store))) {
 			PROPVARIANT value;
 			PropVariantInit(&value);
 			if (SUCCEEDED(store->GetValue(formFactor, &value)) && value.vt == VT_UI4 && (value.ulVal == Headphones || value.ulVal == Headset))
-				found |= (LONG64)1 << 40;
+				output = spatial::HEADPHONES;
 			PropVariantClear(&value);
 		}
 	}
@@ -1551,124 +1550,39 @@ LONG64 AskDevice() {
 	if (client) client->Release();
 	if (device) device->Release();
 	if (enumerator) enumerator->Release();
-	return found;
+	InterlockedExchange(&s_deviceOutput, output);
+	InterlockedExchange(&s_deviceChannels, channels);
 }
+#else
+void AskDevice() {
+	SDL_AudioSpec spec = {};
+	int channels = SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr) ? spec.channels : 0;
+	InterlockedExchange(&s_deviceOutput, channels == 8 ? spatial::SEVEN_ONE : channels == 6 ? spatial::FIVE_ONE : spatial::STEREO);
+	InterlockedExchange(&s_deviceChannels, channels);
+}
+#endif
 
+// The device is asked for once a second, by a thread of its own, so that the mixer never waits for the answer.
 unsigned __stdcall DeviceThread(void *) {
-	CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 	for (;;) {
 		Sleep(1000);
-		InterlockedExchange64(&s_device, AskDevice());
+		AskDevice();
 	}
 }
-#endif
 
-// The output to make: what speakers= asks for, or with auto what the system's device is, headphones where the system
-// says so of a device of two channels (one of more, a headset that takes 7.1, places the sound itself).
-spatial::Layout WantedOutput() {
-	static const uint32_t usual[9] = { 0, 0x4, 0x3, 0xB, 0x33, 0x3B, 0x3F, 0x70F, 0x63F };   // SDL's speakers for a count of channels
-	spatial::Layout layout;   // two speakers
-	int asked = g_options.speakers;
-	if (asked == OUTPUT_OWN && spatial::Parse(g_options.speakerList, layout)) return layout;
-	if (asked == OUTPUT_HEADPHONES) layout.kind = spatial::HEADPHONES;
-	if (asked > OUTPUT_HEADPHONES && asked < OUTPUT_COUNT) return spatial::FromMask(OUTPUTS[asked].mask);
-	if (asked != OUTPUT_AUTO) return layout;
-	uint32_t channels = 2, mask = 0;
-	bool headphones = false;
-#ifdef _WIN32
-	LONG64 device = s_device;
-	if (!(device >> 41 & 1)) return layout;
-	mask = (uint32_t)device;
-	channels = (uint32_t)(device >> 32 & 0xFF);
-	headphones = (device >> 40 & 1) != 0;
-#else
-	SDL_AudioSpec spec;
-	if (!SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr)) return layout;
-	channels = spec.channels;
-#endif
-	uint32_t bits = 0;
-	for (uint32_t m = mask & 0x3FFFF; m; m &= m - 1) bits++;
-#ifdef _WIN32
-	// Windows says which speaker each channel is. A device that does not (a sound interface of eight or eighteen
-	// outputs, which are sockets and not speakers about a listener) is two speakers, its first pair: taken for 7.1,
-	// every sound to the side or behind went to outputs with nothing on them.
-	if (bits != channels || (mask & ~0x3FFFFu)) mask = 0;
-#else
-	if (bits != channels || (mask & ~0x3FFFFu)) mask = channels <= 8 ? usual[channels] : 0;
-#endif
-	if (channels <= 2 || !mask) {
-		if (headphones) layout.kind = spatial::HEADPHONES;
-		return layout;
-	}
-	return spatial::FromMask(mask);
+// The output to make: what speakers= asks for, or with auto what the system's device is
+spatial::Output WantedOutput() {
+	return g_options.speakers == SETTING_AUTO ? (spatial::Output)s_deviceOutput : SETTINGS[g_options.speakers].output;
 }
 
-// The device: BLOCKS blocks of the output's channels, 32-bit float (the 24 bits of the console's mix are kept
-// whole), or 16-bit where the device takes no float.
-float s_samples[BLOCKS][BLOCK * spatial::MAX_CHANNELS];
-#ifdef _WIN32
-SHORT s_samples16[BLOCKS][BLOCK * spatial::MAX_CHANNELS];
-struct Device {
-	HWAVEOUT handle = nullptr;
-	HANDLE done = nullptr;
-	bool pcm16 = false;
-	WAVEHDR headers[BLOCKS] = {};
-};
-
-bool OpenDevice(Device & d, const spatial::Layout & layout) {
-	for (int pcm = 0; pcm < 2; pcm++) {
-		WORD bytes = pcm ? 2 : 4, channels = (WORD)layout.channels;
-		WAVEFORMATEXTENSIBLE format = {};
-		format.Format = { (WORD)(pcm ? WAVE_FORMAT_PCM : 3 /* WAVE_FORMAT_IEEE_FLOAT */), channels, RATE, (DWORD)RATE * channels * bytes,
-			(WORD)(channels * bytes), (WORD)(bytes * 8), 0 };
-		if (layout.kind == spatial::SPEAKERS) {
-			// more than a pair: the format that says which speaker each channel is for (none, for the player's own)
-			format.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-			format.Format.cbSize = 22;
-			format.Samples.wValidBitsPerSample = format.Format.wBitsPerSample;
-			format.dwChannelMask = layout.mask;
-			format.SubFormat = { pcm ? 1u : 3u, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
-		}
-		if (waveOutOpen(&d.handle, WAVE_MAPPER, &format.Format, (DWORD_PTR)d.done, 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) continue;
-		d.pcm16 = pcm != 0;
-		for (int i = 0; i < BLOCKS; i++) {
-			d.headers[i] = {};
-			d.headers[i].lpData = pcm ? (LPSTR)s_samples16[i] : (LPSTR)s_samples[i];
-			d.headers[i].dwBufferLength = (DWORD)BLOCK * channels * bytes;
-			waveOutPrepareHeader(d.handle, &d.headers[i], sizeof(WAVEHDR));
-			d.headers[i].dwFlags |= WHDR_DONE;
-		}
-		return true;
-	}
-	d.handle = nullptr;
-	return false;
+// The device: SDL's stream to the system's default one, of the output's channels in 32-bit float (the 24 bits of the
+// console's mix are kept whole). A device of fewer channels is given them folded, by SDL.
+SDL_AudioStream * OpenDevice(spatial::Output output) {
+	SDL_AudioSpec format = { SDL_AUDIO_F32, spatial::Channels(output), RATE };
+	SDL_AudioStream * stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &format, nullptr, nullptr);
+	if (stream) SDL_ResumeAudioStreamDevice(stream);
+	return stream;
 }
-
-void CloseDevice(Device & d) {
-	if (!d.handle) return;
-	waveOutReset(d.handle);
-	for (WAVEHDR & header : d.headers) waveOutUnprepareHeader(d.handle, &header, sizeof(WAVEHDR));
-	waveOutClose(d.handle);
-	d.handle = nullptr;
-}
-#else
-// SDL's device, 32-bit float as on Windows. What is queued and not yet played is kept to the same depth.
-struct Device {
-	SDL_AudioStream * stream = nullptr;
-};
-
-bool OpenDevice(Device & d, const spatial::Layout & layout) {
-	SDL_AudioSpec format = { SDL_AUDIO_F32, layout.channels, RATE };
-	d.stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &format, nullptr, nullptr);
-	if (d.stream) SDL_ResumeAudioStreamDevice(d.stream);
-	return d.stream != nullptr;
-}
-
-void CloseDevice(Device & d) {
-	if (d.stream) SDL_DestroyAudioStream(d.stream);
-	d.stream = nullptr;
-}
-#endif
 
 unsigned __stdcall MixerThread(void *) {
 #ifdef __APPLE__
@@ -1676,10 +1590,6 @@ unsigned __stdcall MixerThread(void *) {
 	// efficiency core under load)
 	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 #endif
-	// JSRF_MUTE=1 (tools/test.py): no device, as without one; the mixer still runs at its pace, for the output asked for
-	bool muted = getenv("JSRF_MUTE") && atoi(getenv("JSRF_MUTE"));
-	bool silent = true;
-	Device device;
 #ifdef _WIN32
 	// the multimedia scheduler's Pro Audio class keeps this thread running on time when other work is heavy, and
 	// Windows 11 does not throttle it with the window in the background
@@ -1688,115 +1598,77 @@ unsigned __stdcall MixerThread(void *) {
 		DWORD task = 0;
 		if (set) set("Pro Audio", &task);
 	}
-	device.done = CreateEventA(nullptr, FALSE, FALSE, nullptr);
-	CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-	InterlockedExchange64(&s_device, AskDevice());
-	CloseHandle((HANDLE)_beginthreadex(nullptr, 0, DeviceThread, nullptr, 0, nullptr));
-#else
+#endif
+	// JSRF_MUTE=1 (tools/test.py): no device, as without one; the mixer still runs at its pace, for the output asked for
+	bool muted = getenv("JSRF_MUTE") && atoi(getenv("JSRF_MUTE"));
 	if (!muted && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
 		HostLog("sound: no device (%s)", SDL_GetError());
 		muted = true;
 	}
-#endif
-	// The output is made for what is wanted (WantedOutput) and the device opened for it, or for two speakers when it
-	// does not take that. Without a device the sound is still made, and the cursors move at a device's pace.
-	spatial::Layout wanted;
-	bool first = true;
-	auto apply = [&]() {
-		CloseDevice(device);
-		spatial::Layout layout = wanted;
-		bool opened = !muted && OpenDevice(device, layout);
-		bool other = !muted && !opened && layout.kind == spatial::SPEAKERS;
-		if (other) {
-			layout = spatial::Layout();
-			opened = OpenDevice(device, layout);
-		}
-		spatial::Configure(layout);
-		silent = !opened;
-		char name[32], asked[32];
-		spatial::Describe(layout, name, sizeof name);
-		spatial::Describe(wanted, asked, sizeof asked);
-		{
-			Locked lock;
-			memcpy(s_outputName, name, sizeof name);
-			s_outputOther = other;
-		}
-		if (other) HostLog("sound: the device does not take %s (%d channels): the output is %s", asked, wanted.channels, name);
-		else HostLog("sound: the output is %s%s%s", name, g_options.speakers == OUTPUT_AUTO ? ", as the system's device is" : "",
-			muted ? " (no device)" : opened ? "" : " (the device did not open)");
-	};
+	if (!muted) {
+		AskDevice();
+		CloseHandle((HANDLE)_beginthreadex(nullptr, 0, DeviceThread, nullptr, 0, nullptr));
+	}
+	// The output is made for what is wanted (WantedOutput) and the device opened for it. Without a device the sound is
+	// still made, and the cursors move at a device's pace.
+	SDL_AudioStream * stream = nullptr;
+	static float samples[BLOCK * spatial::MAX_CHANNELS];
 	LARGE_INTEGER frequency, last, looked;
 	QueryPerformanceFrequency(&frequency);
 	QueryPerformanceCounter(&last);
 	looked = last;
 	double owed = 0;
-	int depth = FIRST_DEPTH;
-	int starved = 0, wakes = 0, worstDone = 0;
-	LARGE_INTEGER reported = {};
+	int depth = FIRST_DEPTH, starved = 0;
+	bool filled = false;   // (a device just opened has every block to fill, and has not run dry)
+	LARGE_INTEGER reported = last;
 	for (;;) {
 		// what is wanted may be another output now: the setting changed, or the system's device did (looked at once a second)
 		LARGE_INTEGER now;
 		QueryPerformanceCounter(&now);
-		if (first || InterlockedExchange(&s_outputAsked, 0) || (double)(now.QuadPart - looked.QuadPart) / frequency.QuadPart >= 1.0) {
+		if (s_output < 0 || InterlockedExchange(&s_outputAsked, 0) || (double)(now.QuadPart - looked.QuadPart) / frequency.QuadPart >= 1.0) {
 			looked = now;
-			spatial::Layout layout = WantedOutput();
-			if (first || !spatial::Same(layout, wanted)) {
-				wanted = layout;
-				apply();
+			spatial::Output wanted = WantedOutput();
+			if (s_output != wanted) {
+				if (stream) SDL_DestroyAudioStream(stream);
+				stream = muted ? nullptr : OpenDevice(wanted);
+				spatial::Configure(wanted);
+				InterlockedExchange(&s_output, wanted);
+				HostLog("sound: the output is %s%s%s", spatial::Name(wanted), g_options.speakers == SETTING_AUTO ? ", as the system's device is" : "",
+				        muted ? " (no device)" : stream ? "" : " (the device did not open)");
 				QueryPerformanceCounter(&last);
-				wakes = 0;   // (a device just opened has every block to fill, and has not run dry)
+				filled = false;
 			}
-			first = false;
 		}
-		const int channels = spatial::Current().channels;
-		if (silent) {
+		if (!stream) {
 			// without a device the cursors still have to move, at the device's pace
 			Sleep(5);
 			QueryPerformanceCounter(&now);
 			owed = std::min(owed + (double)(now.QuadPart - last.QuadPart) / frequency.QuadPart * RATE, (double)BLOCK * 8);
 			last = now;
-			for (; owed >= BLOCK; owed -= BLOCK) Mix(s_samples[0]);
+			for (; owed >= BLOCK; owed -= BLOCK) Mix(samples);
 			continue;
 		}
-#ifndef _WIN32
-		const int blockBytes = BLOCK * channels * (int)sizeof(float);
-		while (SDL_GetAudioStreamQueued(device.stream) <= (depth - 1) * blockBytes) {
-			Mix(s_samples[0]);
-			SDL_PutAudioStreamData(device.stream, s_samples[0], blockBytes);
+		// what is queued and not yet played is kept to depth blocks; none left is a hole in the sound
+		const int blockBytes = BLOCK * spatial::Channels(spatial::Current()) * (int)sizeof(float);
+		int queued = SDL_GetAudioStreamQueued(stream);
+		if (filled && queued <= 0) {
+			starved++;
+			if (depth < BLOCKS) {
+				depth += 2;
+				HostLog("sound underrun: the device ran dry, the queue is %d ms now", depth * 10);
+			}
 		}
+		if ((now.QuadPart - reported.QuadPart) / (double)frequency.QuadPart >= 5) {
+			if (starved) HostLog("sound underrun: the device ran dry %d times in 5 s", starved);
+			starved = 0;
+			reported = now;
+		}
+		for (; queued <= (depth - 1) * blockBytes; queued += blockBytes) {
+			Mix(samples);
+			SDL_PutAudioStreamData(stream, samples, blockBytes);
+		}
+		filled = true;
 		Sleep(1);
-#else
-		// the device ran dry when every block was done before this wake: a hole in the sound
-		WAVEHDR * headers = device.headers;
-		{
-			int done = 0;
-			for (int i = 0; i < depth; i++) done += (headers[i].dwFlags & WHDR_DONE) != 0;
-			wakes++;
-			worstDone = std::max(worstDone, done);
-			if (done == depth && wakes > BLOCKS + 2) {
-				starved++;
-				if (depth < BLOCKS) {
-					depth += 2;
-					HostLog("sound underrun: the device ran dry, the queue is %d ms now", depth * 10);
-				}
-			}
-			if (!reported.QuadPart) reported = now;
-			if ((now.QuadPart - reported.QuadPart) / (double)frequency.QuadPart >= 5) {
-				if (starved) HostLog("sound underrun: the device ran dry %d times in 5 s (%d wakes, at most %d of %d blocks waiting)", starved, wakes, worstDone, depth);
-				starved = wakes = worstDone = 0;
-				reported = now;
-			}
-		}
-		for (int i = 0; i < depth; i++)
-			if (headers[i].dwFlags & WHDR_DONE) {
-				headers[i].dwFlags &= ~WHDR_DONE;
-				Mix(s_samples[i]);
-				if (device.pcm16)
-					for (int s = 0; s < BLOCK * channels; s++) s_samples16[i][s] = (SHORT)lrintf(std::clamp(s_samples[i][s], -1.0f, 1.0f) * 32767.0f);
-				waveOutWrite(device.handle, &headers[i], sizeof(WAVEHDR));
-			}
-		WaitForSingleObject(device.done, 20);
-#endif
 	}
 }
 
@@ -1827,39 +1699,24 @@ void Once(const char * what) {
 }  // namespace
 
 // The Sound Output setting (host/window.cpp has it for the settings and jsrf.ini): how many outputs there are to
-// choose here, the number of the player's own speakers (which is past them), the word jsrf.ini's speakers= has for
-// one, the one a word names (or -1), the setting as the settings show it ("Auto (Headphones)", "7.1"), and that it
-// changed.
-int HostSoundOutputs() { return OUTPUT_COUNT; }
-int HostSoundOutputOwn() { return OUTPUT_OWN; }
-const char * HostSoundOutputWord(int output) { return output == OUTPUT_OWN ? "custom" : output >= 0 && output < OUTPUT_COUNT ? OUTPUTS[output].word : "auto"; }
+// choose, the word jsrf.ini's speakers= has for one, the one a word names (auto for a word that is none here), the
+// setting as the settings show it ("Auto (Headphones)", "7.1"), and that it changed.
+int HostSoundOutputs() { return SETTING_COUNT; }
+const char * HostSoundOutputWord(int setting) { return SETTINGS[setting].word; }
 int HostSoundOutputOf(const char * word) {
-	for (int i = 0; i < OUTPUT_COUNT; i++)
-		if (!strcmp(word, OUTPUTS[i].word)) return i;
-	return strcmp(word, "custom") ? -1 : OUTPUT_OWN;
+	for (int i = 0; i < SETTING_COUNT; i++)
+		if (!strcmp(word, SETTINGS[i].word)) return i;
+	return SETTING_AUTO;
 }
 void HostSoundOutputText(char * text, int size) {
-	char name[32] = "";
-	bool other = false;
-	if (s_started) {
-		Locked lock;
-		memcpy(name, s_outputName, sizeof name);
-		other = s_outputOther;
-	}
-	int asked = g_options.speakers;
-	if (asked == OUTPUT_AUTO) snprintf(text, size, name[0] ? "Auto (%s)" : "Auto", name);
-	else if (asked == OUTPUT_OWN) snprintf(text, size, other ? "Custom (the device has %s)" : "Custom (%s)", name);
-	else if (asked > 0 && asked < OUTPUT_COUNT) snprintf(text, size, other ? "%s (the device has %s)" : "%s", OUTPUTS[asked].name, name);
-	else snprintf(text, size, "Stereo Speakers");
-#ifdef _WIN32
-	// Windows takes more channels than the device is set up with and folds them itself
-	LONG64 device = s_device;
-	int has = (int)(device >> 32 & 0xFF);
-	if (!other && s_started && (device >> 41 & 1) && has < spatial::Current().channels) {
+	int output = s_output, has = s_deviceChannels;
+	if (g_options.speakers != SETTING_AUTO) snprintf(text, size, "%s", spatial::Name(SETTINGS[g_options.speakers].output));
+	else snprintf(text, size, output >= 0 ? "Auto (%s)" : "Auto", spatial::Name((spatial::Output)output));
+	// a device set up with fewer channels is given them folded
+	if (output >= 0 && has && has < spatial::Channels((spatial::Output)output)) {
 		size_t length = strlen(text);
 		snprintf(text + length, size - length, has == 2 ? " (the device is stereo)" : " (the device has %d channels)", has);
 	}
-#endif
 }
 void HostSoundOutputChanged() { InterlockedExchange(&s_outputAsked, 1); }
 

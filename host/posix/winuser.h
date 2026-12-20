@@ -88,17 +88,3 @@
 // A key pressed, and a character typed: what the chat's keys are told as (HostNetKey, host/net.cpp)
 #define WM_KEYDOWN 0x0100
 #define WM_CHAR 0x0102
-
-// GetAsyncKeyState and GetKeyState (windows.h) tell whether a key is down now by the top bit of the sixteen, as
-// Windows has it: of the window's keys alone, which are up while another window has the keyboard.
-
-extern "C" {
-
-// The window, while it has the keyboard; null while another does
-HWND GetForegroundWindow(void);
-
-}
-
-// The clipboard's text, UTF-8; nothing when it has none
-std::string HostClipboardGet();
-void HostClipboardSet(const char * text);

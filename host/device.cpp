@@ -1,6 +1,5 @@
 // The Xbox D3D8 device, drawn through Vulkan, or Metal on a Mac (gpu.h). The XDK's inline functions keep D3D__RenderState and D3D__TextureState up to date,
 // so the state is read from them when something is drawn.
-#include <float.h>
 #include <chrono>
 #include "net.h"
 #include "xd3d.h"
@@ -11,9 +10,6 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdarg.h>
-#ifdef _WIN32
-#include <wincodec.h>
-#endif
 #include <algorithm>
 #include <intrin.h>
 #include <array>
@@ -23,16 +19,10 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
-#ifdef _WIN32
-#include <wrl/client.h>
-#endif
 #include "gpu.h"
 #include "host.h"
+#include "png.h"
 extern "C" void HostNetCancel(void);   // host/online.cpp: leaves the online world
-
-#ifdef _WIN32
-using Microsoft::WRL::ComPtr;
-#endif
 
 void HostCreateWindow();
 void HostSkipToMission();
@@ -41,11 +31,7 @@ bool HostPlaying();
 // Aligned memory of the host's malloc (the runtime's _aligned_malloc has a heap of its own, anywhere in the 64-bit
 // address space, and the game is handed this memory: host/lowmem.cpp).
 static void * AlignedAlloc(size_t bytes, size_t alignment) {
-#ifdef JET2_STATE
 	char * raw = (char *)HostStateAlloc(bytes + alignment + sizeof(void *));   // (a texture's or a buffer's: the game's)
-#else
-	char * raw = (char *)malloc(bytes + alignment + sizeof(void *));
-#endif
 	if (!raw) return nullptr;
 	char * p = (char *)(((size_t)raw + sizeof(void *) + alignment - 1) & ~(alignment - 1));
 	((void **)p)[-1] = raw;
@@ -73,14 +59,10 @@ extern _D3DMATRIX g_projectionBuffer;     // MUSASHI's projection matrix
 
 gpu::Device * g_gpu;
 static bool s_device;   // made (InitDevice): g_gpu draws
-#ifdef JET2_STATE
 // host/rollback.cpp (JSRF_TEST_ROLLBACK_UNDRAWN=2): the game draws this tick as ever, and nothing of it is sent to the
 // GPU or shown, which is what a tick played again after a rewind would do: the game's drawing is part of its logic
 static bool s_hollow;
 #define HOLLOW s_hollow
-#else
-#define HOLLOW false
-#endif
 static UINT s_guestWidth = 640, s_guestHeight = 480;
 static UINT s_backWidth, s_backHeight;    // the host size of the back buffer
 static UINT s_pictureWidth, s_pictureHeight;   // the size it is shown at: smaller when supersampled (the render scale)
@@ -214,12 +196,10 @@ void HostLogAddressSpace(const char * when) {
 	HostLog("below 2 GB %s: %llu MB free (largest %llu), %llu reserved, %llu committed", when, free >> 20, largest >> 20, reserved >> 20, committed >> 20);
 }
 
-static bool s_dlaa;   // anti-aliasing is DLAA (see Velocity): the targets have one sample
 // HDR (see HdrPicture): the colour targets are floats, which hold what is brighter than white, and the window's
 // buffers HDR10 where the display shows it
 static bool s_hdr, s_hdr10;
 bool g_hostHdr;   // s_hdr, for the pixel shaders (shaders.cpp, MakePixelKey)
-static UINT SamplesNow() { return s_dlaa ? 1 : (UINT)std::max(g_options.msaa, 1); }
 
 static void HostSizeOf(UINT width, UINT height, UINT & hostWidth, UINT & hostHeight, bool & screenSized, bool scene = false) {
 	// whatever is as large as the screen is rendered at the window's resolution
@@ -254,7 +234,7 @@ static Target * ColourTarget(const XPixelContainer * surface) {
 	desc.target = true;
 	if (s_hdr) desc.format = gpu::FORMAT_FLOAT16;
 	// anti-aliasing: every target of the back buffer's size has its samples, and shares its depth buffer
-	if (t->hostWidth == s_backWidth && t->hostHeight == s_backHeight) t->samples = desc.samples = SamplesNow();
+	if (t->hostWidth == s_backWidth && t->hostHeight == s_backHeight) t->samples = desc.samples = (UINT)std::max(g_options.msaa, 1);
 	if (getenv("JSRF_TARGETLOG")) HostLogAddressSpace("before a target");
 	if (getenv("JSRF_TARGETLOG")) HostLog("colour target %zX: %ux%u, %u samples", surface->Data, t->hostWidth, t->hostHeight, desc.samples);
 	t->texture = g_gpu->CreateTexture(desc, nullptr);
@@ -610,38 +590,19 @@ static unsigned __stdcall VBlankThread(void *) {
 	}
 }
 
-// Saves the picture in texture as a PNG, through the Windows Imaging Component (SDL on the other systems, posix/png.cpp),
-// without its alpha.
+// Saves the picture in texture as a PNG (host/png.cpp), without its alpha.
 static void SavePng(gpu::Texture * texture, const wchar_t * path) {
 	std::vector<uint8_t> bgra;
 	UINT width, height;
 	if (!g_gpu->Read(texture, bgra, width, height)) return;
 	std::vector<BYTE> rgb((size_t)width * height * 3);
 	for (size_t i = 0; i < (size_t)width * height; i++) {
-		// the back buffer is BGRA, as WIC's 24-bit format is BGR: the alpha goes
+		// the back buffer is BGRA, and the file's pixels are given as BGR: the alpha goes
 		rgb[i * 3] = bgra[i * 4];
 		rgb[i * 3 + 1] = bgra[i * 4 + 1];
 		rgb[i * 3 + 2] = bgra[i * 4 + 2];
 	}
-#ifndef _WIN32
 	if (!HostPngSave(path, rgb.data(), width, height, false)) HostLog("could not save %ls", path);
-#else
-	CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-	ComPtr<IWICImagingFactory> factory;
-	ComPtr<IWICStream> stream;
-	ComPtr<IWICBitmapEncoder> encoder;
-	ComPtr<IWICBitmapFrameEncode> frame;
-	WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
-	if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) ||
-	    FAILED(factory->CreateStream(&stream)) || FAILED(stream->InitializeFromFilename(path, GENERIC_WRITE)) ||
-	    FAILED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) ||
-	    FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) ||
-	    FAILED(encoder->CreateNewFrame(&frame, nullptr)) || FAILED(frame->Initialize(nullptr)) ||
-	    FAILED(frame->SetSize(width, height)) || FAILED(frame->SetPixelFormat(&format)) ||
-	    FAILED(frame->WritePixels(height, width * 3, (UINT)rgb.size(), rgb.data())) ||
-	    FAILED(frame->Commit()) || FAILED(encoder->Commit()))
-		HostLog("could not save %ls", path);
-#endif
 }
 
 // F12: a report of the next frame in reports\ beside the executable, for a picture that looks wrong. reportNNN.png is
@@ -933,22 +894,18 @@ static void StateHash(unsigned long ticks) {
 	void HostDumpGlobals(unsigned long tick);
 	HostDumpGlobals(ticks);
 	if ((!file && !net::Session()) || ticks % (g_options.logic / 60)) return;
-#ifdef JET2_STATE
 	// a session that rewinds: a state is told once, and only when every pad that led to it was a player's own
 	static unsigned long told;
 	if (net::Session() && (!net::Settled() || (told && ticks <= told))) return;
 	told = ticks;
 	void HostStateDump(unsigned long tick);
 	HostStateDump(ticks);
-#endif
 	unsigned parts[6] = {};
 	unsigned hash = HostStateHash(parts);
 	if (file) {
 		fprintf(file, "%lu %08X random %08X globals %08X players %08X actions %u flow %d", ticks, hash, parts[0], parts[1],
 		        parts[2], parts[3], HostFlowState());
-#ifdef JET2_STATE
 		if (net::Session()) fprintf(file, " net %u", net::Serving());
-#endif
 		fprintf(file, "\n");
 		if (ticks % 600 == 0) fflush(file);
 	}
@@ -1022,31 +979,32 @@ static void TestFrame() {
 // Whether the game should run this tick's logic without drawing it: when the frames fall more than a tick behind (the
 // GPU or the draws cannot keep up with the tick rate), the logic keeps to its clock and frames are left out instead,
 // or the game itself slows down with the frame rate. At least 30 frames a second are drawn.
-#ifdef JET2_STATE
 void HostTicksBack(unsigned long ticks) { s_ticks -= ticks; }   // host/net.cpp: the game was put back that many ticks
 int HostRollbackTick(unsigned long * ticks, double since);   // host/rollback.cpp: JSRF_TEST_ROLLBACK
-#endif
+extern "C" double HostRaceAhead(void);   // host/online.cpp
 extern "C" int HostSkipDraw(void) {
 	static int skipped;
 	// every tick, not only those drawn: at 240 Hz a hitch at boot left the one tick of the logos' load undrawn, and a
 	// test went into the intros
 	HostSkipToMission();
 	HostScriptTick();   // host/script.cpp: a test's script, a step at a time
-#ifdef JET2_STATE
 	int undrawn = HostRollbackTick(&s_ticks, s_playStart < 0 ? -1 : HostGameSeconds() - s_playStart);
 	s_hollow = undrawn == 2 || net::Replayed();
-#endif
 	Trace(s_ticks);   // the state after the ticks done
 	StateHash(s_ticks);
 	s_ticks++;
 	s_ticked = true;
 	ApplyTickRate();
-#ifdef JET2_STATE
 	if (undrawn == 1) return 1;
-#endif
 	// a network session draws every tick: what is drawn decides what a player can touch (below), and which frames
 	// are late is each machine's own. A machine that cannot keep up slows the game down for everyone instead.
 	if (!s_device || s_fast || net::Session()) return 0;
+	// a race session (host/online.cpp) that is behind the server's clock draws a tick in four until it is not
+	{
+		static int undrawn;
+		if (HostRaceAhead() < -4 && undrawn < 3) { undrawn++; s_next = Seconds(); return 1; }
+		undrawn = 0;
+	}
 	// Above 60 Hz one tick of every 60 Hz frame is drawn whatever the delay: stage objects, pickups and doors take part
 	// in a frame's collisions only if the frame before drew them (they set a flag in their draw and clear it in their
 	// step), so a 60 Hz frame with none of its ticks drawn took the ground from under a player and the barrels out of reach
@@ -1088,10 +1046,9 @@ static void WindowTitle(double now, double interval) {
 	char title[160];
 	snprintf(title, sizeof title, "Jet2 - %.0f fps (1%% low %.0f) - %ux%u - %d Hz update - %s", recent / 0.5, low,
 	         back->hostWidth, back->hostHeight, g_options.logic, g_gpu->Name());
-	SetWindowTextA(g_window, title);
+	HostWindowTitle(title);
 }
 
-static void EndScene();
 static void NextScene();
 
 // ---- HDR ------------------------------------------------------------------------------------------------------------
@@ -1406,9 +1363,9 @@ static gpu::Texture * HdrPicture(gpu::Texture * back) {
 // scene's unless set): the scene is multiplied by the share of its white over the HUD's, in the game's values, to the
 // same end. hdrHighlights (host/video.h; the game's look, not a setting) is how many times the white's light the
 // brightest of the scene reaches (0 leaves it out, at most the display's peak).
-// The scene ends where DLAA's does: at the first 2D draw of one of the game's objects over it, or when the game says.
+// The scene ends at the first 2D draw of one of the game's objects over it, or when the game says.
 static bool s_hdrSceneDrawn, s_hdrSceneEnded;
-static bool s_hdrOverlay;   // the draw prepared is the first of what is laid over the scene (as DLAA's, see Prepare)
+static bool s_hdrOverlay;   // the draw prepared is the first of what is laid over the scene (see Prepare)
 
 static void HdrEndScene() {
 	if (!s_hdr || !s_hdrSceneDrawn || s_hdrSceneEnded) return;
@@ -1498,7 +1455,7 @@ static struct {
 	Target * target;                     // the back buffer while it is this one, else null
 	gpu::Texture * sceneTexture, * sceneCopy;   // what it had: the scaled one
 } s_shown;
-// In play the game does not say where the scene ends before its HUD: it ends, as DLAA's and HDR's does, at the first 2D
+// In play the game does not say where the scene ends before its HUD: it ends, as HDR's does, at the first 2D
 // draw of one of the game's objects over a scene that was drawn (s_scaleScene: a draw with depth to the back buffer).
 static bool s_scaleScene, s_scaleOverlay;
 
@@ -1548,9 +1505,7 @@ static void ShowAtPictureSize() {
 		s_shown.texture = g_gpu->CreateTexture(desc, nullptr);
 		if (!s_shown.texture) return;
 	}
-	// a scene drawn smaller than it is shown is brought up by the renderer's own upscaler where it has one (MetalFX)
-	if (!(s_pictureWidth > back->hostWidth && g_gpu->Upscale(s_shown.texture, back->texture)))
-		ScaledCopy(s_shown.texture, s_pictureWidth, s_pictureHeight, back->texture, back->hostWidth, back->hostHeight);
+	ScaledCopy(s_shown.texture, s_pictureWidth, s_pictureHeight, back->texture, back->hostWidth, back->hostHeight);
 	s_shown.target = back;
 	s_shown.sceneTexture = back->texture;
 	s_shown.sceneCopy = back->copy;
@@ -1587,7 +1542,6 @@ static void Present() {
 	double & next = s_next;
 	double now = Seconds();
 	if (next < now - 0.1) next = now;
-	EndScene();
 	NextScene();
 	Target * back = BackTarget();
 	static const bool view = getenv("JSRF_HDRVIEW") && atoi(getenv("JSRF_HDRVIEW"));
@@ -1597,6 +1551,10 @@ static void Present() {
 	else ScaledCopy(front->texture, front->hostWidth, front->hostHeight, back->texture, back->hostWidth, back->hostHeight);
 	g_gpu->EndFrame(s_hdr ? HdrPicture(back->texture) : back->texture, s_pictureWidth, s_pictureHeight);
 	ShowAtRenderScale();
+	{   // JSRF_TEST_SLOWDRAW=ms (a test): a machine whose every frame takes that much longer to draw
+		static const char * slow = getenv("JSRF_TEST_SLOWDRAW");
+		if (slow) Sleep(atoi(slow));
+	}
 	if (!s_fast || s_fastTimes > 1) WaitUntil(next);
 	g_gpu->Present();
 	s_hdrShowing = -1;
@@ -1718,11 +1676,7 @@ std::wstring ShaderCachePath(const std::string & source, const char * profile, u
 
 void HostProfileStart(HANDLE gameThread);   // host/profile.cpp
 
-static void UpdateDlaa();
 static void UpdateHdr();
-#ifdef __ANDROID__
-void HostErrorBox(const char * text);   // host/posix/window.cpp
-#endif
 
 static void InitDevice() {
 	if (s_device) return;
@@ -1738,21 +1692,19 @@ static void InitDevice() {
 	// macOS has the one renderer, Metal 4 (JSRF_RENDERER=vulkan: the Vulkan one through MoltenVK, to compare them)
 	if (getenv("JSRF_RENDERER") && !strcmp(getenv("JSRF_RENDERER"), "vulkan")) g_gpu = gpu::CreateVulkan(g_window, OutputWidth(), OutputHeight());
 	else g_gpu = gpu::CreateMetal(g_window, OutputWidth(), OutputHeight());
-	if (!g_gpu) HostFatal("Metal 4 could not be started");
+	const char * why = "Metal 4 could not be started. Jet2 needs a Mac whose graphics have it. The log says what was missing.";
 #else
 	g_gpu = gpu::CreateVulkan(g_window, OutputWidth(), OutputHeight());
-	if (!g_gpu) {
-		const char * why = "Vulkan could not be started. Jet2 needs a graphics card with Vulkan 1.3: try updating its driver. The log says what was missing.";
-#ifdef _WIN32
-		if (!getenv("JSRF_BACKGROUND")) MessageBoxA(nullptr, why, "Jet2", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
-#endif
 #ifdef __ANDROID__
-		why = "Vulkan could not be started. Jet2 needs a phone or tablet whose graphics driver has Vulkan 1.3.";
-		HostErrorBox(why);
+	const char * why = "Vulkan could not be started. Jet2 needs a phone or tablet whose graphics driver has Vulkan 1.3.";
+#else
+	const char * why = "Vulkan could not be started. Jet2 needs a graphics card with Vulkan 1.3: try updating its driver. The log says what was missing.";
 #endif
+#endif
+	if (!g_gpu) {
+		HostErrorBox(why);
 		HostFatal("%s", why);
 	}
-#endif
 	g_hostHoldingLow = 0;
 	HostLog("renderer %s", g_gpu->Name());
 	if (getenv("JSRF_TARGETLOG")) HostLogAddressSpace("after the renderer");
@@ -1763,9 +1715,6 @@ static void InitDevice() {
 	}
 	g_gpu->SetVSync(g_options.vsync);
 	UpdateHdr();
-	UpdateDlaa();
-	if (s_dlaa) HostLog("anti-aliasing DLAA, render scale %d%%, vsync %d", g_options.renderScale, g_options.vsync);
-	else
 	HostLog("anti-aliasing %dx MSAA, render scale %d%%, vsync %d", g_options.msaa, g_options.renderScale, g_options.vsync);
 	s_device = true;
 	_beginthreadex(nullptr, 0, VBlankThread, nullptr, 0, nullptr);
@@ -1832,19 +1781,6 @@ void HostRemakeTargets() {
 }
 void HostSetVSync(bool on) { if (g_gpu) g_gpu->SetVSync(on); }
 bool HostHdrShown() { return s_hdr10; }
-// DLAA: NVIDIA's DLSS at the picture's own resolution (Windows, an RTX card), MetalFX's on a Mac. It is not offered
-// for now, in the settings or the launcher, and jsrf.ini's dlaa=1 is MSAA: the picture is not good enough with it.
-// JSRF_DLAA=1 has it as it was, where the system and the card do.
-static bool DlaaOffered() {
-	static const bool offered = getenv("JSRF_DLAA") && atoi(getenv("JSRF_DLAA"));
-	return offered;
-}
-bool HostCanDlaa() { return DlaaOffered() && g_gpu && g_gpu->CanAntiAlias(); }
-static void UpdateDlaa() {
-	bool on = g_options.dlaa && HostCanDlaa();
-	if (g_options.dlaa && !on) HostLog("anti-aliasing: DLAA is not offered for now: MSAA in its place");
-	s_dlaa = on;
-}
 int HostMaxSamples() { return g_gpu ? (int)g_gpu->Samples(8) : 8; }
 
 static void ApplyDisplaySettings() {
@@ -1854,7 +1790,6 @@ static void ApplyDisplaySettings() {
 	g_options.height = s_display.height;
 	g_options.fullscreen = s_display.fullscreen;
 	HostResizeWindow();
-	UpdateDlaa();
 	UpdateBackBufferSize();
 	ForgetTargets(s_backSurface->Data);
 	ForgetTargets(s_frontSurface->Data);
@@ -1873,8 +1808,8 @@ static void ApplyDisplaySettings() {
 	ResizeSwapBuffers();
 	UpdateHdr();
 	HostSaveDisplayOptions();
-	HostLog("display %dx%d%s, %dx MSAA%s, render scale %d%%", g_options.width, g_options.height, g_options.fullscreen ? ", fullscreen" : "",
-	        s_dlaa ? 1 : g_options.msaa, s_dlaa ? " (DLAA)" : "", g_options.renderScale);
+	HostLog("display %dx%d%s, %dx MSAA, render scale %d%%", g_options.width, g_options.height, g_options.fullscreen ? ", fullscreen" : "",
+	        g_options.msaa, g_options.renderScale);
 }
 
 
@@ -2299,9 +2234,9 @@ struct VertexShaderObject {
 	uint64_t id = 0;
 	uint64_t serial = 0;        // of this object: no other has it, as one made later may have its address
 	UINT constantCount = 1;     // the c registers its shader has (ProgramConstantCount)
-	// its shader on the host for the attributes a draw supplies: found once (see ProgramShader); [1] DLAA's (Velocity)
-	struct { uint16_t attributes; gpu::Shader * shader; } shaders[2][4] = {};
-	int shaderCount[2] = {};
+	// its shader on the host for the attributes a draw supplies: found once (see ProgramShader)
+	struct { uint16_t attributes; gpu::Shader * shader; } shaders[4] = {};
+	int shaderCount = 0;
 };
 
 static DWORD s_vertexHandle = 2;
@@ -2526,9 +2461,9 @@ static gpu::Shader * ShaderFor(std::unordered_map<std::string, gpu::Shader *> & 
 }
 
 static gpu::Shader * VertexShaderFor(const std::string & key, uint16_t attributes, const VertexShaderObject * program,
-                                     const uint32_t * fixed, bool velocity = false) {
+                                     const uint32_t * fixed) {
 	return ShaderFor(s_vertexShaders, key, gpu::STAGE_VERTEX, attributes, [&] {
-		return program ? ProgramVertexSource(program->program.data(), (UINT)program->program.size() / 4, attributes, velocity)
+		return program ? ProgramVertexSource(program->program.data(), (UINT)program->program.size() / 4, attributes)
 		               : FixedVertexSource(fixed, attributes);
 	});
 }
@@ -2548,16 +2483,16 @@ static uint64_t Mix(uint64_t h) {
 	return h ^ h >> 29;
 }
 
-static gpu::Shader * ProgramShader(VertexShaderObject * object, uint16_t attributes, bool velocity = false) {
-	auto & shaders = object->shaders[velocity];
-	int & count = object->shaderCount[velocity];
+static gpu::Shader * ProgramShader(VertexShaderObject * object, uint16_t attributes) {
+	auto & shaders = object->shaders;
+	int & count = object->shaderCount;
 	for (int i = 0; i < count; i++)
 		if (shaders[i].attributes == attributes) return shaders[i].shader;
 	static std::string key;
-	key.assign(velocity ? "q" : "p");
+	key.assign("p");
 	key.append((const char *)&object->id, sizeof object->id);
 	key.append((const char *)&attributes, sizeof attributes);
-	gpu::Shader * shader = VertexShaderFor(key, attributes, object, nullptr, velocity);
+	gpu::Shader * shader = VertexShaderFor(key, attributes, object, nullptr);
 	if (shader && count < 4) shaders[count++] = { attributes, shader };
 	return shader;
 }
@@ -3020,249 +2955,18 @@ struct TextureMemo {
 };
 static TextureMemo s_textureMemo[256];
 
-// ---- DLAA ------------------------------------------------------------------------------------------------------------
-//
-// Temporal anti-aliasing (NVIDIA's DLSS at the picture's own resolution, gpu_vulkan.cpp) makes each frame's picture
-// from it and the frames before. For that the scene (what is drawn in 3D to the back buffer, until the game's draw
-// comes to what it lays over it: HostEndScene) is drawn moved by a part of a pixel, another each frame, and writes
-// to a second target how far each pixel moved since the frame before: its vertices are also put where the frame
-// before had them, by that frame's matrices or program constants, which are remembered by the draw (Remember). The
-// scene's end smooths the picture; the HUD and the rest are drawn over it as ever.
-
 extern "C" void * HostDrawActionObject(void);   // src/JSRF/Event/HostGlue.cpp
 
-static bool s_sceneOpen;      // DLAA is on and this frame's scene has not ended
-static bool s_sceneDrawn;     // a draw of it was made
-static bool s_sceneReset = true;   // the frames before are not this picture's: the next smoothing starts over
-static gpu::Texture * s_sceneDepth, * s_motion;
-static UINT s_motionWidth, s_motionHeight;
-static unsigned s_jitterIndex;
-static float s_jitter[2];     // this frame's, in pixels
-static struct Prepared {      // of the draw Prepare made last
-	VertexShaderObject * object;
-	uint32_t fixed[4], pixelKey[PIXEL_KEY_SIZE];
-	uint16_t attributes;
-	bool scene;     // a draw of the scene
-	bool overlay;   // an action's 2D draw to the back buffer: once the scene is drawn, the first thing laid over it
-} s_prepared;
-
-// What the scene's draws of a frame transformed their vertices with: a program's constants or the fixed pipeline's
-// matrix, by the draw (its geometry, the action that drew it, its shader).
-struct Past {
-	uint64_t key;
-	uint32_t at, floats;
-	int next;         // the next draw of the same key, in the order drawn
-	float sums[8];    // of its values, every eighth one together: what tells two draws apart without their values (Apart)
-};
-struct PastKey {
-	int first, last;       // this frame's draws of the key
-	int before, guess;     // the frame before's: the first, and the one this frame's next draw of the key is most likely to be
-};
-static struct History {
-	std::vector<Past> draws;
-	std::vector<float> values;
-	std::unordered_map<uint64_t, PastKey> first;
-} s_history[2];
-static int s_historyNow;
-
-// How far apart two draws' values are: the sum of their differences. (A count of floats is a multiple of four.)
-static float Distance(const float * a, const float * b, UINT floats) {
-	const __m128 sign = _mm_set1_ps(-0.0f);
-	__m128 sum = _mm_setzero_ps();
-	for (UINT k = 0; k + 4 <= floats; k += 4)
-		sum = _mm_add_ps(sum, _mm_andnot_ps(sign, _mm_sub_ps(_mm_loadu_ps(a + k), _mm_loadu_ps(b + k))));
-	alignas(16) float s[4];
-	_mm_store_ps(s, sum);
-	return s[0] + s[1] + s[2] + s[3];
-}
-
-// No less than this apart: the sum of a part's differences is at least the difference of the part's sums.
-static float Apart(const float * a, const float * b) {
-	const __m128 sign = _mm_set1_ps(-0.0f);
-	__m128 sum = _mm_add_ps(_mm_andnot_ps(sign, _mm_sub_ps(_mm_loadu_ps(a), _mm_loadu_ps(b))),
-	                        _mm_andnot_ps(sign, _mm_sub_ps(_mm_loadu_ps(a + 4), _mm_loadu_ps(b + 4))));
-	alignas(16) float s[4];
-	_mm_store_ps(s, sum);
-	return s[0] + s[1] + s[2] + s[3];
-}
-
-// Keeps a draw's values for the next frame, and gives those the same draw had in the frame before: of several of its
-// key (a model drawn many times by one action), the nearest; its own when there is none (it then has not moved).
-// A model's draws mostly come in the order of the frame before, so the first one tried is the one that followed the
-// last match; the others of the key are then passed by their sums, without their values (hundreds of floats a draw,
-// of hundreds of draws: most of a frame's time when each was compared with each).
-static const float * Remember(uint64_t key, const float * now, UINT floats) {
-	History & h = s_history[s_historyNow];
-	const History & before = s_history[s_historyNow ^ 1];
-	auto found = h.first.try_emplace(key, PastKey{ -1, -1, -1, -1 });
-	PastKey & mine = found.first->second;
-	if (found.second) {
-		auto was = before.first.find(key);
-		if (was != before.first.end()) mine.before = mine.guess = was->second.first;
-	}
-	Past past = { key, (uint32_t)h.values.size(), floats, -1 };
-	__m128 low = _mm_setzero_ps(), high = _mm_setzero_ps();
-	for (UINT k = 0; k + 4 <= floats; k += 8) {
-		low = _mm_add_ps(low, _mm_loadu_ps(now + k));
-		if (k + 8 <= floats) high = _mm_add_ps(high, _mm_loadu_ps(now + k + 4));
-	}
-	_mm_storeu_ps(past.sums, low);
-	_mm_storeu_ps(past.sums + 4, high);
-	int index = (int)h.draws.size();
-	if (mine.last >= 0) h.draws[mine.last].next = index;
-	else mine.first = index;
-	mine.last = index;
-	h.draws.push_back(past);
-	h.values.insert(h.values.end(), now, now + floats);
-
-	const float * best = now;
-	float least = FLT_MAX;
-	int guess = mine.guess, match = -1;
-	if (guess >= 0 && before.draws[guess].floats == floats) {
-		const float * v = &before.values[before.draws[guess].at];
-		float distance = Distance(v, now, floats);
-		if (distance < least) best = v, least = distance, match = guess;   // (not a number, of constants never set: no match)
-	}
-	if (least > 0) {
-		for (int i = mine.before; i >= 0; i = before.draws[i].next) {
-			const Past & other = before.draws[i];
-			if (i == guess || other.floats != floats || Apart(other.sums, past.sums) > least) continue;
-			const float * v = &before.values[other.at];
-			float distance = Distance(v, now, floats);
-			if (distance < least) best = v, least = distance, match = i;
-		}
-	}
-	if (match >= 0 || guess >= 0) mine.guess = before.draws[match >= 0 ? match : guess].next;
-	return best;
-}
-
-// A draw of the scene: its shaders are those that move it by the jitter and write its motion, and its constants have
-// the jitter and the frame before's values with them (shaders.cpp).
-static void Velocity(gpu::Draw & d, gpu::Geometry * geometry, UINT vertexCount, UINT indexCount) {
-	const Prepared & p = s_prepared;
-	Target * back = BackTarget();
-	uint32_t fixed[4];
-	gpu::Shader * vertex;
-	if (p.object) {
-		vertex = ProgramShader(p.object, p.attributes, true);
-	} else {
-		memcpy(fixed, p.fixed, sizeof fixed);
-		fixed[0] |= FIXED_VELOCITY;
-		vertex = FixedShader(fixed, p.attributes);
-	}
-	if (!vertex) return;
-	// what covers what is behind it says how the pixel moved; what is laid over the scene (smoke, light, the shadows'
-	// volumes) leaves the motion of what it is over
-	bool solid = d.state.writeMask && ((d.state.depthEnable && d.state.depthWrite) || !d.state.blendEnable);
-	gpu::Shader * pixel = d.pixelShader;
-	if (solid) {
-		static uint32_t key[PIXEL_KEY_SIZE];
-		memcpy(key, p.pixelKey, sizeof key);
-		key[PIXEL_KEY_VELOCITY] = 1;
-		pixel = PixelShader(key);
-		if (!pixel) return;
-	}
-	if (!s_motion || s_motionWidth != back->hostWidth || s_motionHeight != back->hostHeight) {
-		if (s_motion) g_gpu->Release(s_motion);
-		gpu::TextureDesc desc;
-		desc.width = s_motionWidth = back->hostWidth;
-		desc.height = s_motionHeight = back->hostHeight;
-		desc.format = gpu::FORMAT_MOTION;
-		desc.target = true;
-		s_motion = g_gpu->CreateTexture(desc, nullptr);
-		s_sceneReset = true;
-		if (!s_motion) return;
-	}
-	if (!s_sceneDrawn) {
-		float still[4] = {};
-		g_gpu->ClearColour(s_motion, still, nullptr, 0);
-		s_sceneDrawn = true;
-	}
-	s_sceneDepth = d.depth;
-
-	const UINT head = sizeof(VertexHeader);
-	alignas(16) static BYTE constants[sizeof(VertexHeader) + 16 + 2 * sizeof s_programConstants.c + sizeof(FixedConstants)];
-	const float jitter[4] = { 2 * s_jitter[0] / back->hostWidth, -2 * s_jitter[1] / back->hostHeight, 0, 0 };
-	memcpy(constants, d.vertexConstants, head);
-	memcpy(constants + head, jitter, 16);
-	uint64_t key = Mix((uint64_t)HostDrawActionObject()) ^
-	               Mix(geometry ? (uint64_t)geometry : (vertexCount | (uint64_t)indexCount << 32) + 1) ^
-	               Mix(p.object ? p.object->serial + 2 : 1);
-	if (p.object) {
-		UINT floats = p.object->constantCount * 4;
-		const float * now = s_programConstants.c[0], * was = Remember(key, now, floats);
-		memcpy(constants + head + 16, now, floats * 4);
-		memcpy(constants + head + 16 + floats * 4, was, floats * 4);
-		d.vertexConstantBytes = head + 16 + floats * 8;
-	} else {
-		const float * was = Remember(key, (const float *)&s_fixedConstants.worldViewProjection, 16);
-		memcpy(constants + head + 16, was, 64);
-		memcpy(constants + head + 80, (const BYTE *)&s_fixedConstants + head, d.vertexConstantBytes - head);
-		d.vertexConstantBytes += 80;
-	}
-	d.vertexConstants = constants;
-	d.vertexShader = vertex;
-	d.pixelShader = pixel;
-	d.motion = solid ? s_motion : nullptr;
-}
-
-// The scene is drawn: the picture so far is smoothed, and what follows is drawn over it as it is.
-static void EndScene() {
-	if (!s_sceneOpen) return;
-	s_sceneOpen = false;
-	if (Dumping()) out("scene end (%s)", s_sceneDrawn ? "drawn" : "nothing drawn");
-	if (!s_sceneDrawn) {
-		s_sceneReset = true;
-		return;
-	}
-	// A scene that ends once the picture is at the size it is shown (ShowAtPictureSize: something of the world drawn
-	// after the overlay began) is not smoothed: its picture is not of the scene's size, nor of the depth's, and DLSS
-	// was made again for that size and again for the scene's the frame after, a hitch each time and, at a render
-	// scale of 400%, a lost device in the end.
-	if (s_shown.target == BackTarget()) {
-		s_sceneReset = true;
-		return;
-	}
-	static const char * flip = getenv("JSRF_DLAA_JITTER");   // "x", "y" or "xy": the jitter's sign as DLSS is told it
-	float x = s_jitter[0], y = s_jitter[1];
-	if (flip && strchr(flip, 'x')) x = -x;
-	if (flip && strchr(flip, 'y')) y = -y;
-	s_sceneReset = !g_gpu->AntiAlias(BackTarget()->texture, s_sceneDepth, s_motion, x, y, s_sceneReset);
-}
+// The scene is drawn: what follows is drawn over it
 extern "C" void HostEndScene(void) {
-	EndScene();
 	HdrEndScene();
 	ShowAtPictureSize();
 }
 
-// A frame is done: the next one's jitter, and what this one's draws remembered is the frame before's.
+// A frame is done
 static void NextScene() {
-	if (s_sceneDrawn) {
-		s_historyNow ^= 1;
-		History & h = s_history[s_historyNow];
-		h.draws.clear();
-		h.values.clear();
-		h.first.clear();
-		// eight places in the pixel, each as far from the others as can be (Halton's 2 and 3)
-		auto halton = [](unsigned i, unsigned base) {
-			float f = 1, r = 0;
-			for (; i; i /= base) {
-				f /= base;
-				r += f * (i % base);
-			}
-			return r;
-		};
-		s_jitterIndex = s_jitterIndex % 8 + 1;
-		s_jitter[0] = halton(s_jitterIndex, 2) - 0.5f;
-		s_jitter[1] = halton(s_jitterIndex, 3) - 0.5f;
-		static const char * off = getenv("JSRF_DLAA_NOJITTER");
-		if (off) s_jitter[0] = s_jitter[1] = 0;
-	}
-	s_sceneDrawn = false;
 	s_hdrSceneDrawn = s_hdrSceneEnded = false;
 	s_scaleScene = false;
-	s_sceneOpen = s_dlaa;
-	if (!s_dlaa) s_sceneReset = true;
 }
 
 static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
@@ -3550,19 +3254,10 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 
 	d.vertexShader = vertex;
 	d.pixelShader = pixel;
-	d.motion = nullptr;
 	for (int i = 0; i < 4; i++)
 		if (views[i]) d.samplers[i] = SamplerOf(i, smooth[i], hd[i]);
 	FixedState(b.depth != nullptr, programmed, d);
-	if (s_sceneOpen) {
-		s_prepared.object = programmed ? object : nullptr;
-		memcpy(s_prepared.fixed, fixed, sizeof fixed);
-		memcpy(s_prepared.pixelKey, pixelKey, sizeof pixelKey);
-		s_prepared.attributes = attributes;
-		s_prepared.scene = !transformed && b.colour == BackTarget() && b.depth;
-		// (the game's own 2D draws in the scene, the shadows' quad over the screen, are no action's)
-		s_prepared.overlay = transformed && b.colour == BackTarget() && s_sceneDrawn && HostDrawActionObject();
-	}
+	// (the game's own 2D draws in the scene, the shadows' quad over the screen, are no action's)
 	s_hdrOverlay = s_hdr && s_hdrSceneDrawn && !s_hdrSceneEnded && transformed && b.colour == BackTarget() && HostDrawActionObject();
 	s_scaleOverlay = s_scaleScene && !s_shown.target && transformed && b.colour == BackTarget() && HostDrawActionObject();
 	DumpDraw(programmed ? object : nullptr, fixed, attributes, pixelKey, place);
@@ -3917,7 +3612,6 @@ static void DrawPlaced(Place place, uint16_t attributes, gpu::Topology topology,
 		// settings, would otherwise take the whole picture with it)
 		if (s_hdr && !s_hdrSceneDrawn && (!s_menu || s_stage) && d.depth && d.colour == BackTarget()->texture)
 			s_hdrSceneDrawn = true;
-		if (s_sceneOpen && s_prepared.overlay) EndScene();
 		if (s_hdrOverlay) HdrEndScene();
 		if (!s_scaleScene && !s_menu && d.depth && d.colour == BackTarget()->texture) s_scaleScene = true;
 		if (s_scaleOverlay) {
@@ -3928,7 +3622,6 @@ static void DrawPlaced(Place place, uint16_t attributes, gpu::Topology topology,
 			D3D__RenderState[RS_FOGENABLE] = fog;
 			if (!prepared) return;
 		}
-		if (s_sceneOpen && s_prepared.scene) Velocity(d, geometry, vertexCount, indexCount);
 		d.geometry = geometry;
 		d.vertices = geometry ? nullptr : s_fetched.data();
 		d.stride = width * 4;

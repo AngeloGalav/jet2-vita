@@ -10,9 +10,8 @@ The ADX stream manager: music, voice lines and effects on CRI ADX streams.
 #include "../Files/Language.hpp"
 #include "../Files/SaveData.hpp"
 
-#ifdef JET2_STATE
-// port: the build that can put the game back to an earlier tick and play on from there again (build.py --state,
-// host/net.cpp). The streams are not put back: CRI plays them on its own thread, and a song is not unplayed. So what
+// port: the build that can put the game back to an earlier tick and play on from there again
+// (host/net.cpp). The streams are not put back: CRI plays them on its own thread, and a song is not unplayed. So what
 // this file asks of a stream in a tick that is played again is not asked again when it was asked the first time
 // (HostStreamCall: 1 with the answer it had then), or a voice line would begin anew at each rewind; and the streams'
 // work areas are kept outside the game's memory.
@@ -100,10 +99,6 @@ static Sint32 StreamGetErrCode(ADXT h) { return StreamDo(StreamKey(8, h, 0), [&]
 #define ADXT_GetErrCode StreamGetErrCode
 #define WORK_AREA(bytes) HostStateOutside(bytes)
 #define WORK_AREA_FREE(area) free(area)
-#else
-#define WORK_AREA(bytes) operator new(bytes)
-#define WORK_AREA_FREE(area) delete area
-#endif
 
 extern "C" int HostFast(void);   // host/device.cpp: a test runs faster than the clock (JSRF_FAST)
 // port: the songs the player put in custom/music (host/music.cpp). The mode is 0 off, 1 mixed with the game's, 2 only
@@ -846,9 +841,7 @@ void CTrtADXStreamManagerXbox::Play(AdxType type, int id) {
 // Follows the streams: a stream that has buffered enough samples starts to play, one that
 // has finished (status 0 or 5) is marked as stopped.
 void CTrtADXStreamManagerXbox::UpdateStreamStates() {
-#ifdef JET2_STATE
 	StreamModelTick();
-#endif
 	if (this->otherMusicStarting != 0) {
 		if ((UINT)ADXT_GetNumSmplObuf(this->handles[this->musicAdxType ^ 1], 0) >= 0x2000) {
 			this->otherMusicStarting = 0;

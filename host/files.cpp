@@ -153,7 +153,6 @@ extern "C" void * HostDiscFileWhole(const char * name, unsigned * size) {
 
 extern "C" void HostDiscFileFree(void * block) { free(block); }
 
-#ifdef JET2_STATE
 // How long an ADX stream of the disc plays, in 60 Hz frames, from its header (0: not one, or not there): what a
 // session that rewinds takes a stream's state from, in place of the stream (CTrtADXStreamManagerXbox.cpp)
 extern "C" int HostStreamFrames(const char * name) {
@@ -167,7 +166,6 @@ extern "C" int HostStreamFrames(const char * name) {
 	if (done != sizeof h || h[0] != 0x80 || !rate) return 0;
 	return (int)((double)samples * 60 / rate) + 1;
 }
-#endif
 
 extern "C" {
 

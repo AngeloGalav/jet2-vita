@@ -38,7 +38,6 @@ extern "C" void HostNetEventTitle(char * text, int size);
 extern "C" int  HostNetEventRacer(int index, char * name, int size, int * lap, unsigned * time);
 extern "C" void HostNetEventJoin(void);
 extern "C" void HostNetEventLeave(void);
-extern "C" void HostNetEventRun(int lap, int section, unsigned time);
 extern "C" int  HostInStory(void);             // host/start.cpp
 double HostGameSeconds();                      // host/device.cpp
 extern "C" int  HostPlayerPlace(const float * at, int angleY);   // Player/CPlayer.cpp
@@ -47,21 +46,16 @@ extern void HostLog(const char * format, ...);
 float TextStringWidth(float scaleFactor, char * text);
 
 static struct { BOOL away, placing, nearest; UINT mission; float at[3]; int angle; int to; BOOL there; } s_back;   // where this player was, and where they went
-// A Tagger's Tag: how many this player put out and when the last, what their back had left, when it was last sprayed
-// and when the player last said so, and whether they are out
-static struct { int outs, left, out; double outAt, hitAt, voiceAt; } s_tag;
-static double s_go;        // the clock at the start
-static unsigned s_time;    // this player's, once done
 
 static BOOL s_quit;        // this player is out of the event that is on: they died in it
 static BOOL s_apart;       // nobody meets another's body now (NetRaceApart)
 static double s_apartAt;
 
 // Whoever joins an event has what a game of their own begins with: all their health, no item and no power of one, and
-// a back with all its paint to take (gStamina). cans: how many, or -1 for those they have
-static void Fresh(CPlayer * me, int cans) {
+// a back with all its paint to take (gStamina). The cans are those they have
+static void Fresh(CPlayer * me) {
 	if (me->dead) return;
-	if ((cans >= 0 && me->cans != cans) || me->stamina != me->staminaMax || me->heldItem != ITEM_NONE) me->setQuantities(cans, 100, 0);
+	if (me->stamina != me->staminaMax || me->heldItem != ITEM_NONE) me->setQuantities(-1, 100, 0);
 	if (me->powerupTimer > 0) me->powerupTimer = 0, me->invincible = me->invisible = FALSE;
 	CSysTagManagerChild * tag = me->hasBackTag ? g_lpTagManager.FindTag(me->backTagId) : NULL;
 	if (tag != NULL && tag->stamina != tag->maxStamina) {
@@ -75,7 +69,14 @@ static void Fresh(CPlayer * me, int cans) {
 // A race's line has the four places the game's own race has. The racers past the fourth, and the game's own, begin in
 // them too, one inside another: nobody meets another's body on the line, nor for the first five seconds of the race
 // (CPlayer::SetupSphereQuery and the stand-ins' NetGhostMeet ask)
-BOOL NetRaceApart() { return s_apart && HostNetState() == 3 && HostGameSeconds() - s_apartAt < 0.5; }
+BOOL NetSessionActive();   // Player/NetGhost.cpp: a race session, where it is by the session's ticks, the same on every machine
+extern "C" int HostRaceTick(void);
+extern "C" int HostRaceGo(void);
+unsigned NetSessionTime();
+BOOL NetRaceApart() {
+	if (NetSessionActive()) return HostRaceTick() < HostRaceGo() + 5 * 120;
+	return s_apart && HostNetState() == 3 && HostGameSeconds() - s_apartAt < 0.5;
+}
 
 // The player put at the stage's place to start that is nearest a point: where one who died comes back
 static void NearestStart(const float from[3]) {
@@ -145,131 +146,6 @@ BOOL NetRaceWatchView(D3DVECTOR * at, int * angleY) { return NetRaceWatching() &
 
 static CPlayerInput * Input() { return (CPlayerInput *)g_lpActMan->GetAction(eACTID_SOMEPLAYERSTATE_MIN); }
 
-// JSRF_TEST_RACE=n (a test): the player is put past the next section of the track every n ticks, so that the laps go by
-static void TestRun(CPlayer * me) {
-	static const char * every = getenv("JSRF_TEST_RACE");
-	static int tick;
-	RacePath * path = g_RacePathManager.paths;
-	if (every == NULL || path == NULL || ++tick % atoi(every) != 0) return;
-	int count = (int)path->lapLength_MAYBE, next = me->racePathMember->section;
-	// through the middle of the next section's gate (the four corners the mission's file has for it: a section's own
-	// position is at the gate's foot, which may be far under the floor), from just before it to just past it on the way
-	// to the gate after
-	CMission * running = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
-	if (running == NULL || running->layout->racePathLists.count == 0) return;
-	RacePathSource * source = (RacePathSource *)running->layout->racePathLists.offset.p;
-	if ((int)source->count != count) return;
-	D3DVECTOR a, b;
-	for (int i = 0; i < 2; i++) {
-		const RaceSectionSource & gate = source->sections[(next + i) % count];
-		D3DVECTOR & middle = i ? b : a;
-		middle.x = (gate.p0.x + gate.p1.x + gate.p2.x + gate.p3.x) * 0.25f;
-		middle.y = (gate.p0.y + gate.p1.y + gate.p2.y + gate.p3.y) * 0.25f;
-		middle.z = (gate.p0.z + gate.p1.z + gate.p2.z + gate.p3.z) * 0.25f;
-	}
-	float dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, length = sqrtf(dx * dx + dy * dy + dz * dz);
-	if (length < 1.0f) return;
-	float step = 8.0f / length;
-	float at[3] = { a.x + dx * step, a.y + dy * step, a.z + dz * step };
-	D3DVECTOR was = { a.x - dx * step, a.y - dy * step, a.z - dz * step };
-	HostLog("race: the test goes through section %d of %d (lap %d), from %.0f %.0f %.0f where the player was at %.0f %.0f %.0f", next, count,
-	        me->racePathMember->lap, was.x, was.y, was.z, me->position.x, me->position.y, me->position.z);
-	HostPlayerPlace(at, (int)me->angleY);
-	me->lastPosition = was;
-}
-
-// JSRF_TEST_RACER=1 (a test): the player is the game's own racer, the one the versus race over this track puts beside too
-// few players, on the route its mission has for it. With JSRF_NET_RACE=file (host/online.cpp) that makes the runs that the
-// bots of the online world race (tools/races.py)
-static void TestRacer(CMission * running, CPlayerInput * input, CPlayer * me) {
-	static const char * on = getenv("JSRF_TEST_RACER");
-	if (on == NULL || input == NULL || running->layout->playerPaths.count == 0) return;
-	// One who has gone nowhere for two seconds is stuck (the racer of the Bottom point of Sewage Facility misses a jump
-	// and skates at the stairs after it for ever): a hop up and towards the track's next gate
-	static D3DVECTOR held;
-	static int still;
-	float mx = me->position.x - held.x, my = me->position.y - held.y, mz = me->position.z - held.z;
-	if (mx * mx + my * my + mz * mz > 15.0f * 15.0f) held = me->position, still = 0;
-	else if (++still >= 120 && running->layout->racePathLists.count > 0) {
-		still = 0;
-		RacePathSource * source = (RacePathSource *)running->layout->racePathLists.offset.p;
-		const RaceSectionSource & gate = source->sections[me->racePathMember->section % source->count];
-		float dx = (gate.p0.x + gate.p1.x + gate.p2.x + gate.p3.x) * 0.25f - me->position.x, dz = (gate.p0.z + gate.p1.z + gate.p2.z + gate.p3.z) * 0.25f - me->position.z;
-		float length = sqrtf(dx * dx + dz * dz), step = length > 1.0f ? 12.0f / length : 0.0f;
-		float at[3] = { me->position.x + dx * step, me->position.y + 14.0f, me->position.z + dz * step };
-		HostLog("race: the racer is stuck at %.0f %.0f %.0f: a hop", me->position.x, me->position.y, me->position.z);
-		HostPlayerPlace(at, (int)me->angleY);
-	}
-	if (input->state == 4) return;
-	input->playerMember->path = running->layout->playerPaths.offset.p;
-	input->state = 4;
-	input->StartMemberState(input->playerMember);
-	HostLog("race: the game's own racer skates");
-}
-
-// A Tagger's Tag, each tick of it in its stage: nobody is held; everyone begins with no cans, and one who was tagged
-// is told so by the count the server keeps (the game's own of a hit: the voice, the flash, and no harm)
-static BOOL s_tagHere;   // this player is in the stage of the Tagger's Tag they are in
-static void TagTick(CPlayer * me, int phase, float left, UINT mission, int at, int index, int racers) {
-	int outs = 0, mine = 1000, out = 0;
-	HostNetTagMine(&outs, &mine, &out);
-	double now = HostGameSeconds();
-	if (phase <= COUNT) {
-		s_go = now + left;
-		s_tag.outs = s_tag.out = 0;
-		s_tag.left = 1000;
-		s_tag.outAt = s_tag.hitAt = s_tag.voiceAt = 0.0;
-		Fresh(me, 0);   // everyone begins with no cans, as in a race, and finds them in the stage
-		// and all of the stage's are there to find: those taken before it began (a can of the world is gone for two
-		// minutes, in everyone's game) are back as the count ends
-		CMission * running = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
-		for (UINT i = 0; running != NULL && running->pickupListsAllocated != NULL && i < running->layout->pickupLists.count; i++) {
-			PickupList * list = (int)running->pickupListsAllocated[i] > 0 ? (PickupList *)g_lpActMan->GetAction((eACTID)running->pickupListsAllocated[i]) : NULL;
-			for (UINT n = 0; list != NULL && n < list->count; n++)
-				if (!list->allocatedPickups[n].visible && list->allocatedPickups[n].hideFrames > 60) list->allocatedPickups[n].hideFrames = 60;
-		}
-		// everyone who came to the stage for it comes in at its door: each goes to their own place on a ring about it
-		// as they arrive, so that nobody stands in another. And so does one who stands in another as the countdown begins.
-		static BOOL spread;
-		BOOL arrived = !s_tagHere && s_back.away;
-		s_tagHere = TRUE;
-		if (phase < COUNT) spread = FALSE;
-		if (arrived || (phase == COUNT && !spread)) {
-			if (phase == COUNT) spread = TRUE;
-			if (arrived || NetGhostNear(&me->position, 6.0f, FALSE) >= 0) {
-				int turn = index * 65536 / (racers > 2 ? racers : 2);
-				float radius = 5.0f + 1.5f * (float)racers, angle = (float)turn * 3.14159265f / 32768.0f;
-				float to[3] = { me->position.x + sinf(angle) * radius, me->position.y + 2.0f, me->position.z + cosf(angle) * radius };
-				HostPlayerPlace(to, turn);
-				HostLog("tag: this player steps %0.f apart from the others", radius);
-			}
-		}
-		return;
-	}
-	if (phase != PLAY && phase != RESULTS) return;   // (the last one out is told so with the results)
-	if (outs > s_tag.outs) s_tag.outAt = now;
-	if (mine < s_tag.left) {   // being sprayed: the voice of it as each spray begins
-		if (now - s_tag.hitAt > 1.0 && !out) me->PlayReactionVoice1();
-		s_tag.hitAt = now;
-	}
-	if (out) {
-		// out, as the versus game has it: down until the game is over, and then the stage is come into again
-		CPlayerInput * input = Input();
-		if (!s_tag.out) HostLog("tag: this player is out");
-		if (input != NULL && me->movementState != MOVESTATE_DEAD) input->state = 11;
-		if (!s_back.away) {
-			s_back.mission = mission;
-			s_back.at[0] = me->position.x, s_back.at[1] = me->position.y, s_back.at[2] = me->position.z;
-			s_back.angle = (int)me->angleY;
-			s_back.away = TRUE;
-			s_back.placing = s_back.nearest = FALSE;
-			s_back.to = at;
-			s_back.there = TRUE;
-		}
-	}
-	s_tag.outs = outs, s_tag.left = mine, s_tag.out = out;
-}
-
 // Once the first of a race is in, the others have what is left of a minute (the server's: EventTick). It is shown by the
 // game's own countdown, the clock of its timed missions (CMissionClock's kind 2, which the overlay makes), which shows
 // the frames of the mission's timer and is red for the last thirty seconds
@@ -295,7 +171,8 @@ static void LastMinute(BOOL on, float left) {
 
 // Each tick of play in a stage of the world (NetDoorsExit): the number of the mission to go to, or -1
 void NetItemsTick(CPlayer * me);   // NetItems.cpp
-void NetRivalsTick(BOOL held, unsigned elapsed, int grid);
+BOOL NetSessionTick();     // Player/NetGhost.cpp: a race session
+BOOL NetSessionReady();
 int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 	NetItemsTick(me);
 	int track, racers, mine;
@@ -309,11 +186,28 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 		BOOL in = phase == PLAY && mine >= 0 && (int)mission == track && HostNetEventKind() == 0 && HostNetEventRacer(0, first, sizeof first, &lap, &time) && time != 0;
 		LastMinute(in, left);
 	}
-	// the game's own racers, where this game has them (Player/NetGhost.cpp): none when it is in no race
-	NetRivalsTick(phase <= COUNT, phase >= PLAY ? (unsigned)((HostGameSeconds() - s_go) * 1000.0) : 0, HostNetEventGrid());
+	// a race session (Player/NetGhost.cpp): every racer is a player of this game's own, this machine's too
+	if (mine >= 0 && (int)mission == track && NetSessionTick()) {
+		// (a Tagger's Tag in the stage this player was in already: they are put back where they were when it is over)
+		if (HostNetEventKind() == 1 && !s_back.away) {
+			s_back.mission = mission;
+			s_back.at[0] = me->position.x, s_back.at[1] = me->position.y, s_back.at[2] = me->position.z;
+			s_back.angle = (int)me->angleY;
+			s_back.away = TRUE;
+			s_back.placing = s_back.nearest = FALSE;
+			s_back.to = track;
+			s_back.there = TRUE;
+		}
+		*place = 0;
+		return track;
+	}
 	static BOOL held;
 	BOOL down = input != NULL && (g_inputs[0].heldButtonMask & 0x2000) != 0;
 	if (down && !held && phase == GATHER) HostNetEventJoin();
+	// JSRF_TEST_JOIN=1 (a test): this player joins every event as it gathers
+	static const char * joins = getenv("JSRF_TEST_JOIN");
+	static double joined;
+	if (joins != NULL && phase == GATHER && mine < 0 && HostGameSeconds() - joined > 1.0) joined = HostGameSeconds(), HostNetEventJoin();
 	held = down;
 
 	if (s_back.placing && mission == s_back.mission) {
@@ -326,7 +220,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 	{
 		static BOOL was;
 		BOOL in = phase != NONE && mine >= 0;
-		if (in && !was) Fresh(me, -1);
+		if (in && !was) Fresh(me);
 		was = in;
 	}
 	if (mine < 0 || phase == NONE) s_quit = FALSE;
@@ -427,8 +321,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 		}
 	}
 	BOOL racing = mine >= 0 && phase >= TRAVEL && !s_quit;
-	if (!racing) s_tagHere = FALSE;
-	s_apart = racing && HostNetEventKind() == 0 && (int)mission == track && (phase <= COUNT || (phase == PLAY && HostGameSeconds() - s_go < 5.0));
+	s_apart = racing && HostNetEventKind() == 0 && (int)mission == track && (phase <= COUNT || (phase == PLAY && (HostRaceTick() - HostRaceGo()) < 600));
 	s_apartAt = HostGameSeconds();
 	// The mode the game is in is its mission's first flag word (the HUD's parts and the markers: CMission::SetGameFlags).
 	// An event is played in the versus game's mode of its kind, with the word of that game's own missions (City Rush
@@ -458,7 +351,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 	// (the Garage is one place, whichever of its missions the game is in: Player/NetGhost.cpp)
 	int at = (tag || (s_back.away && s_back.to == 0)) && (mission == 94 || mission == 95 || mission == 97) ? 0 : (int)mission;
 	if (tag) {
-		if (racing && phase <= COUNT && at != track) {
+		if (racing && phase <= COUNT && at != track && NetSessionReady()) {
 			if (!s_back.away) {
 				s_back.mission = mission;
 				s_back.at[0] = me->position.x, s_back.at[1] = me->position.y, s_back.at[2] = me->position.z;
@@ -472,16 +365,13 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 			HostLog("tag: to mission %d", track);
 			return track;
 		}
-		if (racing && at == track) {
-			TagTick(me, phase, left, mission, at, mine, racers);
-			return -1;
-		}
+		if (racing && at == track) return -1;   // (the game of it is the session's: Player/NetGhost.cpp)
 	}
 	if (s_back.away && at == s_back.to) s_back.there = TRUE;
 	if (s_back.away && s_back.there && !racing && !HostNetTrack((int)mission) && at != s_back.to) s_back.away = FALSE;   // (they left the stage of a Tagger's Tag on their own)
 	if (tag && !(s_back.away && !racing)) return -1;
 	if (!tag && ((int)mission != track || !s_back.away)) {
-		if (racing && phase <= COUNT && (int)mission != track) {
+		if (racing && phase <= COUNT && (int)mission != track && NetSessionReady()) {
 			s_back.away = TRUE;
 			s_back.placing = s_back.nearest = FALSE;
 			s_back.mission = mission;
@@ -507,31 +397,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 		HostLog("race: back to mission %u", s_back.mission);
 		return (int)s_back.mission;
 	}
-	CSysRacePathManagerMember * path = me->racePathMember;
-	if (phase <= COUNT) {
-		s_go = HostGameSeconds() + left;
-		s_time = 0;
-		HostNetEventRun(0, 0, 0);
-		Fresh(me, 0);   // every racer begins with no cans, whatever they had where they came from
-		if (input != NULL) input->setSomeFieldToOne();   // held on the line: the pad is not read this tick
-	} else if (phase == PLAY && s_time == 0) {
-		static int lap = -1;
-		TestRacer((CMission *)g_lpActMan->GetAction(eACTID_MISSION), input, me);
-		TestRun(me);
-		if (path->lap != lap) HostLog("race: lap %d, section %d", lap = path->lap, path->section);
-		if (path->lap >= HostNetEventLaps()) s_time = (unsigned)((HostGameSeconds() - s_go) * 1000.0);
-		HostNetEventRun(path->lap, path->section, s_time);
-	}
-	if (phase >= COUNT) {   // what the versus game's HUD shows: the place (the server's), the lap, and of how many
-		CMission * running = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
-		if (running != NULL) running->pauseOptions.pauseGameType = HostNetEventLaps();
-		me->rank = mine + 1;
-		// JSRF_TEST_PLACE=n (a test): the place the HUD shows
-		static const char * place = getenv("JSRF_TEST_PLACE");
-		if (place != NULL) me->rank = atoi(place);
-		me->lap = path->lap < HostNetEventLaps() ? path->lap : HostNetEventLaps() - 1;
-	}
-	return -1;
+	return -1;   // (the racer is the session's, and so is what the server is told of it: Player/NetGhost.cpp)
 }
 
 // ---- what is shown ----
@@ -615,33 +481,39 @@ void NetRaceHud() {
 		Centred(110.0f, 0.65f, YELLOW, text);
 		return;
 	}
+	// (a race session begins at a tick of its own clock, the same in every machine: its countdown is to that tick, not
+	// to when the server's word of the race comes, which is later by what the way here takes)
+	BOOL counted = NetSessionActive() && phase >= COUNT && phase <= PLAY;
+	if (counted) {
+		int to = HostRaceGo() - HostRaceTick();
+		left = to > 0 ? to / 120.0f : 0.0f;
+		phase = to > 0 ? COUNT : PLAY;
+	}
 	if (phase == COUNT) {
 		int seconds = (int)left + 1;
 		sprintf(text, seconds > 3 ? "GET READY" : "%d", seconds);
 		Centred(150.0f, seconds > 3 ? 1.6f : 3.0f, YELLOW, text);
 		return;
 	}
-	double run = HostGameSeconds() - s_go;
+	// (a race session's clock is its ticks since the start, and its racer's time the session's: Player/NetGhost.cpp)
+	double run = (HostRaceTick() - HostRaceGo()) / 120.0;
+	unsigned done = NetSessionTime();
 	if (phase == PLAY && run >= 0.0 && run < 1.2) {
 		strcpy(text, "GO!");
 		Centred(150.0f, 3.0f, YELLOW, text);
 	}
 	if (tag) {
-		// the time left, and what everyone's back has left, the best first; and what just happened to this player
-		double now = HostGameSeconds();
-		if (s_tag.out) {
+		// what this player's own back has left and whether they are out (the server's count: the others' are on their
+		// backs), and with the results everyone's standing, the best first
+		int outs = 0, back = 1000, out = 0;
+		HostNetTagMine(&outs, &back, &out);
+		if (out) {
 			strcpy(text, "TAGGED OUT!");
 			Centred(190.0f, 1.6f, 0xFFFF5040, text);
-		} else if (phase == PLAY && s_tag.outAt != 0.0 && now - s_tag.outAt < 2.0) {
-			strcpy(text, "TAGGED THEM OUT!");
-			Centred(190.0f, 1.4f, YELLOW, text);
 		}
 		float y = 70.0f;
-		// what this player's own back has left (the server's count: the others' are on their backs)
-		if (phase < RESULTS && !s_tag.out) {
-			int outs = 0, mine = 1000, out = 0;
-			HostNetTagMine(&outs, &mine, &out);
-			float part = (float)mine / 1000.0f;
+		if (phase < RESULTS && !out) {
+			float part = (float)back / 1000.0f;
 			strcpy(text, "YOUR TAG");
 			At(24.0f, y, 0.5f, WHITE, text);
 			NetHudBar(24.0f + HudWindowDx(-1), y + 18.0f, 120.0f, 7.0f, part, part > 0.34f ? 0xFF40E060 : 0xFFFF5040);
@@ -673,8 +545,8 @@ void NetRaceHud() {
 		int lap = 0;
 		unsigned time = 0;
 		HostNetEventRacer(mine, name, sizeof name, &lap, &time);
-		Clock(clock, s_time ? s_time : run > 0.0 ? (unsigned)(run * 1000.0) : 0);
-		if (s_time) sprintf(text, "FINISHED  %s", clock);
+		Clock(clock, done ? done : run > 0.0 ? (unsigned)(run * 1000.0) : 0);
+		if (done) sprintf(text, "FINISHED  %s", clock);
 		else strcpy(text, clock);
 		At(24.0f, y, 0.7f, YELLOW, text);
 		y += 24.0f;

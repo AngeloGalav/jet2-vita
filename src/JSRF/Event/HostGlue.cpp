@@ -36,7 +36,7 @@ float HudDx(int side) {
 	return (float)side * (bar + (bar < HUD_NEARER ? bar : HUD_NEARER));
 }
 
-// The action whose draw list is being drawn, or 0: what tells one draw of a model from another's (host/device.cpp, DLAA)
+// The action whose draw list is being drawn, or 0: what tells the game's own draws from an action's (host/device.cpp)
 extern "C" void * HostDrawActionObject(void) { return g_hostDrawAction; }
 
 // The save data as the title leaves it (CActSequence::PrepareTitle: CSaveData::Reset, and the default graffiti chosen

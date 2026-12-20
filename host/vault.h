@@ -68,14 +68,12 @@ struct Session {
 
 	// The server at address[:port], whose key is the one named when one is: true once the session's key is made
 	bool Open(const std::string & address, const std::string & key, double seconds = 4) {
-#ifdef _WIN32
 		static bool started;
 		if (!started) {
 			WSADATA data;
 			if (WSAStartup(MAKEWORD(2, 2), &data)) return false;
 			started = true;
 		}
-#endif
 		std::string host = address;
 		int port = DEFAULT_PORT;
 		size_t colon = address.rfind(':');

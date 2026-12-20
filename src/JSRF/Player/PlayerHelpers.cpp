@@ -2493,11 +2493,13 @@ BOOL CPlayer::StateInSomeRange() {
 	return FALSE;
 }
 
+BOOL NetSessionPlayer(const CPlayer * player);   // port: Player/NetGhost.cpp
 // Address: 0x0007F540
 // Status: matching
 BOOL CPlayer::HasControllerInRange() {
 	CPlayerInput * state = (CPlayerInput *)this->getParentAction();
-	if (state->state >= 3 && state->state <= 5 && state->controller != -1) {
+	// port: a racer of a race session is a pad's player on every machine, not only on the one that has its pad
+	if (state->state >= 3 && state->state <= 5 && (state->controller != -1 || NetSessionPlayer(this))) {
 		return TRUE;
 	}
 	return FALSE;

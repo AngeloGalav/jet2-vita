@@ -24,9 +24,8 @@
 #include <string>
 #include <thread>
 #include <chrono>
-#ifdef _WIN32
 #include <windows.h>
-#else
+#ifndef _WIN32
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/socket.h>
@@ -184,11 +183,7 @@ void Thread() {
 	bool ready = false;
 	double sentAt = 0;
 	unsigned nonce = 0;
-#ifdef _WIN32
 	long long pid = GetCurrentProcessId();
-#else
-	long long pid = getpid();
-#endif
 	for (;;) {
 		if (!PipeIsOpen()) {
 			in.clear(), sent.clear(), ready = false;

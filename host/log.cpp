@@ -9,6 +9,10 @@
 #if defined(__GLIBC__) || defined(__APPLE__) || defined(__ANDROID__)
 #include <execinfo.h>
 #endif
+#include <sys/utsname.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 #endif
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -18,10 +22,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
+#include <time.h>
+#include <sys/stat.h>
+#include <algorithm>
 #include <exception>
+#include <filesystem>
+#include <string>
+#include <vector>
 #include "host.h"
 #include "video.h"
 #include "inputlog.h"
+
+namespace fs = std::filesystem;
 
 // The last lines logged, for a report (F12): RECENT of them, the oldest overwritten first.
 static const int RECENT = 200;
@@ -168,54 +180,25 @@ static void AddRecording(const char * path) {
 	}
 }
 
-#ifdef _WIN32
-// Deletes the oldest of the files of logs\ that match pattern past kept (the names sort by time: the first ones are
-// the oldest), but none whose name has skip in it (null: none skipped)
-static void Prune(const char * pattern, const char * skip, int kept) {
-	static char found[512][MAX_PATH];
-	int count = 0;
-	WIN32_FIND_DATAA entry;
-	HANDLE find = FindFirstFileA(pattern, &entry);
-	if (find != INVALID_HANDLE_VALUE) {
-		do {
-			if (!skip || !strstr(entry.cFileName, skip)) snprintf(found[count++], MAX_PATH, "logs\\%s", entry.cFileName);
-		} while (count < 512 && FindNextFileA(find, &entry));
-		FindClose(find);
-	}
-	qsort(found, count, MAX_PATH, [](const void * a, const void * b) { return strcmp((const char *)a, (const char *)b); });
-	for (int i = 0; i < count - kept; i++) DeleteFileA(found[i]);
-}
-
 #ifndef JET2_VERSION
 #define JET2_VERSION "?"
 #endif
 
-// A value of the registry under HKEY_LOCAL_MACHINE, its 64-bit view (the 32-bit game would read the 32-bit one, which
-// can name another edition of Windows): "" or 0 when missing
+const char * HostIniPath();   // host/window.cpp
+
+// The machine, for a log's header: the system, the processor and the memory
+#ifdef _WIN32
+// A value of the registry under HKEY_LOCAL_MACHINE: "" or 0 when missing
 static void RegistryText(const char * key, const char * value, char * out, DWORD size) {
 	out[0] = 0;
-	if (RegGetValueA(HKEY_LOCAL_MACHINE, key, value, RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, out, &size) != ERROR_SUCCESS) out[0] = 0;
+	if (RegGetValueA(HKEY_LOCAL_MACHINE, key, value, RRF_RT_REG_SZ, nullptr, out, &size) != ERROR_SUCCESS) out[0] = 0;
 }
 static DWORD RegistryNumber(const char * key, const char * value) {
 	DWORD number = 0, size = sizeof number;
-	RegGetValueA(HKEY_LOCAL_MACHINE, key, value, RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, nullptr, &number, &size);
+	RegGetValueA(HKEY_LOCAL_MACHINE, key, value, RRF_RT_REG_DWORD, nullptr, &number, &size);
 	return number;
 }
-
-const char * HostIniPath();   // host/window.cpp
-
-// The first lines of every log, what is needed to read the rest: the game's version and build, the machine (Windows,
-// the processor, the memory, the display) and the settings as jsrf.ini has them (the server's key left out). The
-// card and its driver follow when the renderer starts, the pads as they are found.
-static void Header(FILE * file) {
-	SYSTEMTIME now;
-	GetLocalTime(&now);
-	char exe[MAX_PATH];
-	GetModuleFileNameA(nullptr, exe, MAX_PATH);
-	const char * exeName = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
-	fprintf(file, "Jet2 %s, %s (%d-bit), built %s, started %04d-%02d-%02d %02d:%02d:%02d\n", JET2_VERSION, exeName,
-	        (int)sizeof(void *) * 8, __DATE__, now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
-	fprintf(file, "folder %.*s\n", (int)(exeName - exe), exe);
+static void Machine(FILE * file) {
 	// Windows: its name says 10 on 11 too, so 11 is told by the build
 	const char * nt = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
 	char product[128], display[64], build[32];
@@ -232,11 +215,45 @@ static void Header(FILE * file) {
 	GlobalMemoryStatusEx(&memory);
 	fprintf(file, "%s, %lu threads; memory %.1f GB, %.1f GB free\n", cpu, GetActiveProcessorCount(ALL_PROCESSOR_GROUPS),
 	        memory.ullTotalPhys / 1073741824.0, memory.ullAvailPhys / 1073741824.0);
-	DEVMODEA mode = { };
-	mode.dmSize = sizeof mode;
-	if (EnumDisplaySettingsA(nullptr, ENUM_CURRENT_SETTINGS, &mode))
-		fprintf(file, "the main display: %lux%lu at %lu Hz, %d monitors\n", mode.dmPelsWidth, mode.dmPelsHeight,
-		        mode.dmDisplayFrequency, GetSystemMetrics(SM_CMONITORS));
+}
+#else
+static void Machine(FILE * file) {
+	struct utsname name;
+	if (!uname(&name)) fprintf(file, "%s %s, %s\n", name.sysname, name.release, name.machine);
+	char cpu[128] = "a processor";
+	unsigned long long memory = 0;
+#ifdef __APPLE__
+	size_t size = sizeof cpu;
+	sysctlbyname("machdep.cpu.brand_string", cpu, &size, nullptr, 0);
+	size = sizeof memory;
+	sysctlbyname("hw.memsize", &memory, &size, nullptr, 0);
+#else
+	memory = (unsigned long long)sysconf(_SC_PHYS_PAGES) * (unsigned long long)sysconf(_SC_PAGESIZE);
+#endif
+	fprintf(file, "%s, %ld threads; memory %.1f GB\n", cpu, sysconf(_SC_NPROCESSORS_ONLN), memory / 1073741824.0);
+}
+#endif
+
+// A time as the logs' names have it, "2026-01-31_23-59-59", which sort as they were written
+static std::string Stamp(time_t when, const char * format = "%Y-%m-%d_%H-%M-%S") {
+	char text[32] = "";
+	if (const struct tm * t = localtime(&when)) strftime(text, sizeof text, format, t);
+	return text;
+}
+
+// The first lines of every log, what is needed to read the rest: the game's version and build, the machine and the
+// settings as jsrf.ini has them (the server's key left out). The display follows when the window is made, the card and
+// its driver when the renderer starts, the pads as they are found.
+static void Header(FILE * file) {
+	char exe[MAX_PATH];
+	GetModuleFileNameA(nullptr, exe, MAX_PATH);
+	const char * exeName = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe;
+	fprintf(file, "Jet2 %s, %s (%d-bit), built %s, started %s\n", JET2_VERSION, exeName, (int)sizeof(void *) * 8, __DATE__,
+	        Stamp(time(nullptr), "%Y-%m-%d %H:%M:%S").c_str());
+	std::string folder(exe, exeName - exe);
+	std::replace(folder.begin(), folder.end(), '\\', (char)fs::path::preferred_separator);
+	fprintf(file, "folder %s\n", folder.c_str());
+	Machine(file);
 	if (FILE * ini = fopen(HostIniPath(), "r")) {
 		char line[512], all[4096] = "";
 		size_t used = 0;
@@ -256,165 +273,63 @@ static void Header(FILE * file) {
 }
 
 // What OpenLog found of the last run, said in this run's log once it is open
-static char s_lastRun[MAX_PATH + 64];
+static std::string s_lastRun;
 
 // The log just opened: its header, and what was found of the last run
 static FILE * Started(FILE * file) {
 	if (file) {
 		Header(file);
-		if (s_lastRun[0]) fprintf(file, "%s\n", s_lastRun);
+		if (!s_lastRun.empty()) fprintf(file, "%s\n", s_lastRun.c_str());
 	}
 	return file;
+}
+
+// Deletes the oldest of the last runs' logs, those cut short or the others, past kept of them
+static void Prune(bool crashed, size_t kept) {
+	std::vector<fs::path> found;
+	std::error_code error;
+	for (fs::directory_iterator each("logs", error), end; !error && each != end; each.increment(error)) {
+		std::string name = each->path().filename().string();
+		if (name.starts_with("jsrf-") && name.ends_with(".log") && (name.find("-crashed") != std::string::npos) == crashed) found.push_back(each->path());
+	}
+	std::sort(found.begin(), found.end());   // (the first are the oldest)
+	for (size_t i = 0; i + kept < found.size(); i++) fs::remove(found[i], error);
 }
 
 // jsrf.log is this run's. The last run's is moved first to logs\jsrf-<when it was last written>.log, with "-crashed"
 // before the .log when it did not end as it should (no ENDED line: a player sends that one, not the new jsrf.log), and
 // "-2", "-3" ... when a log of the same second is there already; nothing in logs\ is replaced. The newest KEPT logs
-// are kept and the newest KEPT_CRASHED of those cut short besides. When jsrf.log can't be moved (a second game
-// running from the same folder writes it), this run's log is logs\jsrf-<now>-<process id>.log instead, and the other
-// game's is left alone.
+// are kept and the newest KEPT_CRASHED of those cut short besides. When jsrf.log can't be moved (on Windows, a second
+// game running from the same folder writes it), this run's log is logs\jsrf-<now>-<process id>.log instead, and the
+// other game's is left alone.
 static FILE * OpenLog() {
-	const int KEPT = 50, KEPT_CRASHED = 20;
-	CreateDirectoryA("logs", nullptr);
-	WIN32_FILE_ATTRIBUTE_DATA data;
-	if (GetFileAttributesExA("jsrf.log", GetFileExInfoStandard, &data)) {
-		bool ended, crash;
-		ReadEnding("jsrf.log", &ended, &crash);
-		FILETIME local;
-		SYSTEMTIME t;
-		FileTimeToLocalFileTime(&data.ftLastWriteTime, &local);
-		FileTimeToSystemTime(&local, &t);
-		char stem[MAX_PATH], name[MAX_PATH];
-		snprintf(stem, sizeof stem, "logs\\jsrf-%04d-%02d-%02d_%02d-%02d-%02d%s", t.wYear, t.wMonth, t.wDay, t.wHour,
-		         t.wMinute, t.wSecond, ended ? "" : "-crashed");
-		snprintf(name, sizeof name, "%s.log", stem);
-		for (int n = 2; GetFileAttributesA(name) != INVALID_FILE_ATTRIBUTES && n < 1000; n++)
-			snprintf(name, sizeof name, "%s-%d.log", stem, n);
-		if (!MoveFileExA("jsrf.log", name, 0)) {
-			SYSTEMTIME now;
-			GetLocalTime(&now);
-			snprintf(name, sizeof name, "logs\\jsrf-%04d-%02d-%02d_%02d-%02d-%02d-%lu.log", now.wYear, now.wMonth, now.wDay,
-			         now.wHour, now.wMinute, now.wSecond, GetCurrentProcessId());
-			snprintf(s_lastRun, sizeof s_lastRun, "jsrf.log is another game's, running: this one's log is %s", name);
-			return Started(fopen(name, "w"));
-		}
-		if (!ended) {
-			snprintf(s_lastRun, sizeof s_lastRun, "the last run did not end as it should (%s): its log is %s",
-			         crash ? "a crash" : "cut short, no crash seen", name);
-			AddRecording(name);
-		}
-		Prune("logs\\jsrf-*.log", "-crashed", KEPT);
-		Prune("logs\\jsrf-*-crashed*.log", nullptr, KEPT_CRASHED);
-	}
-	return Started(fopen("jsrf.log", "w"));
-}
-#else
-// The same on the other systems: logs/ beside jsrf.log, the machine as uname and sysctl tell it.
-#include <glob.h>
-#include <sys/stat.h>
-#include <sys/utsname.h>
-#include <time.h>
-#ifdef __APPLE__
-#include <sys/sysctl.h>
-#endif
-#include <vector>
-
-#ifndef JET2_VERSION
-#define JET2_VERSION "?"
-#endif
-
-static void Prune(const char * pattern, const char * skip, int kept) {
-	glob_t found = {};
-	if (glob(pattern, 0, nullptr, &found)) return;   // (sorted: the first are the oldest)
-	std::vector<const char *> names;
-	for (size_t i = 0; i < found.gl_pathc; i++)
-		if (!skip || !strstr(found.gl_pathv[i], skip)) names.push_back(found.gl_pathv[i]);
-	for (int i = 0; i < (int)names.size() - kept; i++) remove(names[i]);
-	globfree(&found);
-}
-
-const char * HostIniPath();   // host/window.cpp
-
-static void Header(FILE * file) {
-	time_t now = time(nullptr);
-	struct tm t;
-	localtime_r(&now, &t);
-	fprintf(file, "Jet2 %s (%d-bit), built %s, started %04d-%02d-%02d %02d:%02d:%02d\n", JET2_VERSION,
-	        (int)sizeof(void *) * 8, __DATE__, t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
-	char folder[1024] = "";
-	if (getcwd(folder, sizeof folder)) fprintf(file, "folder %s\n", folder);
-	struct utsname name;
-	if (!uname(&name)) fprintf(file, "%s %s, %s\n", name.sysname, name.release, name.machine);
-	char cpu[128] = "a processor";
-	unsigned long long memory = 0;
-#ifdef __APPLE__
-	size_t size = sizeof cpu;
-	sysctlbyname("machdep.cpu.brand_string", cpu, &size, nullptr, 0);
-	size = sizeof memory;
-	sysctlbyname("hw.memsize", &memory, &size, nullptr, 0);
-#else
-	memory = (unsigned long long)sysconf(_SC_PHYS_PAGES) * (unsigned long long)sysconf(_SC_PAGESIZE);
-#endif
-	fprintf(file, "%s, %ld threads; memory %.1f GB\n", cpu, sysconf(_SC_NPROCESSORS_ONLN), memory / 1073741824.0);
-	if (FILE * ini = fopen(HostIniPath(), "r")) {
-		char line[512], all[4096] = "";
-		size_t used = 0;
-		while (fgets(line, sizeof line, ini)) {
-			line[strcspn(line, "\r\n")] = 0;
-			if (!line[0] || !strncmp(line, "serverkey=", 10)) continue;
-			used += snprintf(all + used, used < sizeof all ? sizeof all - used : 0, "%s%s", used ? " " : "", line);
-			if (used >= sizeof all) break;
-		}
-		fclose(ini);
-		fprintf(file, "settings: %s\n", all);
-	} else {
-		fprintf(file, "settings: no jsrf.ini, the defaults\n");
-	}
-	for (const char * name : { "JSRF_DATA", "JSRF_START", "JSRF_SAVE", "JSRF_INI", "JSRF_REPLAY" })
-		if (const char * value = getenv(name)) fprintf(file, "%s=%s\n", name, value);
-}
-
-static char s_lastRun[1024 + 64];
-
-static FILE * Started(FILE * file) {
-	if (file) {
-		Header(file);
-		if (s_lastRun[0]) fprintf(file, "%s\n", s_lastRun);
-	}
-	return file;
-}
-
-static FILE * OpenLog() {
-	const int KEPT = 50, KEPT_CRASHED = 20;
-	mkdir("logs", 0755);
+	const size_t KEPT = 50, KEPT_CRASHED = 20;
+	std::error_code error;
+	const fs::path logs = "logs";
+	fs::create_directory(logs, error);
 	struct stat data;
 	if (!stat("jsrf.log", &data)) {
 		bool ended, crash;
 		ReadEnding("jsrf.log", &ended, &crash);
-		struct tm t;
-		localtime_r(&data.st_mtime, &t);
-		char stem[512], name[600];
-		snprintf(stem, sizeof stem, "logs/jsrf-%04d-%02d-%02d_%02d-%02d-%02d%s", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
-		         t.tm_hour, t.tm_min, t.tm_sec, ended ? "" : "-crashed");
-		snprintf(name, sizeof name, "%s.log", stem);
-		struct stat other;
-		for (int n = 2; !stat(name, &other) && n < 1000; n++) snprintf(name, sizeof name, "%s-%d.log", stem, n);
-		if (rename("jsrf.log", name)) {
-			snprintf(name, sizeof name, "logs/jsrf-%ld-%d.log", (long)time(nullptr), (int)getpid());
-			snprintf(s_lastRun, sizeof s_lastRun, "jsrf.log could not be moved: this run's log is %s", name);
-			return Started(fopen(name, "w"));
+		const std::string stem = "jsrf-" + Stamp(data.st_mtime) + (ended ? "" : "-crashed");
+		fs::path name = logs / (stem + ".log");
+		for (int n = 2; fs::exists(name, error) && n < 1000; n++) name = logs / (stem + "-" + std::to_string(n) + ".log");
+		fs::rename("jsrf.log", name, error);
+		if (error) {
+			name = logs / ("jsrf-" + Stamp(time(nullptr)) + "-" + std::to_string(GetCurrentProcessId()) + ".log");
+			s_lastRun = "jsrf.log is another game's, running: this one's log is " + name.string();
+			return Started(fopen(name.string().c_str(), "w"));
 		}
 		if (!ended) {
-			snprintf(s_lastRun, sizeof s_lastRun, "the last run did not end as it should (%s): its log is %s",
-			         crash ? "a crash" : "cut short, no crash seen", name);
-			AddRecording(name);
+			s_lastRun = std::string("the last run did not end as it should (") + (crash ? "a crash" : "cut short, no crash seen") +
+			            "): its log is " + name.string();
+			AddRecording(name.string().c_str());
 		}
-		Prune("logs/jsrf-*.log", "-crashed", KEPT);
-		Prune("logs/jsrf-*-crashed*.log", nullptr, KEPT_CRASHED);
+		Prune(false, KEPT);
+		Prune(true, KEPT_CRASHED);
 	}
 	return Started(fopen("jsrf.log", "w"));
 }
-#endif
 
 static FILE * LogFile() {
 	static FILE * file = OpenLog();
@@ -469,9 +384,11 @@ void HostLog(const char * format, ...) {
 
 // The game closes as it should, for why: the log's last line says so (ENDED), which the next start looks for
 void HostCoverWrite();   // host/cover.cpp: a test's coverage, saved as the game ends
+void HostInputEnd();     // host/input.cpp: a pad that has to be told
 void HostLogEnded(const char * why) {
 	HostLog("%s%s", ENDED, why);
 	HostCoverWrite();
+	HostInputEnd();
 }
 
 // For the C units of src/ (CRI): one line, as it is

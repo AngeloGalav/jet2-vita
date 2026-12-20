@@ -1,14 +1,10 @@
 // The graphics API on Vulkan 1.3 (gpu.h): dynamic rendering, push descriptors, and the shaders device.cpp writes in
-// HLSL compiled to SPIR-V by Microsoft's DirectX Shader Compiler (dxcompiler.dll beside the executable).
-// On the systems that are not Windows the window is SDL's (g_window is its SDL_Window), which loads the system's
-// Vulkan and makes the surface, and the compiler is libdxcompiler.so beside the executable (posix/dxcapi.h).
+// HLSL compiled to SPIR-V by Microsoft's DirectX Shader Compiler (dxc.cpp).
+// The window is SDL's, which loads the system's Vulkan and makes the surface.
 //
 // One command buffer records a frame; the textures made during it are uploaded by a second one, submitted before it.
 // Every image stays in VK_IMAGE_LAYOUT_GENERAL, and a barrier over all memory goes between one target's draws and
 // whatever follows them (a copy, a clear, another target's draws): the frame has a few dozen of those at most.
-//
-// On Windows it has DLAA: NVIDIA's DLSS at the picture's own resolution, through the DLSS SDK's NGX library (linked in)
-// and nvngx_dlss.dll beside the executable.
 #define VK_NO_PROTOTYPES
 #ifdef _WIN32
 #define VK_USE_PLATFORM_WIN32_KHR
@@ -18,47 +14,30 @@
 #include <objbase.h>
 #endif
 #include <vulkan/vulkan.h>
-#ifndef _WIN32
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
-#include <dlfcn.h>
-#endif
-#include <dxcapi.h>
-#ifdef _WIN32
-#include <nvsdk_ngx_helpers_vk.h>
-#endif
 #include <algorithm>
 #include <atomic>
 #include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "dxc.h"
 #include "host.h"
-
-#ifndef JET2_VERSION   // build.py's: the VERSION file
-#define JET2_VERSION "0"
-#endif
-
-extern "C" volatile long g_hostHoldingLow;   // host/crt.cpp: what is allocated while it is set is the host's, not the game's
 
 void HostDecodeBlock(DWORD format, const uint8_t * block, uint32_t out[16]);   // host/textures.cpp
 #ifdef __ANDROID__
-std::atomic<bool> g_surfaceNew;   // the app came back to the front, with another surface (host/posix/window.cpp)
+std::atomic<bool> g_surfaceNew;   // the app came back to the front, with another surface (host/sdlwindow.cpp)
 #endif
 
 namespace gpu {
 
-#ifdef _WIN32
-#define VK_SURFACE(X) X(vkCreateWin32SurfaceKHR)
-#else
-#define VK_SURFACE(X)   // SDL makes the surface
-#endif
 #define VK_GLOBAL(X) X(vkCreateInstance) X(vkEnumerateInstanceVersion) X(vkEnumerateInstanceExtensionProperties)
 #define VK_INSTANCE(X) \
 	X(vkDestroySurfaceKHR) X(vkDestroyInstance) X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties) X(vkGetPhysicalDeviceFeatures) \
 	X(vkGetPhysicalDeviceQueueFamilyProperties) X(vkGetPhysicalDeviceMemoryProperties) \
 	X(vkGetPhysicalDeviceFormatProperties) X(vkEnumerateDeviceExtensionProperties) X(vkCreateDevice) X(vkGetDeviceProcAddr) \
-	VK_SURFACE(X) X(vkGetPhysicalDeviceSurfaceSupportKHR) X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) \
+	X(vkGetPhysicalDeviceSurfaceSupportKHR) X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) \
 	X(vkGetPhysicalDeviceSurfaceFormatsKHR) X(vkGetPhysicalDeviceSurfacePresentModesKHR) X(vkGetPhysicalDeviceFeatures2)
 #define VK_DEVICE(X) \
 	X(vkGetDeviceQueue) X(vkCreateDescriptorPool) X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) \
@@ -87,7 +66,6 @@ namespace {
 const uint32_t FRAMES = 2;
 const VkFormat COLOUR_FORMAT = VK_FORMAT_B8G8R8A8_UNORM;
 const VkFormat FLOAT_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT;       // HDR's colour targets
-const VkFormat MOTION_FORMAT = VK_FORMAT_R16G16_SFLOAT;
 const VkFormat HDR10_FORMAT = VK_FORMAT_A2B10G10R10_UNORM_PACK32;  // and its window's buffers
 
 // ---- memory -------------------------------------------------------------------------------------------------------
@@ -109,7 +87,7 @@ struct Allocation {
 
 struct Texture {
 	VkImage image = VK_NULL_HANDLE;
-	VkImageView view = VK_NULL_HANDLE;        // sampled: 2D, 3D or cube, every level; of a depth buffer, its depth (DLAA)
+	VkImageView view = VK_NULL_HANDLE;        // sampled: 2D, 3D or cube, every level
 	VkImageView attachment = VK_NULL_HANDLE;  // drawn to: the first level
 	Allocation memory;
 	VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -175,8 +153,6 @@ struct Slice {
 };
 
 class Vulkan : public Device {
-	HMODULE library = nullptr, dxc = nullptr;
-	DxcCreateInstanceProc dxcCreate = nullptr;
 	VkInstance instance = VK_NULL_HANDLE;
 	VkPhysicalDevice physical = VK_NULL_HANDLE;
 	VkPhysicalDeviceProperties properties = {};
@@ -204,7 +180,7 @@ class Vulkan : public Device {
 	float metaPeak = 0, metaAverage = 0;  // SetHdrMetadata's, sent again when the swapchain is made again
 	UINT outputWidth = 0, outputHeight = 0;
 	bool windowSized = false;   // the surface has no size of its own: the swapchain's is the window's (CreateSwapchain)
-	HWND window = nullptr;
+	SDL_Window * window = nullptr;
 	VkFormat depthFormat = VK_FORMAT_D24_UNORM_S8_UINT;
 
 	VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
@@ -213,7 +189,7 @@ class Vulkan : public Device {
 	struct PipelineKey {
 		Shader * vs, * ps;
 		State state;
-		uint32_t targets;   // 1 with a depth buffer, 2 with a motion target, the samples from bit 8, the colour's format from bit 16
+		uint32_t targets;   // 1 with a depth buffer, the samples from bit 8, the colour's format from bit 16
 		bool operator==(const PipelineKey & o) const { return !memcmp(this, &o, sizeof *this); }
 	};
 	struct PipelineKeyHash {
@@ -275,20 +251,9 @@ class Vulkan : public Device {
 
 	// the recording
 	VkCommandBuffer cb = VK_NULL_HANDLE;
-	Texture * renderColour = nullptr, * renderDepth = nullptr, * renderMotion = nullptr;
+	Texture * renderColour = nullptr, * renderDepth = nullptr;
 	bool rendering = false, written = false;   // written: commands since the last barrier wrote memory
 	VkPipeline boundPipeline = VK_NULL_HANDLE;
-
-	// DLAA
-	bool dlssHere = false;   // an NVIDIA card, nvngx_dlss.dll, and what NGX asks of the device
-#ifdef _WIN32
-	bool ngxTried = false, ngxReady = false;
-	NVSDK_NGX_Parameter * ngxParameters = nullptr;
-	NVSDK_NGX_Handle * dlss = nullptr;
-	Texture * dlssOutput = nullptr;
-	UINT dlssWidth = 0, dlssHeight = 0;
-	VkFormat dlssFormat = VK_FORMAT_UNDEFINED;   // of the pictures it is made for
-#endif
 
 	// ---- setup ----------------------------------------------------------------------------------------------------
 
@@ -307,48 +272,10 @@ class Vulkan : public Device {
 		return false;
 	}
 
-	static std::wstring ProgramFolder() {
-		wchar_t path[MAX_PATH];
-		GetModuleFileNameW(nullptr, path, MAX_PATH);
-		std::wstring folder = path;
-		return folder.substr(0, folder.find_last_of(L'\\') + 1);
-	}
-
-	bool LoadDxc() {
-		std::wstring folder = ProgramFolder();
-#ifdef _WIN32
-		dxc = LoadLibraryW((folder + L"dxcompiler.dll").c_str());
-		if (!dxc) return Fail("dxcompiler.dll is missing beside the executable");
-		dxcCreate = (DxcCreateInstanceProc)GetProcAddress(dxc, "DxcCreateInstance");
-#else
-#ifdef __APPLE__
-		const wchar_t * name = L"libdxcompiler.dylib";
-#else
-		const wchar_t * name = L"libdxcompiler.so";
-#endif
-		// with its names its own: the library has a compiler's worth of them
-#ifdef __ANDROID__
-		dxc = dlopen("libdxcompiler.so", RTLD_NOW | RTLD_LOCAL);   // (in the app's package, where the system looks)
-		if (!dxc) HostLog("vulkan: %s", dlerror());
-#else
-		dxc = dlopen(HostNativePath((folder + name).c_str()).c_str(), RTLD_NOW | RTLD_LOCAL);
-#endif
-		if (!dxc) return Fail("libdxcompiler is missing beside the executable");
-		dxcCreate = (DxcCreateInstanceProc)dlsym(dxc, "DxcCreateInstance");
-#endif
-		return dxcCreate != nullptr;
-	}
-
 	bool CreateInstance() {
-#ifdef _WIN32
-		library = LoadLibraryW(L"vulkan-1.dll");
-		if (!library) return Fail("no vulkan-1.dll (the graphics driver has no Vulkan)");
-		vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)GetProcAddress(library, "vkGetInstanceProcAddr");
-#else
 		if (!SDL_Vulkan_LoadLibrary(nullptr)) return Fail("no Vulkan library (the graphics driver has no Vulkan)");
 		vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)SDL_Vulkan_GetVkGetInstanceProcAddr();
 		if (!vkGetInstanceProcAddr) return Fail("no vkGetInstanceProcAddr");
-#endif
 #define VK_LOAD_GLOBAL(name) name = (PFN_##name)vkGetInstanceProcAddr(nullptr, #name);
 		VK_GLOBAL(VK_LOAD_GLOBAL)
 		uint32_t version = 0;
@@ -357,15 +284,11 @@ class Vulkan : public Device {
 		VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
 		app.pApplicationName = "Jet2";
 		app.apiVersion = VK_API_VERSION_1_3;
-#ifdef _WIN32
-		std::vector<const char *> extensions = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME };
-#else
 		// those a surface of SDL's window needs: VK_KHR_surface and the one of the system's windows
 		Uint32 needed = 0;
 		const char * const * names = SDL_Vulkan_GetInstanceExtensions(&needed);
 		if (!names) return Fail("SDL names no surface extensions");
 		std::vector<const char *> extensions(names, names + needed);
-#endif
 		surfaceCapabilities2 = HasInstanceExtension(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
 		if (surfaceCapabilities2) extensions.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
 		colourSpaces = HasInstanceExtension(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
@@ -406,26 +329,15 @@ class Vulkan : public Device {
 		return false;
 	}
 
-#ifndef _WIN32
 	bool MakeSurface() {
-		if (SDL_Vulkan_CreateSurface((SDL_Window *)window, instance, nullptr, &surface)) return true;
+		if (SDL_Vulkan_CreateSurface(window, instance, nullptr, &surface)) return true;
 		surface = VK_NULL_HANDLE;
 		HostLog("vulkan: %s", SDL_GetError());
 		return Fail("SDL_Vulkan_CreateSurface");
 	}
-#endif
 
 	bool CreateDevice() {
-#ifdef _WIN32
-		VkWin32SurfaceCreateInfoKHR si = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
-		si.hinstance = GetModuleHandleW(nullptr);
-		si.hwnd = window;
-		VkResult r = vkCreateWin32SurfaceKHR(instance, &si, nullptr, &surface);
-		if (r != VK_SUCCESS) return Fail("vkCreateWin32SurfaceKHR", r);
-#else
-		VkResult r = VK_SUCCESS;
 		if (!MakeSurface()) return false;
-#endif
 		uint32_t count = 0;
 		vkEnumeratePhysicalDevices(instance, &count, nullptr);
 		std::vector<VkPhysicalDevice> devices(count);
@@ -457,8 +369,7 @@ class Vulkan : public Device {
 #endif
 		VkPhysicalDeviceFeatures available;
 		vkGetPhysicalDeviceFeatures(physical, &available);
-		VkPhysicalDeviceVulkan12Features available12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
-		VkPhysicalDeviceVulkan13Features available13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &available12 };
+		VkPhysicalDeviceVulkan13Features available13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
 		VkPhysicalDeviceFeatures2 query = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &available13 };
 		vkGetPhysicalDeviceFeatures2(physical, &query);
 		if (!available13.dynamicRendering) return Fail("no dynamic rendering");
@@ -471,7 +382,6 @@ class Vulkan : public Device {
 		features.fillModeNonSolid = wireframe = available.fillModeNonSolid;
 		VkPhysicalDeviceVulkan13Features features13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
 		features13.dynamicRendering = VK_TRUE;
-		VkPhysicalDeviceVulkan12Features features12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
 		float priority = 1;
 		VkDeviceQueueCreateInfo qi = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
 		qi.queueFamilyIndex = family;
@@ -489,23 +399,13 @@ class Vulkan : public Device {
 		if (HasExtension(physical, "VK_KHR_portability_subset")) extensions.push_back("VK_KHR_portability_subset");
 		bool hdrMetadata = HasExtension(physical, VK_EXT_HDR_METADATA_EXTENSION_NAME);
 		if (hdrMetadata) extensions.push_back(VK_EXT_HDR_METADATA_EXTENSION_NAME);
-#ifdef _WIN32
-		// DLAA's: the device is made with what NGX asks for, whether or not DLAA is on yet (the menu can turn it on)
-		if (available.independentBlend && AskNgx(extensions)) {
-			dlssHere = true;
-			features.independentBlend = VK_TRUE;
-			features.shaderStorageImageWriteWithoutFormat = available.shaderStorageImageWriteWithoutFormat;
-			features12.bufferDeviceAddress = available12.bufferDeviceAddress;
-			features13.pNext = &features12;
-		}
-#endif
 		VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &features13 };
 		di.queueCreateInfoCount = 1;
 		di.pQueueCreateInfos = &qi;
 		di.enabledExtensionCount = (uint32_t)extensions.size();
 		di.ppEnabledExtensionNames = extensions.data();
 		di.pEnabledFeatures = &features;
-		r = vkCreateDevice(physical, &di, nullptr, &device);
+		VkResult r = vkCreateDevice(physical, &di, nullptr, &device);
 		if (r != VK_SUCCESS) return Fail("vkCreateDevice", r);
 #define VK_LOAD_DEVICE(name) name = (PFN_##name)vkGetDeviceProcAddr(device, #name);
 		VK_DEVICE(VK_LOAD_DEVICE)
@@ -527,178 +427,6 @@ class Vulkan : public Device {
 		if (fullScreenExclusive) HostLog("vulkan: exclusive fullscreen disabled");
 		return true;
 	}
-
-#ifdef _WIN32
-	static constexpr const char * NGX_PROJECT = "7c1d4e52-3b0a-4f6e-9a57-2e8f0c6b41d3";
-
-	static std::wstring NgxLogs() {
-		std::wstring logs = ProgramFolder() + L"logs";
-		CreateDirectoryW(logs.c_str(), nullptr);
-		return logs;
-	}
-
-	// Whether DLSS may be had from the card, and the device's extensions it needs, added to the list.
-	bool AskNgx(std::vector<const char *> & extensions) {
-		if (properties.vendorID != 0x10DE) return false;
-		if (GetFileAttributesW((ProgramFolder() + L"nvngx_dlss.dll").c_str()) == INVALID_FILE_ATTRIBUTES) {
-			HostLog("dlaa: nvngx_dlss.dll is missing beside the executable");
-			return false;
-		}
-		std::wstring logs = NgxLogs();
-		NVSDK_NGX_FeatureCommonInfo common = {};
-		NVSDK_NGX_FeatureDiscoveryInfo info = {};
-		info.SDKVersion = NVSDK_NGX_Version_API;
-		info.FeatureID = NVSDK_NGX_Feature_SuperSampling;
-		info.Identifier.IdentifierType = NVSDK_NGX_Application_Identifier_Type_Project_Id;
-		info.Identifier.v.ProjectDesc = { NGX_PROJECT, NVSDK_NGX_ENGINE_TYPE_CUSTOM, JET2_VERSION };
-		info.ApplicationDataPath = logs.c_str();
-		info.FeatureInfo = &common;
-		uint32_t count = 0;
-		VkExtensionProperties * needed = nullptr;
-		NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(instance, physical, &info, &count, &needed);
-		if (NVSDK_NGX_FAILED(r)) {
-			HostLog("dlaa: NGX does not say what it needs (%08x): an NVIDIA RTX card and a current driver are needed", (unsigned)r);
-			return false;
-		}
-		std::vector<const char *> more;
-		for (uint32_t i = 0; i < count; i++) {
-			const char * name = needed[i].extensionName;
-			bool have = !strcmp(name, VK_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);   // Vulkan 1.2's own, which it may not be beside
-			for (const char * e : extensions) have |= !strcmp(e, name);
-			if (have) continue;
-			if (!HasExtension(physical, name)) {
-				HostLog("dlaa: the driver has no %s", name);
-				return false;
-			}
-			more.push_back(name);
-		}
-		extensions.insert(extensions.end(), more.begin(), more.end());
-		return true;
-	}
-
-	bool StartNgx() {
-		if (ngxTried) return ngxReady;
-		ngxTried = true;
-		if (!dlssHere) return false;
-		std::wstring logs = NgxLogs();
-		// NGX's own memory is not the game's (host/crt.cpp)
-		long held = g_hostHoldingLow;
-		g_hostHoldingLow = 1;
-		NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_Init_with_ProjectID(NGX_PROJECT, NVSDK_NGX_ENGINE_TYPE_CUSTOM, JET2_VERSION, logs.c_str(),
-		                                                          instance, physical, device, vkGetInstanceProcAddr, vkGetDeviceProcAddr);
-		if (NVSDK_NGX_SUCCEED(r)) r = NVSDK_NGX_VULKAN_GetCapabilityParameters(&ngxParameters);
-		g_hostHoldingLow = held;
-		if (NVSDK_NGX_FAILED(r) || !ngxParameters) {
-			HostLog("dlaa: NGX did not start (%08x): an NVIDIA RTX card and a current driver are needed", (unsigned)r);
-			return false;
-		}
-		int available = 0, driver = 0, reason = 0;
-		ngxParameters->Get(NVSDK_NGX_Parameter_SuperSampling_Available, &available);
-		ngxParameters->Get(NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver, &driver);
-		ngxParameters->Get(NVSDK_NGX_Parameter_SuperSampling_FeatureInitResult, &reason);
-		if (!available) {
-			HostLog("dlaa: DLSS is not available on this card (%08x)%s", (unsigned)reason, driver ? ": the driver is too old" : "");
-			return false;
-		}
-		ngxReady = true;
-		return true;
-	}
-
-	// A texture of ours, not of the game's draws: DLAA's result.
-	Texture * CreateOutput(UINT width, UINT height, VkFormat format) {
-		Texture * t = new Texture;
-		t->width = width;
-		t->height = height;
-		t->format = format;
-		VkImageCreateInfo info = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
-		info.imageType = VK_IMAGE_TYPE_2D;
-		info.format = format;
-		info.extent = { width, height, 1 };
-		info.mipLevels = info.arrayLayers = 1;
-		info.samples = VK_SAMPLE_COUNT_1_BIT;
-		info.tiling = VK_IMAGE_TILING_OPTIMAL;
-		info.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-		VkMemoryRequirements needs;
-		VkResult r = vkCreateImage(device, &info, nullptr, &t->image);
-		if (r == VK_SUCCESS) vkGetImageMemoryRequirements(device, t->image, &needs);
-		if (r != VK_SUCCESS || !Allocate(needs, t->memory)) {
-			Destroy(t);
-			return nullptr;
-		}
-		vkBindImageMemory(device, t->image, t->memory.block->memory, t->memory.offset);
-		VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-		vi.image = t->image;
-		vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-		vi.format = format;
-		vi.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-		vkCreateImageView(device, &vi, nullptr, &t->view);
-		Layout(t, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
-		return t;
-	}
-
-	// A texture of one level into another layout, in the frame's commands and outside a target's draws.
-	void Layout(Texture * t, VkImageLayout from, VkImageLayout to) {
-		VkImageMemoryBarrier b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
-		b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-		b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-		b.oldLayout = from;
-		b.newLayout = to;
-		b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		b.image = t->image;
-		b.subresourceRange = { t->aspect, 0, 1, 0, 1 };
-		vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
-	}
-
-	// What NGX recorded into the commands may have bound anything: the next draw sets everything again.
-	void Forget() {
-		boundPipeline = VK_NULL_HANDLE;
-		memset(&bound, 0, sizeof bound);
-	}
-
-	// DLSS for pictures of that size, made again when the size changes.
-	bool MakeDlss(UINT width, UINT height, VkFormat format) {
-		if (dlss && dlssWidth == width && dlssHeight == height && dlssFormat == format) return true;
-		if (dlss || dlssOutput) {
-			// what the commands sent so far use of them is done first
-			SubmitCommands(VK_NULL_HANDLE, VK_NULL_HANDLE);
-			vkDeviceWaitIdle(device);
-			Restart(false);
-			if (dlss) NVSDK_NGX_VULKAN_ReleaseFeature(dlss);
-			if (dlssOutput) Destroy(dlssOutput);
-			dlss = nullptr;
-			dlssOutput = nullptr;
-		}
-		Outside();
-		// HDR's pictures are floats, with what is brighter than white: the result holds as much
-		dlssOutput = CreateOutput(width, height, format == FLOAT_FORMAT ? FLOAT_FORMAT : VK_FORMAT_R8G8B8A8_UNORM);
-		if (!dlssOutput) return false;
-		// DLAA: the picture comes out at the size it goes in; preset K is DLSS 4's transformer model
-		NVSDK_NGX_DLSS_Create_Params create = {};
-		create.Feature.InWidth = create.Feature.InTargetWidth = width;
-		create.Feature.InHeight = create.Feature.InTargetHeight = height;
-		create.Feature.InPerfQualityValue = NVSDK_NGX_PerfQuality_Value_DLAA;
-		create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;   // (device.cpp ReverseDepth)
-		static const char * linear = getenv("JSRF_DLSS_HDR");
-		if (format == FLOAT_FORMAT && !(linear && !atoi(linear))) create.InFeatureCreateFlags |= NVSDK_NGX_DLSS_Feature_Flags_IsHDR;
-		NVSDK_NGX_Parameter_SetUI(ngxParameters, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, NVSDK_NGX_DLSS_Hint_Render_Preset_K);
-		long held = g_hostHoldingLow;
-		g_hostHoldingLow = 1;
-		NVSDK_NGX_Result r = NGX_VULKAN_CREATE_DLSS_EXT1(device, cb, 1, 1, &dlss, ngxParameters, &create);
-		g_hostHoldingLow = held;
-		Forget();
-		written = true;
-		if (NVSDK_NGX_FAILED(r)) {
-			HostLog("dlaa: DLSS could not be made for %ux%u (%08x)", width, height, (unsigned)r);
-			dlss = nullptr;
-			return false;
-		}
-		dlssWidth = width;
-		dlssHeight = height;
-		dlssFormat = format;
-		HostLog("dlaa: DLSS %ux%u", width, height);
-		return true;
-	}
-#endif
 
 	// HDR10's static metadata (SetHdrMetadata) for the swapchain: BT.2020's primaries, the white D65, the darkest 0.0001
 	// nits. Nothing is sent while the swapchain is not HDR10, or where the device has no VK_EXT_hdr_metadata.
@@ -743,13 +471,11 @@ class Vulkan : public Device {
 		VkExtent2D extent = caps.currentExtent;
 		windowSized = extent.width == 0xFFFFFFFF;
 		if (windowSized) extent = { outputWidth, outputHeight };
-#ifndef _WIN32
 		// a surface that leaves its size to the swapchain (Wayland's does): the window's, in pixels. Nothing tells when
 		// that changes: Present looks at it again each frame.
 		int windowWidth = 0, windowHeight = 0;
-		if (windowSized && SDL_GetWindowSizeInPixels((SDL_Window *)window, &windowWidth, &windowHeight) && windowWidth > 0 && windowHeight > 0)
+		if (windowSized && SDL_GetWindowSizeInPixels(window, &windowWidth, &windowHeight) && windowWidth > 0 && windowHeight > 0)
 			extent = { (uint32_t)windowWidth, (uint32_t)windowHeight };
-#endif
 		if (!extent.width || !extent.height) {   // minimised
 			swapExtent = extent;
 			return true;
@@ -1045,25 +771,22 @@ class Vulkan : public Device {
 		written = false;
 	}
 
-	void Render(Texture * colour, Texture * depth, Texture * motion = nullptr) {
-		if (rendering && renderColour == colour && renderDepth == depth && renderMotion == motion) return;
+	void Render(Texture * colour, Texture * depth) {
+		if (rendering && renderColour == colour && renderDepth == depth) return;
 		Outside();
-		VkRenderingAttachmentInfo c[2] = { { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO }, { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO } };
+		VkRenderingAttachmentInfo c = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
 		VkRenderingAttachmentInfo d = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
 		VkRenderingInfo info = { VK_STRUCTURE_TYPE_RENDERING_INFO };
 		Texture * size = colour ? colour : depth;
 		info.renderArea.extent = { size->width, size->height };
 		info.layerCount = 1;
 		if (colour) {
-			c[0].imageView = colour->attachment;
-			if (motion) c[1].imageView = motion->attachment;
-			for (auto & a : c) {
-				a.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-				a.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-				a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-			}
-			info.colorAttachmentCount = motion ? 2 : 1;
-			info.pColorAttachments = c;
+			c.imageView = colour->attachment;
+			c.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+			c.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+			c.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+			info.colorAttachmentCount = 1;
+			info.pColorAttachments = &c;
 		}
 		if (depth) {
 			d.imageView = depth->attachment;
@@ -1078,7 +801,6 @@ class Vulkan : public Device {
 		written = true;
 		renderColour = colour;
 		renderDepth = depth;
-		renderMotion = motion;
 		boundPipeline = VK_NULL_HANDLE;
 	}
 
@@ -1278,7 +1000,7 @@ class Vulkan : public Device {
 		k.vs = r.vertexShader;
 		k.ps = r.pixelShader;
 		k.state = r.state;
-		k.targets = (r.depth != nullptr) | (r.motion != nullptr) << 1 | (uint32_t)r.colour->samples << 8 | (uint32_t)r.colour->format << 16;
+		k.targets = (r.depth != nullptr) | (uint32_t)r.colour->samples << 8 | (uint32_t)r.colour->format << 16;
 		// most draws are of the pipeline of the draw before
 		if (lastPipeline && k == lastPipelineKey) return lastPipeline;
 		VkPipeline & pipeline = pipelines[k];
@@ -1346,7 +1068,7 @@ class Vulkan : public Device {
 			VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_DST_ALPHA,
 			VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA, VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR,
 			VK_BLEND_FACTOR_SRC_ALPHA_SATURATE, VK_BLEND_FACTOR_CONSTANT_COLOR, VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR };
-		VkPipelineColorBlendAttachmentState blends[2] = {}, & attachment = blends[0];
+		VkPipelineColorBlendAttachmentState attachment = {};
 		attachment.blendEnable = s.blendEnable;
 		attachment.srcColorBlendFactor = factors[s.srcColour];
 		attachment.dstColorBlendFactor = factors[s.dstColour];
@@ -1354,20 +1076,17 @@ class Vulkan : public Device {
 		attachment.dstAlphaBlendFactor = factors[s.dstAlpha];
 		attachment.colorBlendOp = attachment.alphaBlendOp = (VkBlendOp)s.blendOp;
 		attachment.colorWriteMask = s.writeMask;
-		// the motion of what is drawn replaces that of what it covers
-		blends[1].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT;
 		VkPipelineColorBlendStateCreateInfo blend = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
-		blend.attachmentCount = r.motion ? 2 : 1;
-		blend.pAttachments = blends;
+		blend.attachmentCount = 1;
+		blend.pAttachments = &attachment;
 		VkDynamicState dynamics[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
 		                              VK_DYNAMIC_STATE_STENCIL_REFERENCE };
 		VkPipelineDynamicStateCreateInfo dynamic = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
 		dynamic.dynamicStateCount = 4;
 		dynamic.pDynamicStates = dynamics;
-		VkFormat colours[2] = { r.colour->format, MOTION_FORMAT };
 		VkPipelineRenderingCreateInfo rendering = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
-		rendering.colorAttachmentCount = r.motion ? 2 : 1;
-		rendering.pColorAttachmentFormats = colours;
+		rendering.colorAttachmentCount = 1;
+		rendering.pColorAttachmentFormats = &r.colour->format;
 		if (r.depth) rendering.depthAttachmentFormat = rendering.stencilAttachmentFormat = depthFormat;
 		VkGraphicsPipelineCreateInfo info = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rendering };
 		info.stageCount = 2;
@@ -1394,11 +1113,11 @@ class Vulkan : public Device {
 	}
 
 public:
-	bool Init(HWND w, UINT width, UINT height) {
+	bool Init(SDL_Window * w, UINT width, UINT height) {
 		window = w;
 		outputWidth = width;
 		outputHeight = height;
-		if (!LoadDxc() || !CreateInstance() || !CreateDevice() || !CreateObjects()) return false;
+		if (!dxc::Load() || !CreateInstance() || !CreateDevice() || !CreateObjects()) return false;
 		if (!CreateSwapchain()) return false;
 		BeginCommands();
 		uint32_t white = 0xFFFFFFFF;
@@ -1442,8 +1161,7 @@ public:
 	Texture * CreateTexture(const TextureDesc & d, const SubData * initial) override {
 		if (!blocks4x4 && d.format >= FORMAT_BC1 && d.format <= FORMAT_BC3) return CreateDecoded(d, initial);
 		static const VkFormat formats[] = { COLOUR_FORMAT, VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC2_UNORM_BLOCK,
-		                                    VK_FORMAT_BC3_UNORM_BLOCK, VK_FORMAT_UNDEFINED, MOTION_FORMAT,
-		                                    FLOAT_FORMAT, HDR10_FORMAT };
+		                                    VK_FORMAT_BC3_UNORM_BLOCK, VK_FORMAT_UNDEFINED, FLOAT_FORMAT, HDR10_FORMAT };
 		VkFormat format = d.format == FORMAT_DEPTH ? depthFormat : formats[d.format];
 		Texture * t = new Texture;
 		t->format = format;
@@ -1469,8 +1187,7 @@ public:
 		info.samples = t->depth ? (VkSampleCountFlagBits)samples : VK_SAMPLE_COUNT_1_BIT;
 		info.tiling = VK_IMAGE_TILING_OPTIMAL;
 		info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-		bool depthRead = t->depth && dlssHere && samples == 1;   // by DLAA
-		if (t->depth) info.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | (depthRead ? VK_IMAGE_USAGE_SAMPLED_BIT : 0);
+		if (t->depth) info.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
 		else info.usage |= VK_IMAGE_USAGE_SAMPLED_BIT | (d.target ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0);
 		info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 		VkResult r = vkCreateImage(device, &info, nullptr, &t->image);
@@ -1490,10 +1207,6 @@ public:
 		if (t->depth) {
 			vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
 			vkCreateImageView(device, &vi, nullptr, &t->attachment);
-			if (depthRead) {
-				vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-				vkCreateImageView(device, &vi, nullptr, &t->view);
-			}
 		} else {
 			vi.viewType = d.kind == KIND_3D ? VK_IMAGE_VIEW_TYPE_3D : d.kind == KIND_CUBE ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D;
 			vkCreateImageView(device, &vi, nullptr, &t->view);
@@ -1693,52 +1406,26 @@ public:
 
 	Shader * CreateShader(Stage stage, const std::string & source, uint16_t attributes) override {
 		std::wstring cached = ShaderCachePath(source, stage == STAGE_VERTEX ? "spirv_vs" : "spirv_ps", 1);
-		std::vector<char> code;
+		std::vector<uint32_t> code;
 		if (FILE * f = _wfopen(cached.c_str(), L"rb")) {
 			fseek(f, 0, SEEK_END);
-			code.resize(ftell(f));
+			long bytes = ftell(f);
 			fseek(f, 0, SEEK_SET);
-			code.resize(fread(code.data(), 1, code.size(), f));
+			if (bytes > 0 && bytes % 4 == 0) code.resize(bytes / 4);
+			if (fread(code.data(), 4, code.size(), f) != code.size()) code.clear();
 			fclose(f);
 		}
-		if (code.empty() || code.size() % 4) {
-			code.clear();
-			thread_local IDxcCompiler3 * compiler;
-			if (!compiler && FAILED(dxcCreate(CLSID_DxcCompiler, __uuidof(IDxcCompiler3), (void **)&compiler))) return nullptr;
-			// the bindings of gpu.h's layout: b0 and b1 are 0 and 1, t0-t3 2-5, s0-s3 6-9; y flipped as D3D's clip space
-			std::vector<LPCWSTR> args = { L"-E", L"main", L"-T", stage == STAGE_VERTEX ? L"vs_6_0" : L"ps_6_0", L"-spirv",
-			                              L"-fvk-t-shift", L"2", L"0", L"-fvk-s-shift", L"6", L"0", L"-fvk-use-dx-layout",
-			                              L"-fspv-target-env=vulkan1.1" };
-			if (stage == STAGE_VERTEX) args.push_back(L"-fvk-invert-y");
-			else args.push_back(L"-fvk-use-dx-position-w");
-			DxcBuffer buffer = { source.data(), source.size(), DXC_CP_UTF8 };
-			IDxcResult * result = nullptr;
-			if (FAILED(compiler->Compile(&buffer, args.data(), (UINT32)args.size(), nullptr, __uuidof(IDxcResult), (void **)&result)))
-				return nullptr;
-			HRESULT status = E_FAIL;
-			result->GetStatus(&status);
-			IDxcBlob * object = nullptr;
-			if (SUCCEEDED(status)) result->GetOutput(DXC_OUT_OBJECT, __uuidof(IDxcBlob), (void **)&object, nullptr);
-			if (!object || !object->GetBufferSize()) {
-				IDxcBlobUtf8 * errors = nullptr;
-				result->GetOutput(DXC_OUT_ERRORS, __uuidof(IDxcBlobUtf8), (void **)&errors, nullptr);
-				HostShaderFailed(source, errors ? errors->GetStringPointer() : "");
-				if (errors) errors->Release();
-				if (object) object->Release();
-				result->Release();
-				return nullptr;
-			}
-			code.assign((const char *)object->GetBufferPointer(), (const char *)object->GetBufferPointer() + object->GetBufferSize());
-			object->Release();
-			result->Release();
+		if (code.empty()) {
+			code = dxc::Spirv(stage, source, true);   // (y flipped as D3D's clip space)
+			if (code.empty()) return nullptr;
 			if (FILE * f = _wfopen(cached.c_str(), L"wb")) {
-				fwrite(code.data(), 1, code.size(), f);
+				fwrite(code.data(), 4, code.size(), f);
 				fclose(f);
 			}
 		}
 		VkShaderModuleCreateInfo info = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
-		info.codeSize = code.size();
-		info.pCode = (const uint32_t *)code.data();
+		info.codeSize = code.size() * 4;
+		info.pCode = code.data();
 		Shader * shader = new Shader;
 		shader->attributes = stage == STAGE_VERTEX ? attributes : 0;
 		if (vkCreateShaderModule(device, &info, nullptr, &shader->module) != VK_SUCCESS) {
@@ -1940,7 +1627,7 @@ public:
 			}
 		}
 
-		Render(r.colour, r.depth, r.motion);
+		Render(r.colour, r.depth);
 		if (pipeline != boundPipeline) {
 			vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 			boundPipeline = pipeline;
@@ -1981,51 +1668,6 @@ public:
 		}
 		vkCmdDrawIndexed(cb, indexCount, 1, firstIndex, vertexOffset, 0);
 	}
-
-#ifdef _WIN32
-	bool CanAntiAlias() override { return StartNgx(); }
-
-	bool AntiAlias(Texture * colour, Texture * depth, Texture * motion, float jitterX, float jitterY, bool reset) override {
-		if (!ngxReady || colour->msaa || !depth || !depth->view || !motion || !MakeDlss(colour->width, colour->height, colour->format)) return false;
-		Outside();
-		Texture * reads[3] = { colour, depth, motion };
-		for (Texture * t : reads) Layout(t, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-		auto resource = [](Texture * t, VkImageAspectFlags aspect, bool write) {
-			return NVSDK_NGX_Create_ImageView_Resource_VK(t->view, t->image, { aspect, 0, 1, 0, 1 }, t->format, t->width, t->height, write);
-		};
-		NVSDK_NGX_Resource_VK in = resource(colour, VK_IMAGE_ASPECT_COLOR_BIT, false), z = resource(depth, VK_IMAGE_ASPECT_DEPTH_BIT, false),
-		                      moved = resource(motion, VK_IMAGE_ASPECT_COLOR_BIT, false), out = resource(dlssOutput, VK_IMAGE_ASPECT_COLOR_BIT, true);
-		NVSDK_NGX_VK_DLSS_Eval_Params eval = {};
-		eval.Feature.pInColor = &in;
-		eval.Feature.pInOutput = &out;
-		eval.pInDepth = &z;
-		eval.pInMotionVectors = &moved;
-		eval.InJitterOffsetX = jitterX;
-		eval.InJitterOffsetY = jitterY;
-		eval.InRenderSubrectDimensions = { colour->width, colour->height };
-		eval.InReset = reset;
-		// the motion is in shares of the picture's size
-		eval.InMVScaleX = (float)colour->width;
-		eval.InMVScaleY = (float)colour->height;
-		NVSDK_NGX_Result r = NGX_VULKAN_EVALUATE_DLSS_EXT(cb, dlss, ngxParameters, &eval);
-		Forget();
-		for (Texture * t : reads) Layout(t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
-		written = true;
-		if (NVSDK_NGX_FAILED(r)) {
-			static int logged;
-			if (logged++ < 5) HostLog("dlaa: DLSS failed (%08x)", (unsigned)r);
-			return false;
-		}
-		// its result over the picture it was made from
-		Outside();
-		VkImageBlit blit = {};
-		blit.srcSubresource = blit.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-		blit.srcOffsets[1] = blit.dstOffsets[1] = { (int32_t)colour->width, (int32_t)colour->height, 1 };
-		vkCmdBlitImage(cb, dlssOutput->image, VK_IMAGE_LAYOUT_GENERAL, colour->image, VK_IMAGE_LAYOUT_GENERAL, 1, &blit, VK_FILTER_NEAREST);
-		written = true;
-		return true;
-	}
-#endif
 
 	void EndFrame(Texture * back, UINT pictureWidth, UINT pictureHeight) override {
 		Resolve(back);
@@ -2123,18 +1765,16 @@ public:
 			if (swapchain) vkDeviceWaitIdle(device);
 			CreateSwapchain();   // after the window was minimised, or an acquire failed
 		}
-#ifndef _WIN32
 		// the window's size changed under a swapchain that has it (CreateSwapchain)
 		int windowWidth = 0, windowHeight = 0;
 #ifdef __ANDROID__
 		const bool windowSized = true;   // (a foldable opened, a split screen: only suboptimal, which is said always)
 #endif
-		if (windowSized && swapchain && SDL_GetWindowSizeInPixels((SDL_Window *)window, &windowWidth, &windowHeight) &&
+		if (windowSized && swapchain && SDL_GetWindowSizeInPixels(window, &windowWidth, &windowHeight) &&
 		    windowWidth > 0 && windowHeight > 0 && ((uint32_t)windowWidth != swapExtent.width || (uint32_t)windowHeight != swapExtent.height)) {
 			vkDeviceWaitIdle(device);
 			CreateSwapchain();
 		}
-#endif
 		// pipelines made this frame kept for the next run, at most every ten seconds
 		if (newPipelines && HostSeconds() - cacheSaved > 10) {
 			SavePipelineCache();
@@ -2182,7 +1822,7 @@ public:
 
 }  // namespace
 
-Device * CreateVulkan(HWND window, UINT width, UINT height) {
+Device * CreateVulkan(SDL_Window * window, UINT width, UINT height) {
 	Vulkan * v = new Vulkan;
 	if (!v->Init(window, width, height)) {
 		HostLog("vulkan: not available");

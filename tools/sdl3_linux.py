@@ -2,7 +2,7 @@
 
   python3 tools/sdl3_linux.py
 
-SDL's own release, of the version the build's sysroot has (Ubuntu's, whose headers the game is compiled with), built
+SDL's own release, tools/sdl3.py's version (no older than the sysroot's, whose headers the game is compiled with), built
 as SDL builds it by default: X11, Wayland, PulseAudio, PipeWire, ALSA, libdecor, udev and the rest are each loaded when
 the system has them, so the library links nothing but the C library and runs on any desktop and on SteamOS. Ubuntu's
 own links them all outright. host/posix/glibc_compat.h goes in front of every unit, as in the game's, so it needs no
@@ -12,17 +12,14 @@ glibc newer than 2.38. Each of SDL's parts is built only if its headers are here
     libxfixes-dev libxss-dev libxtst-dev libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev \
     libpulse-dev libasound2-dev libpipewire-0.3-dev libdrm-dev libgbm-dev libegl-dev libudev-dev libdbus-1-dev
 """
-import hashlib
 import shutil
 import subprocess
 import sys
-import tarfile
-import urllib.request
 from pathlib import Path
 
 PORT = Path(__file__).resolve().parent.parent
-VERSION = '3.4.2'   # Ubuntu's libsdl3 3.4.2+ds-1ubuntu1, the sysroot's
-URL = f'https://github.com/libsdl-org/SDL/releases/download/release-{VERSION}/SDL3-{VERSION}.tar.gz'
+sys.path.insert(0, str(PORT / 'tools'))
+import sdl3   # noqa: E402
 WORK = PORT / 'build/sdl3-linux'
 OUT = PORT / '.local/sdl3-linux'
 # What SDL must have found, or the library would not work on some systems: SDL_build_config.h's defines of the
@@ -44,15 +41,7 @@ def main():
         if not shutil.which(tool):
             sys.exit(f'no {tool}: see this file\'s first lines for what to install')
     WORK.mkdir(parents=True, exist_ok=True)
-    archive = WORK / f'SDL3-{VERSION}.tar.gz'
-    if not archive.exists():
-        print('downloading', URL)
-        urllib.request.urlretrieve(URL, archive)
-    print(f'{archive.name} sha256 {hashlib.sha256(archive.read_bytes()).hexdigest()}')
-    source = WORK / f'SDL3-{VERSION}'
-    if not source.exists():
-        with tarfile.open(archive) as t:
-            t.extractall(WORK, filter='data')
+    source = sdl3.source(WORK)
     build = WORK / 'build'
     shutil.rmtree(build, ignore_errors=True)
     compat = PORT / 'host/posix/glibc_compat.h'
@@ -68,7 +57,7 @@ def main():
     library = build / 'libSDL3.so.0'
     OUT.mkdir(parents=True, exist_ok=True)
     shutil.copy2(library.resolve(), OUT / 'libSDL3.so.0')
-    sys.path.insert(0, str(PORT / 'tools'))
+    sdl3.done(OUT)
     from package import elf_needs, SYSTEM_LIBRARIES, GLIBC_FLOOR
     needed, newest = elf_needs(OUT / 'libSDL3.so.0')
     extra = [n for n in needed if n not in SYSTEM_LIBRARIES]

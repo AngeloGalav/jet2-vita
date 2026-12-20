@@ -15,6 +15,11 @@
 #include "host.h"
 
 extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD protect);   // host/lowmem.cpp
+#ifdef _WIN32
+extern "C" BOOL HostLowFree(void * base);
+#else
+static BOOL HostLowFree(void * base) { return VirtualFree(base, 0, MEM_RELEASE); }
+#endif
 
 // An address is kept here as 32 bits, its offset from a base.
 // The game's memory is anywhere above 4 GB (host/lowmem.cpp): the 4 GB watched here are those around the first block
@@ -80,7 +85,7 @@ extern "C" void * HostWatchAlloc(SIZE_T bytes) {
 	if (!s_watchBase) s_watchBase = (size_t)base > 0x80000000ull ? (size_t)base - 0x80000000ull : 1;
 	if (!Inside(base) || (size_t)Offset(base) + bytes > 0x100000000ull) {
 		ReleaseSRWLockExclusive(&s_lock);
-		VirtualFree(base, 0, MEM_RELEASE);
+		HostLowFree(base);
 		return nullptr;
 	}
 	if (!s_regions) {
@@ -97,7 +102,7 @@ extern "C" void * HostWatchAlloc(SIZE_T bytes) {
 	} else {
 		// more blocks than there is room to keep track of: this one is not watched
 		ReleaseSRWLockExclusive(&s_lock);
-		VirtualFree(base, 0, MEM_RELEASE);
+		HostLowFree(base);
 		return nullptr;
 	}
 	RegionAt(index) = { Offset(base), (DWORD)bytes, 0 };
@@ -107,10 +112,8 @@ extern "C" void * HostWatchAlloc(SIZE_T bytes) {
 	return base;
 }
 
-#if defined(_WIN64) || !defined(_WIN32)
 // src/JSRF/Files/WideFiles.cpp: frees what the data-file loaders built from the block [block, block + size)
 void WideBlockFreed(void * block, size_t size);
-#endif
 
 // Whether base is a block of HostWatchAlloc; if so it is released.
 extern "C" bool HostWatchFree(void * base) {
@@ -119,19 +122,17 @@ extern "C" bool HostWatchFree(void * base) {
 	auto it = s_regions ? s_regions->find(Offset(base)) : decltype(s_regions->end()){};
 	bool ours = s_regions && it != s_regions->end();
 	if (ours) {
-#if defined(_WIN64) || !defined(_WIN32)
 		DWORD bytes = RegionAt(it->second).bytes;
 		ReleaseSRWLockExclusive(&s_lock);
 		WideBlockFreed(base, bytes);   // (a free of its own: not under the lock)
 		AcquireSRWLockExclusive(&s_lock);
 		it = s_regions->find(Offset(base));
-#endif
 		Mark(base, RegionAt(it->second).bytes, 0);
 		s_freeRegions->push_back(it->second);
 		s_regions->erase(it);
 	}
 	ReleaseSRWLockExclusive(&s_lock);
-	if (ours) VirtualFree(base, 0, MEM_RELEASE);
+	if (ours) HostLowFree(base);
 	return ours;
 }
 
@@ -198,7 +199,7 @@ extern "C" int __stdcall HostVirtualFree(void * address, SIZE_T bytes, DWORD typ
 		}
 	}
 	if (type == MEM_RELEASE && HostWatchFree(address)) return TRUE;
-#if defined(_WIN64)
+#ifdef _WIN32   // (the other systems' VirtualFree does it itself: host/posix/memory.cpp)
 	if (type == MEM_RELEASE && address) {
 		// not a watched block: its extent is what Windows has of the allocation
 		SIZE_T bytes = 0;
@@ -207,6 +208,7 @@ extern "C" int __stdcall HostVirtualFree(void * address, SIZE_T bytes, DWORD typ
 		WideBlockFreed(address, bytes);
 	}
 #endif
+	if (type == MEM_RELEASE && address) return HostLowFree(address);
 	return VirtualFree(address, bytes, type);
 }
 

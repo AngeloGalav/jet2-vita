@@ -1,9 +1,6 @@
 // The Xbox's gamepads: the PC's pads (host/pads.h), and the keyboard on the first port.
 #include <math.h>
 #include <windows.h>
-#ifdef _WIN32
-#include <xinput.h>
-#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,20 +25,12 @@ struct XPadState {
 	XPad pad;
 };
 
-// The pads are host/pads.h's: XInput's, and Sony's, Nintendo's and other HID pads (SDL's on the systems that are not
-// Windows). XInput is loaded before main (see pads::Load).
+// The pads are host/pads.cpp's, which has XInput loaded before main (see pads::Load).
 static struct PadLoader {
 	PadLoader() { pads::Load(); }
 } s_padLoader;
 
 const char * HostIniPath();   // host/window.cpp
-
-// What the keyboard and the mouse ask the window where it is SDL's (host/posix/window.cpp)
-#ifndef _WIN32
-bool HostPointerInWindow();                          // the pointer is over the picture
-void HostMouseHold(bool hold);                       // the pointer hidden and held in the window, or let go
-bool HostKeyName(int key, char * name, int size);    // a key's name as the keyboard's layout has it
-#endif
 
 // The controls as the player set them in the launcher's Controls window (pads::DEFAULT_KEYS until the player sets
 // others): which of the pad's buttons is each of the game's ("pad=" of jsrf.ini, sixteen
@@ -101,16 +90,8 @@ static DWORD s_known;
 // A key, or one of the mouse's buttons (the virtual keys below 7), which counts while the pointer is in the picture: a
 // click on the window's title or its edge is not the game's
 static bool Key(int key) {
-	if (!key || !(GetAsyncKeyState(key) & 0x8000)) return false;
-	if (key >= 7 || key == VK_CANCEL) return true;
-#ifdef _WIN32
-	RECT client;
-	POINT pointer;
-	if (!GetClientRect(g_window, &client) || !GetCursorPos(&pointer) || !ScreenToClient(g_window, &pointer)) return true;
-	return PtInRect(&client, pointer) != 0;
-#else
-	return HostPointerInWindow();
-#endif
+	if (!key || !HostKeyDown(key)) return false;
+	return key >= 7 || key == VK_CANCEL || HostPointerInWindow();
 }
 
 // One of the game's controls, held on the keyboard
@@ -190,13 +171,7 @@ extern "C" const char * HostKeyHint(int control) {
 		out[0] = (char)key, out[1] = 0;
 		return out;
 	}
-#ifdef _WIN32
-	UINT scan = MapVirtualKeyA(key, MAPVK_VK_TO_VSC);
-	bool extended = key == VK_INSERT || key == VK_DELETE || key == VK_HOME || key == VK_END || key == VK_PRIOR || key == VK_NEXT;
-	if (!scan || !GetKeyNameTextA((LONG)(scan << 16 | (extended ? 1 << 24 : 0)), out, 24)) snprintf(out, 24, "Key %d", key);
-#else
 	if (!HostKeyName(key, out, 24)) snprintf(out, 24, "Key %d", key);
-#endif
 	return out;
 }
 
@@ -215,7 +190,6 @@ static void Mouse(XPad & pad) {
 	if (!HostMouseLook()) return;
 	static const char * test = getenv("JSRF_MOUSE");
 	static bool held;
-	static int polls;
 	static double restX, restY;   // the part of an angle not yet turned
 	long dx, dy;
 	HostMouseTake(&dx, &dy);
@@ -230,28 +204,12 @@ static void Mouse(XPad & pad) {
 		active = true;
 	} else if (active) {
 		// held in the picture once the pointer is in it (the window's edge and title stay within reach until then)
-#ifdef _WIN32
-		RECT client;
-		POINT corner = { 0, 0 }, pointer;
-		GetClientRect(g_window, &client);
-		ClientToScreen(g_window, &corner);
-		OffsetRect(&client, corner.x, corner.y);
-		if (!held && GetCursorPos(&pointer) && PtInRect(&client, pointer) && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) held = true;
-		if (!held) active = false;
-		else if (polls++ % 16 == 0) ClipCursor(&client);
-#else
-		if (!held && HostPointerInWindow() && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) held = true;
+		if (!held && HostPointerInWindow() && !HostKeyDown(VK_LBUTTON)) held = true;
 		if (!held) active = false;
 		else HostMouseHold(true);
-#endif
 	} else if (held) {
 		held = false;
-		polls = 0;
-#ifdef _WIN32
-		ClipCursor(nullptr);
-#else
 		HostMouseHold(false);
-#endif
 	}
 	if (!active) {
 		restX = restY = 0;
@@ -532,19 +490,18 @@ static void MusicSkipInput(const pads::State & p) {
 
 // The HUD: each press of H on the keyboard, or of the Xbox pad's black button (X, or the first pad's right bumper, unless
 // the launcher's Controls page gives it others), which like the white the game asks for nowhere but where any button
-// will do, hides more, and the fourth shows it all again: the names over the online world's players
-// (NetGhostNameplate, src/JSRF/Player/NetGhost.cpp), the HUD but not the names (HostHudAway, host/device.cpp), both.
-// Not while a line of chat is typed.
+// will do, hides more, and the third shows it all again: the HUD (HostHudAway, host/device.cpp), then the names over the
+// online world's players too (NetGhostNameplate, src/JSRF/Player/NetGhost.cpp). Not while a line of chat is typed.
 static int s_hudMode = -1;
 static void HudInput(const XPad & pad) {
 	static bool held;
-	if (s_hudMode < 0) s_hudMode = getenv("JSRF_HUD") ? atoi(getenv("JSRF_HUD")) & 3 : 0;   // (a test: as after that many presses)
+	if (s_hudMode < 0) s_hudMode = getenv("JSRF_HUD") ? atoi(getenv("JSRF_HUD")) % 3 : 0;   // (a test: as after that many presses)
 	bool down = pad.analog[4] > 30 || (HostWindowFront() && !HostNetTyping() && Key('H'));   // black
-	if (down && !held) s_hudMode = (s_hudMode + 1) % 4;
+	if (down && !held) s_hudMode = (s_hudMode + 1) % 3;
 	held = down;
 }
-extern "C" int HostHudHidden(void) { return s_hudMode >= 2; }
-extern "C" int HostNamesHidden(void) { return s_hudMode == 1 || s_hudMode == 3; }
+extern "C" int HostHudHidden(void) { return s_hudMode >= 1; }
+extern "C" int HostNamesHidden(void) { return s_hudMode == 2; }
 
 // Free camera: the Xbox pad's white button (F9, or the first pad's left bumper, unless the launcher's Controls page gives
 // it others), which the game asks for nowhere but where any button will do, turns it on and off. While on, the sticks and
@@ -564,7 +521,7 @@ extern "C" int HostFreeCam(void) { return s_freeCam; }
 // A click of the mouse's left button, once for each: a spectator's next player (src/JSRF/Mission/NetRace.cpp)
 extern "C" int HostMouseClicked(void) {
 	static bool was;
-	bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0, click = down && !was;
+	bool down = HostKeyDown(VK_LBUTTON), click = down && !was;
 	was = down;
 	return click;
 }
@@ -619,34 +576,15 @@ static void StickDeadZone(SHORT & x, SHORT & y, float from) {
 }
 
 
-// The pad of a port as this machine has it: its pad, with the settings' buttons, and on the first the keyboard and a
-// test's presses
-// A port's pad coming or going, in the log: what it is (the game reads the four ports every tick)
-static void LogPadChange(DWORD port) {
-#ifndef _WIN32
-	(void)port;   // host/posix/pads.cpp logs its pads as SDL finds them
-#else
-	static LONG seen[4] = { -2, -2, -2, -2 };
-	LONG what = pads::detail::portOf[port];
-	if (what == seen[port]) return;
-	seen[port] = what;
-	if (what < 0) {
-		HostLog("pad %lu: none", port + 1);
-		return;
-	}
-	if (what < 4) {
-		HostLog("pad %lu: an XInput pad (an Xbox pad or one that acts as one), XInput slot %ld", port + 1, what);
-		return;
-	}
-	static const char * const kinds[] = { "a HID gamepad", "a DualShock 4", "a DualSense", "a Switch Pro Controller" };
-	const pads::detail::Device * d = pads::detail::devices[what - 4];
-	HostLog("pad %lu: %s%s", port + 1, d ? kinds[d->kind] : "a HID gamepad", d && d->bluetooth ? " over Bluetooth" : "");
-#endif
+// The game ends (HostLogEnded, host/log.cpp)
+void HostInputEnd() {
+	pads::End();
 }
 
+// The pad of a port as this machine has it: its pad, with the settings' buttons, and on the first the keyboard and a
+// test's presses
 static XPad LocalPad(DWORD port) {
 	XPad pad = {};
-	if (port < 4) LogPadChange(port);
 	pads::State p = InputReplaying() ? pads::State() : pads::Read((int)port);
 	// (a pad is this window's while the window is the one in front, as the keyboard is: two copies of the game on one
 	// machine are then played one at a time, and a pad does nothing to a game behind another program)
@@ -707,7 +645,9 @@ static_assert(sizeof(XPad) == sizeof(LogPad), "the logged pad is XPad");
 
 // Before a tick reads its pads (src/JSRF/Event/ActMan.cpp): a network session takes this machine's pad and waits for
 // every player's of the tick (host/net.cpp)
+extern "C" void HostRaceStep(void);   // host/online.cpp: a race session of the online world, likewise
 extern "C" void HostNetTick(void) {
+	HostRaceStep();
 	if (!net::Session()) return;
 	pads::Start();
 	XPad pad = LocalPad(0);
@@ -724,10 +664,8 @@ static DWORD PadState(HANDLE device, XPadState * out) {
 	} else {
 		pad = LocalPad(port);
 		InputLogPad((int)port, *(LogPad *)&pad);   // input logging, or the replay's pad (host/inputlog.cpp)
-#ifdef JET2_STATE
 		void HostRollbackPad(int port, LogPad & pad);   // host/rollback.cpp: JSRF_TEST_ROLLBACK
 		HostRollbackPad((int)port, *(LogPad *)&pad);
-#endif
 	}
 	// a mouse's turn is not the stick's: the cameras take it (Mouse)
 	s_mouseTurn[port][0] = s_mouseTurn[port][1] = 0;
