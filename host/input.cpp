@@ -530,14 +530,16 @@ static void MusicSkipInput(const pads::State & p) {
 	held = down;
 }
 
-// The HUD: each press of H on the keyboard hides more, and the fourth shows it all again: the names over the online
-// world's players (NetGhostNameplate, src/JSRF/Player/NetGhost.cpp), the HUD but not the names (HostHudAway,
-// host/device.cpp), both. Not while a line of chat is typed.
+// The HUD: each press of H on the keyboard, or of the Xbox pad's black button (X, or the first pad's right bumper, unless
+// the launcher's Controls page gives it others), which like the white the game asks for nowhere but where any button
+// will do, hides more, and the fourth shows it all again: the names over the online world's players
+// (NetGhostNameplate, src/JSRF/Player/NetGhost.cpp), the HUD but not the names (HostHudAway, host/device.cpp), both.
+// Not while a line of chat is typed.
 static int s_hudMode = -1;
-static void HudInput() {
+static void HudInput(const XPad & pad) {
 	static bool held;
 	if (s_hudMode < 0) s_hudMode = getenv("JSRF_HUD") ? atoi(getenv("JSRF_HUD")) & 3 : 0;   // (a test: as after that many presses)
-	bool down = HostWindowFront() && !HostNetTyping() && Key('H');
+	bool down = pad.analog[4] > 30 || (HostWindowFront() && !HostNetTyping() && Key('H'));   // black
 	if (down && !held) s_hudMode = (s_hudMode + 1) % 4;
 	held = down;
 }
@@ -684,11 +686,11 @@ static XPad LocalPad(DWORD port) {
 	}
 	if (port == 0 && !InputReplaying()) {
 		MusicSkipInput(p);
-		HudInput();
 		Keyboard(pad);
 		Mouse(pad);
 		Scripted(pad);
 		FreeCamInput(pad);
+		HudInput(pad);
 		Monkey(pad);
 		PadPlay(pad);
 		Record(pad);

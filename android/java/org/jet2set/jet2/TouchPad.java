@@ -11,9 +11,13 @@ import android.view.MotionEvent;
 import android.view.View;
 import org.libsdl.app.SDLActivity;
 
-// The touch controls: an Xbox pad drawn over the picture. The left half's free space is the left stick, which begins
-// where the finger lands; the right half's is the right stick, moved by as much as the finger moves. They are shown while
-// no gamepad is plugged in. Their state goes to the game as a pad's (host/posix/pads.cpp).
+// The touch controls: the game's pad drawn over the picture, laid out for how the game is played. The left thumb steers and
+// does nothing else: the left half's free space is the left stick, which begins where the finger lands. Everything done
+// while skating is under the right thumb, in a fan about Jump in the corner: Boost, the two tricks, Spray, the shuffle
+// (the left stick's click, which a thumb on the stick could not hold) and the camera's centre. The right half's free
+// space is the right stick, moved by as much as the finger moves. What play seldom asks for is along the top: the D-pad
+// (the menus', and down joins a race), the free camera, the HUD, the next song, Back, the chat and Start. They are shown
+// while no gamepad is plugged in. Their state goes to the game as a pad's (host/posix/pads.cpp).
 public class TouchPad extends View implements InputManager.InputDeviceListener {
     // host/pads.h's numbers of the buttons
     private static final int A = 0, B = 1, X = 2, Y = 3, LB = 4, RB = 5, LT = 6, RT = 7, BACK = 8, START = 9, L3 = 10, R3 = 11,
@@ -40,15 +44,18 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
 
     private static final int WHITE = 0xFFFFFF;
     private static final Button[] BUTTONS = {
-        new Button(A, "A", -0.30f, 0.84f, 0.085f, 0x7AD04A), new Button(B, "B", -0.14f, 0.68f, 0.085f, 0xE8503A),
-        new Button(X, "X", -0.46f, 0.68f, 0.085f, 0x4A90E8), new Button(Y, "Y", -0.30f, 0.52f, 0.085f, 0xF2C230),
-        new Button(RT, "RT", -0.12f, 0.36f, 0.085f, WHITE), new Button(LT, "LT", 0.12f, 0.36f, 0.085f, WHITE),
-        new Button(RB, "RB", -0.12f, 0.17f, 0.060f, WHITE), new Button(LB, "LB", 0.12f, 0.17f, 0.060f, WHITE),
-        new Button(L3, "L3", 0.32f, 0.17f, 0.050f, WHITE), new Button(R3, "R3", -0.32f, 0.17f, 0.050f, WHITE),
-        new Button(BACK, "BACK", 0.52f, 0.08f, 0.050f, WHITE), new Button(START, "START", -0.52f, 0.08f, 0.050f, WHITE),
-        new Button(CHAT, "CHAT", -0.68f, 0.08f, 0.050f, WHITE),
+        // the right thumb's: the face buttons by the names the game's own hints have, the others by what they do
+        new Button(A, "A", -0.17f, 0.80f, 0.105f, 0x7AD04A), new Button(B, "B", -0.115f, 0.56f, 0.080f, 0xE8503A),
+        new Button(X, "X", -0.40f, 0.86f, 0.080f, 0x4A90E8), new Button(Y, "Y", -0.345f, 0.635f, 0.080f, 0xF2C230),
+        new Button(RT, "SPRAY", -0.33f, 0.39f, 0.085f, WHITE), new Button(L3, "SHUFFLE", -0.56f, 0.70f, 0.080f, WHITE),
+        new Button(LT, "CAM", -0.11f, 0.32f, 0.070f, WHITE),
+        // the top's: the free camera (white), the HUD (black) and the next song (host/input.cpp), then Back, the chat, Start
+        new Button(LB, "FLY", 0.40f, 0.08f, 0.050f, WHITE), new Button(RB, "HUD", 0.54f, 0.08f, 0.050f, WHITE),
+        new Button(R3, "SONG", 0.68f, 0.08f, 0.050f, WHITE),
+        new Button(BACK, "BACK", -0.37f, 0.08f, 0.050f, WHITE), new Button(CHAT, "CHAT", -0.23f, 0.08f, 0.050f, WHITE),
+        new Button(START, "START", -0.09f, 0.08f, 0.050f, WHITE),
     };
-    private static final float PAD_X = 0.62f, PAD_Y = 0.84f, PAD_R = 0.13f, STICK_R = 0.16f;
+    private static final float PAD_X = 0.16f, PAD_Y = 0.21f, PAD_R = 0.11f, STICK_R = 0.16f;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final InputManager input;
@@ -256,7 +263,7 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
             circle(canvas, cx(b), b.y * h, b.r * h, b.colour, down);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor((down ? 0xFF000000 : 0xC0000000) | WHITE);
-            paint.setTextSize(b.r * h * (b.label.length() > 2 ? 0.55f : 0.9f));
+            paint.setTextSize(b.r * h * Math.min(0.9f, 2.3f / b.label.length()));
             canvas.drawText(b.label, cx(b), b.y * h - (paint.ascent() + paint.descent()) / 2, paint);
         }
         circle(canvas, PAD_X * h, PAD_Y * h, PAD_R * h, WHITE, false);

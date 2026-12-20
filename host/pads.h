@@ -38,7 +38,7 @@ inline const wchar_t * const BUTTON_NAMES[BUTTONS] = {
 	L"D-pad down", L"D-pad left", L"D-pad right" };
 // The keys of each control, two at most (virtual key codes, 0 none), until the player sets others: the left hand on the keyboard and the right on the mouse. Space jumps, Shift
 // is B (the boost), the tricks are the mouse's two buttons or Q and E, F sprays, Ctrl is the left stick's click (the
-// slide), Esc is Start, F9 the free camera (host/input.cpp); a mouse's buttons are
+// shuffle), Esc is Start, F9 the free camera (host/input.cpp); a mouse's buttons are
 // keys like the others (VK_LBUTTON and the rest).
 inline const int DEFAULT_KEYS[CONTROLS][2] = {
 	{ VK_SPACE, 0 }, { VK_SHIFT, 0 }, { VK_LBUTTON, 'Q' }, { VK_RBUTTON, 'E' }, { VK_F9, 0 }, { 'X', 0 }, { VK_MBUTTON, 'C' },
