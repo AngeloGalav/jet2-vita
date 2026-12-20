@@ -49,6 +49,8 @@ namespace fs = std::filesystem;
 #include "../host/icon.h"
 #include <spawn.h>
 #include <signal.h>
+#include <fcntl.h>
+#include <sys/wait.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -775,6 +777,7 @@ static std::wstring KeyName(int key) {
 // file, passed by build.py) it downloads the release zip and unpacks it over this folder with Windows' tar, then starts
 // the new launcher. A running exe can't be overwritten but can be renamed, so launcher.exe goes to launcher.exe.old first
 // (deleted at the next start). Skipped quietly when offline, when the game is running, or for a dev build (no version).
+// The other systems do the same, each with its own release's file (below, after Windows').
 #ifndef JET2_VERSION
 #define JET2_VERSION ""
 #endif
@@ -782,7 +785,6 @@ static std::wstring KeyName(int key) {
 #define JET2_W(x) JET2_W2(x)
 #define JET2_WVERSION JET2_W(JET2_VERSION)
 
-#ifdef _WIN32
 static bool ParseVersion(const std::string & s, int v[3]) {
 	size_t i = s.find_first_of("0123456789");
 	return i != std::string::npos && sscanf(s.c_str() + i, "%d.%d.%d", &v[0], &v[1], &v[2]) == 3;
@@ -796,6 +798,47 @@ static std::string JsonString(const std::string & json, const char * key, size_t
 	return i == std::string::npos || j == std::string::npos ? std::string() : json.substr(i + 1, j - i - 1);
 }
 
+#ifndef _WIN32
+// The file of GitHub's answer whose name ends so (-macos.tar.gz): where it is, and its size and SHA-256 as GitHub says
+// them, in the lines of the same file before its address
+struct Asset { std::string url, digest; long long size = 0; };
+static Asset FindAsset(const std::string & text, const char * ending) {
+	Asset found;
+	const char * const key = "\"browser_download_url\"";
+	size_t length = strlen(ending), before = 0;
+	for (size_t i = 0; (i = text.find(key, i)) != std::string::npos; before = i, i++) {
+		std::string url = JsonString(text, "browser_download_url", i);
+		if (url.size() < length || url.compare(url.size() - length, length, ending)) continue;
+		found.url = url;
+		size_t size = text.rfind("\"size\"", i), digest = text.rfind("\"digest\"", i);
+		if (size != std::string::npos && size > before) found.size = atoll(text.c_str() + text.find(':', size) + 1);
+		if (digest != std::string::npos && digest > before) found.digest = JsonString(text, "digest", digest);
+		if (found.digest.compare(0, 7, "sha256:") || found.digest.size() != 71) found.digest.clear();
+		break;
+	}
+	return found;
+}
+
+// The latest release's tag where it is newer than this launcher, else nothing. text: GitHub's answer
+static std::string NewerTag(const std::string & text) {
+	int have[3], latest[3];
+	std::string tag = JsonString(text, "tag_name");
+	if (!ParseVersion(JET2_VERSION, have) || !ParseVersion(tag, latest)) return {};
+	return std::lexicographical_compare(have, have + 3, latest, latest + 3) ? tag : std::string();
+}
+static const char * const LATEST = "https://api.github.com/repos/2Jet2Set/Jet2/releases/latest";
+
+static bool AskUpdate(const std::string & tag) {
+	if (getenv("JSRF_LAUNCHER_UPDATE")) return true;   // (a test: installed without asking)
+	std::string text = "Jet2 " + tag + " is out (you have v" JET2_VERSION ").\n\nInstall it now? Your saves and settings are kept.";
+	const SDL_MessageBoxButtonData buttons[] = { { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "No" }, { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Yes" } };
+	const SDL_MessageBoxData box = { SDL_MESSAGEBOX_INFORMATION, nullptr, "New update!", text.c_str(), 2, buttons, nullptr };
+	int pressed = 0;
+	return SDL_ShowMessageBox(&box, &pressed) && pressed == 1;
+}
+#endif
+
+#ifdef _WIN32
 static bool Writable(const std::wstring & path) {
 	HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
 	if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
@@ -907,8 +950,224 @@ static bool Update() {
 	CloseHandle(pi.hProcess);
 	return true;
 }
+#elif !defined(__ANDROID__)
+// macOS and Linux: the release is a .tar.gz of a Jet2 folder (tools/package.py), fetched by the system's curl (wget
+// where there is none) and unpacked by its tar into .update, beside the launcher; what is in it then takes the place
+// of what is here, file by file, Jet2.app whole. A program that runs can be replaced: it keeps the file it was started
+// from. Nothing here is touched before the whole release is unpacked, and it is the one GitHub says (its SHA-256).
+
+// A program of the system's, by its words; waiting is called as it runs. What it ended with: 127 where there is none
+static int RunTool(std::vector<std::string> words, const std::function<void()> & waiting = nullptr) {
+	std::vector<char *> argv;
+	for (std::string & word : words) argv.push_back(word.data());
+	argv.push_back(nullptr);
+	posix_spawn_file_actions_t actions;
+	posix_spawn_file_actions_init(&actions);
+	posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+	posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+	pid_t pid;
+	int error = posix_spawnp(&pid, argv[0], &actions, nullptr, argv.data(), environ);
+	posix_spawn_file_actions_destroy(&actions);
+	if (error) return 127;
+	for (int status = 0;;) {
+		pid_t ended = waitpid(pid, &status, waiting ? WNOHANG : 0);
+		if (ended == pid) return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+		if (ended < 0 && errno != EINTR) return -1;
+		if (waiting) waiting(), SDL_Delay(30);
+	}
+}
+
+// url's body as the file path, in no more than the seconds given
+static bool Download(const std::string & url, const std::string & path, int seconds, const std::function<void()> & waiting = nullptr) {
+	const char * const agent = "Jet2 launcher/" JET2_VERSION;
+	int code = RunTool({ "curl", "-fsSL", "--connect-timeout", "8", "--max-time", std::to_string(seconds), "-A", agent, "-o", path, url }, waiting);
+	if (code == 127) code = RunTool({ "wget", "-q", "-T", "8", "-t", "1", "-U", agent, "-O", path, url }, waiting);
+	if (code) unlink(path.c_str());
+	return code == 0;
+}
+
+static std::string Sha256Of(const std::string & path) {
+	FILE * f = fopen(path.c_str(), "rb");
+	if (!f) return {};
+	apk::Sha256 sum;
+	std::vector<char> buffer(1 << 16);
+	for (size_t n; (n = fread(buffer.data(), 1, buffer.size(), f)); ) sum.Add(buffer.data(), n);
+	fclose(f);
+	std::string text;
+	char two[3];
+	for (uint8_t byte : sum.End()) snprintf(two, sizeof two, "%02x", byte), text += two;
+	return text;
+}
+
+// A small window that says an update is on its way, with how much of it is here
+struct UpdateNote {
+	SDL_Window * window;
+	SDL_Renderer * renderer = nullptr;
+	explicit UpdateNote(const std::string & title) {
+		window = SDL_CreateWindow(title.c_str(), 420, 76, 0);
+		if (window) renderer = SDL_CreateRenderer(window, nullptr);
+		if (window) SetWindowIcon(window);
+		Show(0);
+	}
+	void Show(float part) {
+		SDL_PumpEvents();
+		if (!renderer) return;
+		SDL_SetRenderDrawColor(renderer, 0x1B, 0x10, 0x30, 255);
+		SDL_RenderClear(renderer);
+		SDL_FRect whole = { 24, 30, 372, 16 }, done = { 24, 30, 372 * (std::min)((std::max)(part, 0.0f), 1.0f), 16 };
+		SDL_SetRenderDrawColor(renderer, 0x2A, 0x17, 0x46, 255);
+		SDL_RenderFillRect(renderer, &whole);
+		SDL_SetRenderDrawColor(renderer, 0xFF, 0x4F, 0xC3, 255);
+		SDL_RenderFillRect(renderer, &done);
+		SDL_RenderPresent(renderer);
+	}
+	~UpdateNote() {
+		if (renderer) SDL_DestroyRenderer(renderer);
+		if (window) SDL_DestroyWindow(window);
+		SDL_PumpEvents();
+		SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);   // (a click on its close box is not the launcher's)
+	}
+};
+
+// from in the place of to: a folder's files one by one, into the folder that is there (hd, mods, whatever the player
+// added to them kept); a file, or Jet2.app, whole, what was there put in old
+static bool PutInPlace(const fs::path & from, const fs::path & to, const fs::path & old) {
+	std::error_code error;
+	if (fs::is_directory(from, error) && from.extension() != ".app") {
+		fs::create_directories(to, error);
+		if (error) return false;
+		std::vector<fs::path> inside;
+		for (auto & entry : fs::directory_iterator(from, error)) inside.push_back(entry.path());
+		for (const fs::path & each : inside)
+			if (!PutInPlace(each, to / each.filename(), old / each.filename())) return false;
+		return !error;
+	}
+	bool had = fs::exists(fs::symlink_status(to, error));
+	if (had) {
+		fs::create_directories(old.parent_path(), error);
+		fs::rename(to, old, error);
+		if (error) return false;
+	}
+	fs::rename(from, to, error);
+	if (!error) return true;
+	if (had) fs::rename(old, to, error);
+	return false;
+}
+
+// true when an update was installed and the new launcher started (this one should exit)
+static bool Update() {
+	// (a pre-release never updates itself, as on Windows)
+	if (strchr(JET2_VERSION, '-')) return false;
+	std::string root = Narrow(s_folder), exe = HostRealExecutable();
+#ifdef __APPLE__
+	// only as Jet2.app's launcher, where a release has it: the build's own, in the repository, is not a release
+	const char * const ending = "-macos.tar.gz", * const program = "Jet2.app/Contents/MacOS/launcher";
 #else
-static bool Update() { return false; }   // (a release of the other systems is unpacked by the player)
+	const char * const ending = "-linux.tar.gz", * const program = "launcher";
+#endif
+	std::error_code error;
+	if (!fs::equivalent(exe, root + program, error) || access(root.c_str(), W_OK)) return false;
+	fs::path work = fs::path(root) / ".update";
+	fs::remove_all(work, error);   // (what an update cut short left)
+	fs::create_directories(work, error);
+	if (error) return false;
+	struct Tidy { fs::path work; ~Tidy() { std::error_code e; fs::remove_all(work, e); } } tidy{ work };
+
+	std::string json = (work / "latest.json").string(), text;
+	if (!Download(LATEST, json, 12)) return false;
+	if (FILE * f = fopen(json.c_str(), "rb")) {
+		char buffer[4096];
+		for (size_t n; (n = fread(buffer, 1, sizeof buffer, f)); ) text.append(buffer, n);
+		fclose(f);
+	}
+	std::string tag = NewerTag(text);
+	Asset asset = FindAsset(text, ending);
+	if (tag.empty() || asset.url.empty() || !AskUpdate(tag)) return false;
+
+	bool ok;
+	{
+		UpdateNote note("Updating Jet2 to " + tag + "...");
+		std::string archive = (work / "release.tar.gz").string();
+		ok = Download(asset.url, archive, 1800, [&] {
+			std::error_code e;
+			auto here = fs::file_size(archive, e);
+			note.Show(e || asset.size <= 0 ? 0 : (float)here / asset.size);
+		});
+		note.Show(1);
+		ok = ok && (asset.digest.empty() || Sha256Of(archive) == asset.digest.substr(7));
+		ok = ok && RunTool({ "tar", "-xzf", archive, "-C", work.string() }, [&] { note.Show(1); }) == 0;
+		fs::path from = work / "Jet2";
+		ok = ok && fs::exists(from / program, error);
+		if (ok) {
+			// the folders first, the programs last: one that cannot be put leaves this version to start
+			std::vector<fs::path> folders, files;
+			for (auto & entry : fs::directory_iterator(from, error))
+				(entry.is_directory(error) && entry.path().extension() != ".app" ? folders : files).push_back(entry.path());
+			folders.insert(folders.end(), files.begin(), files.end());
+			for (const fs::path & each : folders)
+				ok = ok && PutInPlace(each, fs::path(root) / each.filename(), work / "old" / each.filename());
+		}
+	}
+	if (!ok) {
+		MessageBoxW(nullptr, L"The update could not be installed; starting this version.", L"Jet2", MB_ICONWARNING);
+		return false;
+	}
+#ifdef __APPLE__
+	return RunTool({ "/usr/bin/open", "-n", root + "Jet2.app" }) == 0;
+#else
+	std::string launcher = root + program;
+	if (chdir(root.c_str())) {}
+	char * argv[] = { launcher.data(), nullptr };
+	pid_t pid;
+	return posix_spawn(&pid, launcher.c_str(), nullptr, nullptr, argv, environ) == 0;
+#endif
+}
+#else
+// Android: the release is the app itself (Jet2-vV-android.apk), which the launcher's activity fetches and hands to the
+// system to install over this one (LauncherActivity.java's update); the system asks the player, and the app ends as it
+// is replaced. An app the desktop launcher made, with the player's game in it, is signed with the player's own key
+// (launch/apk.h), which no release is: it is made again there, and here the player is only told.
+static jvalue CallActivity(const char * method, const char * signature, const std::string * word = nullptr, const std::string * second = nullptr, jlong number = 0) {
+	JNIEnv * env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+	jobject activity = (jobject)SDL_GetAndroidActivity();
+	jclass type = env->GetObjectClass(activity);
+	jmethodID id = env->GetMethodID(type, method, signature);
+	jstring a = word ? env->NewStringUTF(word->c_str()) : nullptr, b = second ? env->NewStringUTF(second->c_str()) : nullptr;
+	jvalue result = {};
+	char returns = strrchr(signature, ')')[1];
+	if (returns == 'Z') result.z = second ? env->CallBooleanMethod(activity, id, a, b, number) : env->CallBooleanMethod(activity, id);
+	else result.l = env->CallObjectMethod(activity, id, a);
+	if (env->ExceptionCheck()) env->ExceptionClear(), result = {};
+	if (a) env->DeleteLocalRef(a);
+	if (b) env->DeleteLocalRef(b);
+	env->DeleteLocalRef(type);
+	env->DeleteLocalRef(activity);
+	return result;
+}
+
+// (never true: the launcher goes on as the system asks the player, and ends when the app is replaced)
+static bool Update() {
+	if (strchr(JET2_VERSION, '-')) return false;
+	std::string address = LATEST, text;
+	if (jstring answer = (jstring)CallActivity("fetch", "(Ljava/lang/String;)Ljava/lang/String;", &address).l) {
+		JNIEnv * env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+		const char * chars = env->GetStringUTFChars(answer, nullptr);
+		if (chars) text = chars, env->ReleaseStringUTFChars(answer, chars);
+		env->DeleteLocalRef(answer);
+	}
+	std::string tag = NewerTag(text);
+	Asset asset = FindAsset(text, "-android.apk");
+	if (tag.empty() || asset.url.empty()) return false;
+	if (CallActivity("packedGame", "()Z").z) {
+		MessageBoxW(nullptr, Wide(("Jet2 " + tag + " is out (you have v" JET2_VERSION ").\n\nThis app was made with your game in it: update Jet2 on your "
+		            "computer, press Make Android App there and install the app it makes.").c_str()).c_str(), L"New update!", MB_ICONINFORMATION);
+		return false;
+	}
+	if (!AskUpdate(tag)) return false;
+	if (!CallActivity("update", "(Ljava/lang/String;Ljava/lang/String;J)Z", &asset.url, &tag, (jlong)asset.size).z)
+		MessageBoxW(nullptr, L"The update could not be installed; starting this version.", L"Jet2", MB_ICONWARNING);
+	return false;
+}
 #endif
 
 // The window. It looks like the game's load and save screen: a yellow and orange ground, black bars with white text,
@@ -2459,6 +2718,7 @@ int main(int, char **) {
 	}
 #endif
 	bool shooting = GetEnvironmentVariableW(L"JSRF_LAUNCHER_SHOT", nullptr, 0) != 0;
+	if (!shooting && Update()) return 0;
 	if (!LoadFont()) {
 		MessageBoxW(nullptr, L"The hd folder is not beside the launcher. Unpack the whole release again.", L"Jet Set Radio Future", MB_ICONERROR);
 		return 1;
