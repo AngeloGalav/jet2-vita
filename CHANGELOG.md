@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.9.17 (2026-12-20)
+
+- **Online races and Tagger's Tag are one shared game now.** Everyone's game plays the same race, tick for tick, 120 times a second, with rollback: what you hit, and what hits you, is the same on every screen. Up to ten can race, at any frame rate from 60 to 480.
+- **Online races:** under four racers, CPU racers fill the line. They are racers like any other: you can bump them and hit them with items.
+- **Online Tagger's Tag** is played in the stage's own copy: nobody else is in it, there are no walkers or cars, and the cans are yours alone.
+- **Online races:** Dogenzaka Hill and Kibogaoka Hill are three laps, and Kibogaoka Hill and Sky Dinosaurian Square have the story's cans.
+- **Controllers** are read the same way on every system (SDL 3), the Steam Controller too.
+- **Online:** the chat scrolls back with the mouse wheel or up and down while you type.
+- DLSS and MetalFX are gone. macOS needs macOS 26.
+- This version and the ones before it cannot play online together: update to play.
+
 ## v0.9.16 (2026-12-20)
 
 - **Play on more than one device.** **Link** in the launcher: **Get a Code** on one device, type it on the other. Your story's saves and your online player are then the same on both, by themselves.
