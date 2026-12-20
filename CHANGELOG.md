@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.9.15 (2026-12-19)
+
+- **Android: touch controls made for the game.** Your left thumb only steers. Everything you do while skating is under your right thumb, around Jump: Boost, the two tricks, **Spray**, **Shuffle** and **Cam** (center camera). You can now shuffle while skating. The D-pad, free camera, next song, Back, Chat and Start are along the top.
+- **Hide the HUD on a controller:** the right bumper does what **H** does, and Android has a **HUD** button. Set your own button under **Hide HUD** on the launcher's Controls page.
+- The launcher's Controls page calls Slide **Shuffle**, as the game does.
+
 ## v0.9.14 (2026-12-19)
 
 - **Online:** the Garage has only players in it: the gang no longer stands about.
