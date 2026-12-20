@@ -116,7 +116,8 @@ enum { ITEM_TAKEN = 1, ITEM_BLAST, ITEM_MINE, ITEM_TAGGED, ITEM_BUY, ITEM_RAM, I
 // health, a box of the versus games' items), b how many (DROP_MOST at the most), and with DROP_ROUND each game throws
 // them from where its own player is. A bomb goes off at the one it is for and a mine is laid at the place, as a
 // race's; a slap knocks them down as a boost dash does; a power is ten seconds of b (the versus items' invincibility,
-// or invisibility); a fill is all the cans and health they can have; a move puts them at the place.
+// or invisibility); a fill is all the cans and health they can have; a move puts them at the place,
+// in the stage they are in (b 0) or in another of the world (b: 1 and its mission), where their game takes them.
 enum { ADMIN_DROP = 0, ADMIN_BOMB = 8, ADMIN_MINE, ADMIN_SLAP, ADMIN_POWER, ADMIN_FILL, ADMIN_MOVE };
 enum { DROP_CAN = 0, DROP_CANS = 1, DROP_HEALTH = 2, DROP_BOX = 5, DROP_MOST = 20, DROP_ROUND = 0x80 };
 enum { POWER_INVINCIBLE, POWER_INVISIBLE };
@@ -440,6 +441,21 @@ inline int RaceOfMission(int mission) {   // by the mission's number in chapter 
 		if (RACES[i].mission == mission) return i;
 	return -1;
 }
+// The stages of the world, by the mission of each that a player comes into it by and the word the chat takes for it:
+// the Garage, the story's own and the versus game's three parks. /go takes a player to one, where the game
+// begins there (the game's own: host/online.cpp); a Tagger's Tag is played in any but the Garage (WORLD_STAGE_FIRST on)
+struct WorldStage { int mission; const char * word, * name; };
+const WorldStage WORLD_STAGE[] = {
+	{ 0, "garage", "the Garage" },
+	{ 10, "shibuya", "Shibuya Terminal" }, { 15, "chuo", "Chuo Street" }, { 20, "dogenzaka", "Dogenzaka Hill" },
+	{ 25, "hikage", "Hikage Street" }, { 30, "rokkaku", "Rokkaku-dai Heights" }, { 35, "sewage", "the Sewage Facility" },
+	{ 40, "kibogaoka", "Kibogaoka Hill" }, { 45, "bottom", "the bottom point of the Sewage Facility" },
+	{ 50, "fortified", "the fortified residential zone" }, { 55, "99th", "99th Street" },
+	{ 60, "dino", "Sky Dinosaurian Square" }, { 65, "expo", "the Rokkaku Expo Stadium site" }, { 70, "highway", "Highway Zero" },
+	{ 75, "skyscraper", "the skyscraper district" },
+	{ 81, "showa", "Showa Park" }, { 84, "raden", "Raden Park" }, { 86, "tsuzura", "Tsuzura Park" },   // (the versus game's)
+};
+const int WORLD_STAGES = sizeof WORLD_STAGE / sizeof *WORLD_STAGE, WORLD_STAGE_FIRST = 1;
 // A Tagger's Tag (/tag) is the versus game's, played in any stage of the world, the one its starter is in: whoever
 // joined comes there, and each has a tag on their back for the others to spray. A back has as many frames of paint
 // to take as its character has in the versus game, whoever sprays it (the server keeps the count: ITEM_TAGGED), and

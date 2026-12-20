@@ -82,16 +82,39 @@ static CPlayer * PlayerOfState(eACTID stateID) {
 extern "C" int HostNetGhostIsBot(int index);
 // The other player in this place who is nearest a point and within a distance of it (bots: of the bots alone), or -1
 static int s_place = -1;
+static const float HIDDEN = 100000.0f;   // how far under where they stand a spectator is said to be
+BOOL NetRaceWatching();                                // Mission/NetRace.cpp: this player is a spectator of an event
+BOOL NetRaceWatchView(D3DVECTOR * at, int * angleY);   // and where the player they watch is
 int NetGhostNear(const D3DVECTOR * at, float within, BOOL bots) {
 	int found = -1;
 	float least = within * within;
 	for (int i = 0; i < 28 && s_place >= 0; i++) {
 		NetGhostState other;
-		if (!HostNetGhostGet(i, &other) || other.place != s_place || (bots && !HostNetGhostIsBot(i))) continue;
+		if (!HostNetGhostGet(i, &other) || other.place != s_place || (bots && !HostNetGhostIsBot(i)) || other.position[1] < -HIDDEN / 2) continue;
 		float dx = other.position[0] - at->x, dy = other.position[1] - at->y, dz = other.position[2] - at->z, d = dx * dx + dy * dy + dz * dz;
 		if (d < least) least = d, found = i;
 	}
 	return found;
+}
+
+// Where another player of this place is, as their game last said: for the pause screen's map (Menu/PauseMapItems.cpp).
+// FALSE: nobody is that one, or they are elsewhere
+BOOL NetGhostWhere(int index, D3DVECTOR * at) {
+	NetGhostState other;
+	if (!HostInStory() || s_place < 0 || index < 0 || index >= GHOSTS || !HostNetGhostGet(index, &other) || other.place != s_place) return FALSE;
+	if (other.position[1] < -HIDDEN / 2) return FALSE;   // (a spectator)
+	at->x = other.position[0], at->y = other.position[1], at->z = other.position[2];
+	return TRUE;
+}
+
+// Where another player of this place is shown, and which way they face: for a spectator's camera (Mission/NetRace.cpp)
+BOOL NetGhostPlace(int index, D3DVECTOR * at, int * angleY) {
+	NetGhostState other;
+	if (index < 0 || index >= GHOSTS || s_place < 0 || !HostNetGhostGet(index, &other) || other.place != s_place) return FALSE;
+	at->x = other.position[0], at->y = other.position[1], at->z = other.position[2];
+	if (s_ghosts[index].player != NULL) *at = s_ghosts[index].player->position;   // (as it is drawn)
+	*angleY = other.angles[1];
+	return TRUE;
 }
 
 BOOL NetGhostIs(const CPlayer * player) {
@@ -146,6 +169,7 @@ void NetGhostRammed(int controller) {
 }
 
 extern "C" int HostNetInEvent(void);   // host/online.cpp
+BOOL NetRaceApart();   // Mission/NetRace.cpp: on a race's line and just after, when nobody meets another's body
 
 // The stand-in's first half of a tick, in place of CPlayer::Exec0Default: its body among the collisions and, in an
 // event, its point among those a player locks on to, where it was last put. Out of an event nobody is locked on to
@@ -155,7 +179,8 @@ void NetGhostMeet(CPlayer * player) {
 		if (g.player != player) continue;
 		CPlayer * me = PlayerOfState(eACTID_SOMEPLAYERSTATE_MIN);
 		RegisteredPoint * point = g_pointRegistry.FindPoint(player->ownLockOnPoint);
-		BOOL body = me != NULL && g.state.contact >= 1 && g.state.contact <= 4;
+		// (a bot has no body for a player to meet, in the world or in a race: it is not pushed, and pushes nobody)
+		BOOL body = me != NULL && g.state.contact >= 1 && g.state.contact <= 4 && !NetRaceApart() && !HostNetGhostIsBot(i);
 		if (point != NULL) {
 			point->team = -1;   // of no team: a boost locks on to it, which it does not to a point of the player's own
 			point->position = player->position;
@@ -292,6 +317,20 @@ static void Nameplate(int i, const D3DVECTOR & position) {
 	x = screen[0] - TextStringWidth(NAME_SCALE, number) * 0.5f, y -= 13.0f;
 	drawText(x + 1.0f, y + 1.0f, 1.1f, (a * 0xA0 / 255) << 24, NAME_SCALE, NAME_SCALE, number);
 	drawText(x, y, 1.1f, a << 24 | 0xFFFFFF, NAME_SCALE, NAME_SCALE, number);
+}
+
+// Another player's name over their dot on the pause screen's map (Menu/PauseMapItems.cpp), which is at the origin
+// of the matrix that is set: in their gang's colour, as over their head
+void NetGhostMapName(int i) {
+	char name[32];
+	if (!HostNetGhostName(i, name, sizeof name)) return;
+	float zero[3] = { 0.0f, 0.0f, 0.0f }, screen[2];
+	D3DVECTOR view;
+	TransformVertex(&view.x, zero);
+	g_pMGameGLInterface->projectHomogeneous(screen, &view);
+	float x = screen[0] - TextStringWidth(NAME_SCALE, name) * 0.5f, y = screen[1] - 22.0f;
+	drawText(x + 1.0f, y + 1.0f, 1.1f, 0xA0000000, NAME_SCALE, NAME_SCALE, name);
+	drawText(x, y, 1.1f, 0xFF000000 | HostGangColour(HostNetGhostGang(i)), NAME_SCALE, NAME_SCALE, name);
 }
 
 void NetGhostNameplate(CPlayer * player) {
@@ -516,7 +555,17 @@ void NetGhostsTick() {
 			}
 		}
 	}
-	HostNetGhostSend(&mine);
+	// (a spectator is in the event's place, to be told of it, and nowhere anyone sees: far under the stage. And the
+	// players nearest the one they watch are the ones shown whole)
+	if (NetRaceWatching()) {
+		NetGhostState hidden = mine;
+		hidden.position[1] -= HIDDEN;
+		hidden.contact = 0;
+		HostNetGhostSend(&hidden);
+		D3DVECTOR at;
+		int angle;
+		if (NetRaceWatchView(&at, &angle)) mine.position[0] = at.x, mine.position[1] = at.y, mine.position[2] = at.z;
+	} else HostNetGhostSend(&mine);
 	static const char * heights = getenv("JSRF_TEST_HEIGHT");   // (a test: how high this player is, each second)
 	if (heights && me && me->frameCounter % 17 == 0 && g_tick60) HostLog("test: height %.1f", me->position.y);
 
@@ -541,7 +590,7 @@ void NetGhostsTick() {
 		Ghost & g = s_ghosts[i];
 		NetGhostState theirs;
 		if (g.holder && !Alive(g)) Remove(g);
-		BOOL here = me && HostNetGhostGet(i, &theirs) && theirs.place == mine.place;
+		BOOL here = me && HostNetGhostGet(i, &theirs) && theirs.place == mine.place && theirs.position[1] > -HIDDEN / 2;   // (not a spectator)
 		BOOL bot = here && HostNetGhostIsBot(i);
 		// another character at most every few seconds: each change reads files and makes a player
 		if (g.holder && here && !bot && g.character != theirs.character && ++g.changing < 600) theirs.character = g.character;
@@ -674,16 +723,13 @@ void NetRivalsTick(BOOL held, unsigned elapsed, int grid) {
 				if (g_lpActMan->ActionIDAvail((eACTID)(slot + eACTID_SOMEPLAYERSTATE_MIN))
 				    && g_lpActMan->GetGlobal((eGLOBAL)(slot + eGLOBAL_SOMEPERPLAYERALLOCATEDMEMBER)) == 0) break;
 			if (slot == 0x20) continue;
-			// on the line beside the players; one that another game had before this one, where it was
+			// on the line with the players, in the four places it has (more than four are one inside another, as the
+			// players are: NetRaceApart); one that another game had before this one, where it was
 			UINT places = mission->layout->coordinates.count < 4 ? mission->layout->coordinates.count : 4;
 			const Coordinates & place = ((Coordinates *)mission->layout->coordinates.offset.p)[(UINT)(grid + 1 + i) % places];
 			memset(&rival.record, 0, sizeof rival.record);
 			rival.record.state = 4;
 			rival.record.startPosMaybe = place.startPos;
-			// (the line has four places: those after the first four stand in rows behind it)
-			float turn = place.startAngles[1] * 3.14159265f / 32768.0f, back = 14.0f * (float)((UINT)(1 + i) / places);
-			rival.record.startPosMaybe.x -= sinf(turn) * back;
-			rival.record.startPosMaybe.z -= cosf(turn) * back;
 			rival.record.startAngleX = (DWORD)place.startAngles[0];
 			rival.record.startAngleMaybe = (DWORD)place.startAngles[1];
 			rival.record.startAngleZ = (DWORD)place.startAngles[2];
@@ -727,8 +773,8 @@ void NetRivalsTick(BOOL held, unsigned elapsed, int grid) {
 		}
 		if (held) input->setSomeFieldToOne();
 		// The game's own racers boost without cans (CPlayer::cansGreaterOrEqual) once someone of another team has been
-		// in front of them for five seconds (lockOnFrames). On the disc's line of four nobody is; here they stand in
-		// rows through the whole count, and every row but the first boosted as the race began. The count is not theirs.
+		// in front of them for five seconds (lockOnFrames). On the disc's line of four nobody is; here the line is
+		// full through a long count, and they boosted as the race began. The count is not theirs.
 		if (held) player->lockOnFrames = 0;
 		if (rival.taken) {   // as far as it had come
 			rival.taken = FALSE;

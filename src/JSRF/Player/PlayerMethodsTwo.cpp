@@ -1430,6 +1430,7 @@ void CPlayer::UpdateTalkTrigger(int talkFlag_MAYBE) {
 }
 
 void NetGhostBody(CPlayer * player, int kind);   // NetGhost.cpp
+BOOL NetRaceApart();   // Mission/NetRace.cpp
 
 // Address: 0x0008A530
 // Status: matching
@@ -1470,6 +1471,9 @@ void CPlayer::SetupSphereQuery() {
 	}
 	this->sphereQuery.mask1 |= 0x200000;
 	this->sphereQuery.mask2 |= 0x400000;
+	// port: on the line of a race of the online world and for its first five seconds nobody meets another's body
+	// (the racers begin one inside another): this one looks for none
+	if (NetRaceApart()) this->sphereQuery.mask2 &= ~1u;
 	PushMatrix();
 	SetTranslateTransformedCoord(&this->position.x);
 	RotateX(this->someAngleYZ);

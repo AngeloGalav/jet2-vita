@@ -1319,9 +1319,11 @@ void CPlayer::DrawPlayer(unsigned phase) {
 
 // Address: 0x00082770
 // Status: matching
+BOOL NetRaceWatching();   // port: Mission/NetRace.cpp
 void CPlayer::DrawListDefault(unsigned phase) {
 	if (this->movementState != MOVESTATE_EVENT || NetGhostIs(this)) {
-		this->DrawPlayer(phase);
+		// port: a spectator of an event of the online world is not there to be seen, in their own game either
+		if (NetGhostIs(this) || this->controllerIndex != 0 || !NetRaceWatching()) this->DrawPlayer(phase);
 		if (phase == 5 && NetGhostIs(this)) NetGhostNameplate(this);   // port: the other player's name over them
 	}
 	if (phase == 5) NetGhostPlainModels(this);   // port: the other players shown as plain models

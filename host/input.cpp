@@ -559,6 +559,14 @@ static void FreeCamInput(const XPad & pad) {
 
 extern "C" int HostFreeCam(void) { return s_freeCam; }
 
+// A click of the mouse's left button, once for each: a spectator's next player (src/JSRF/Mission/NetRace.cpp)
+extern "C" int HostMouseClicked(void) {
+	static bool was;
+	bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0, click = down && !was;
+	was = down;
+	return click;
+}
+
 // The camera's tick: a press just made is taken
 extern "C" void HostFreeCamTake(void) {
 	if (s_freeCamAsked && GetTickCount64() - s_freeCamAsked < 150) {

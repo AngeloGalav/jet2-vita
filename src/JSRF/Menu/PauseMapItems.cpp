@@ -146,6 +146,8 @@ void CPauseMap::DrawMapItems() {
 // the pins of the mission, the other players and then the first player, who is drawn turned.
 // Phase 7 sets the draw order key. The original rounds the fade to 0..255 and drops the result.
 BOOL PauseSettingsOpen();   // port: Menu/PauseSettings.cpp
+BOOL NetGhostWhere(int index, D3DVECTOR * at);   // port: Player/NetGhost.cpp
+void NetGhostMapName(int index);
 
 void CPauseMap::DrawListCoveredPause(unsigned phase) {
 	if (PauseSettingsOpen()) return;   // port: the settings take the screen
@@ -232,6 +234,21 @@ void CPauseMap::DrawListCoveredPause(unsigned phase) {
 				}
 				PopMatrix();
 			}
+		}
+		// port: the other players of the online world who are in this stage, where they are now, as the versus
+		// game's other players are shown
+		for (int i = 0; i < 28; i++) {
+			D3DVECTOR at;
+			if (!NetGhostWhere(i, &at)) continue;
+			PushMatrix();
+			position[0] = at.x * 0.01f;
+			position[1] = at.y * 0.01f;
+			position[2] = at.z * 0.01f;
+			SetTranslateTransformedCoord(position);
+			NetGhostMapName(i);   // their name over it
+			Scale(this->scale, this->scale, this->scale);
+			if (this->sprites[7] != NULL) this->sprites[7]->Draw(NULL, 0.0f);
+			PopMatrix();
 		}
 		for (int i = 0; i < owner->playerCount; i++) {
 			if (owner->players[i].charId == (int)g_lpActMan->GetGlobal(eGLOBAL_CHARID_P1)) {

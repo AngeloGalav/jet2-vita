@@ -142,6 +142,39 @@ void PlayerCamera::Exec1Default() {
 extern "C" int HostFreeCam(void);
 extern "C" void HostFreeCamTake(void);
 extern "C" int HostMouseTurn(int pad, int * yaw, int * pitch);
+
+// Port: a spectator's camera (the online world's /spectate: Mission/NetRace.cpp). The view is behind the player
+// watched, turning as they turn; the right stick or the mouse looks round them. The free camera flies from it as from
+// any view.
+BOOL NetRaceWatchView(D3DVECTOR * at, int * angleY);
+static void WatchCamera(PlayerCamera * camera) {
+	static bool on;
+	static int yaw, round, pitch;
+	D3DVECTOR at;
+	int angle;
+	if (!NetRaceWatchView(&at, &angle)) {
+		on = false;
+		return;
+	}
+	if (!on) on = true, yaw = angle, round = 0, pitch = 0x440;
+	const Inputs & in = g_inputs[g_activeController_MAYBE < 4 ? g_activeController_MAYBE : 0];
+	auto dead = [](float v) { return v > -0.2f && v < 0.2f ? 0.0f : v; };
+	int mouseYaw = 0, mousePitch = 0;
+	HostMouseTurn(0, &mouseYaw, &mousePitch);
+	yaw += (int)((float)(short)(angle - yaw) * 0.06f * g_tickStep);
+	round += (int)(dead(in.rStickX2) * 0x1C0 * g_tickStep) + mouseYaw;
+	pitch += (int)(dead(in.rStickY1) * 0x120 * g_tickStep) + mousePitch;
+	if (pitch > 0x3000) pitch = 0x3000;
+	if (pitch < -0x1000) pitch = -0x1000;
+	int turn = yaw + round;
+	D3DVECTOR ahead = { Sin(turn) * Cos(pitch), -Sin(pitch), Cos(turn) * Cos(pitch) };
+	at.y += 14.0f;   // (the game's own view of a player, as PlaceBehindPlayer has it: 38 behind them and 4 above this)
+	camera->cameraPosition[0] = at.x - ahead.x * 38.2f, camera->cameraPosition[1] = at.y - ahead.y * 38.2f, camera->cameraPosition[2] = at.z - ahead.z * 38.2f;
+	camera->cameraTarget[0] = at.x, camera->cameraTarget[1] = at.y, camera->cameraTarget[2] = at.z;
+	camera->viewYaw = turn;
+	camera->eyeDistance = 38.2f;
+}
+
 static void FreeCamera(PlayerCamera * camera) {
 	static bool on;
 	static D3DVECTOR eye;
@@ -150,6 +183,7 @@ static void FreeCamera(PlayerCamera * camera) {
 	HostFreeCamTake();
 	if (!HostFreeCam()) {
 		on = false;
+		WatchCamera(camera);
 		return;
 	}
 	if (!on) {

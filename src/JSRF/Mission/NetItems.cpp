@@ -26,6 +26,8 @@ powers, cans and health, a move to a place (Admin, below). */
 enum { TAKEN = 1, BLAST, MINE, RAM = 6, ADMIN };   // netwire.h's
 enum { ADMIN_DROP = 0, ADMIN_BOMB = 8, ADMIN_MINE, ADMIN_SLAP, ADMIN_POWER, ADMIN_FILL, ADMIN_MOVE, DROP_MOST = 20, DROP_ROUND = 0x80 };
 extern "C" int HostPlayerPlace(const float * at, int angleY);   // Player/CPlayer.cpp
+void NetRaceMove(int stage, const float at[3]);   // NetRace.cpp
+BOOL NetRaceWatching();
 extern "C" void HostNetItemTaken(int list, int item);   // host/online.cpp, as the rest
 extern "C" void HostNetItemAt(int kind, const float at[3], int ghost);
 extern "C" int  HostNetItemNext(int * a, int * b, float at[3], int * mine);
@@ -54,6 +56,7 @@ static void Keep(CProjectile * projectile) {
 void NetItemTaken(PickupList * list, UINT item) {
 	CMission * mission = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
 	if (mission == NULL || mission->pickupListsAllocated == NULL || !NetDoorsInWorld()) return;   // (the cans of any stage)
+	if (NetRaceWatching()) return;   // (a spectator takes nothing from anyone)
 	for (UINT i = 0; i < mission->layout->pickupLists.count; i++)
 		if ((int)mission->pickupListsAllocated[i] > 0 && g_lpActMan->GetAction((eACTID)mission->pickupListsAllocated[i]) == list) {
 			HostNetItemTaken((int)i, (int)item);
@@ -182,8 +185,9 @@ static void Admin(CMission * mission, CPlayer * me, int what, int b, const float
 		break;
 	case ADMIN_MOVE:
 		if (!mine || me != (CPlayer *)g_lpActMan->GetAction(eACTID_PLAYER_MIN)) break;
-		HostPlayerPlace(at, (int)me->angleY);
-		HostLog("items: an admin moved this player to %.0f %.0f %.0f", at[0], at[1], at[2]);
+		if (b != 0) NetRaceMove(b - 1, at);   // in another stage of the world: the game goes there first (NetRace.cpp)
+		else HostPlayerPlace(at, (int)me->angleY);
+		HostLog("items: an admin moved this player to %.0f %.0f %.0f%s", at[0], at[1], at[2], b != 0 ? " of another stage" : "");
 		break;
 	}
 }

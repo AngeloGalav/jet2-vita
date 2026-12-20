@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.9.13 (2026-12-19)
+
+- **Online: /go STAGE** takes you to a stage of the world (`/go` lists them).
+- **Online: /spectate** watches the event that is on, from behind its leader. A click or A is the next player, the free camera flies from there, and `/spectate` again takes you back.
+- **Online:** nobody has a game over. With no health left you come back at the nearest start of the stage; in an event you are out of it.
+- **Online:** you begin an event with all your health, no item and a fresh tag on your back.
+- **Online:** a race begins from the track's own four places, shared when there are more racers, and nobody bumps into anyone until five seconds in. Bots are never in your way.
+- **Online: Tagger's Tag** shows what your own tag has left, all the stage's cans are there when it begins, and a can taken is back in 15 seconds. `/tag STAGE` picks the stage; a game is ten minutes.
+- **Online:** the map shows the other players of your stage, with their names.
+- **Online:** an admin's `/goto` goes to a player in any stage. `/war` is gone: the game shows it all the time.
+
 ## v0.9.12 (2026-12-19)
 
 - **Jet2 updates itself on macOS, Linux and Android**, as it does on Windows: when a new version is out, the launcher asks, installs it and starts again. Your saves and settings are kept. This version is the last you fetch yourself.

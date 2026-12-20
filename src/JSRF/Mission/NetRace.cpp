@@ -19,6 +19,7 @@ long as it is played. The server keeps the score. */
 #include "../Hud/CTextBox.hpp"
 #include "../Player/CPlayer.hpp"
 #include "../Input/PadHost.hpp"
+#include "../Stage/CSysTagManager.hpp"
 
 enum { NONE, GATHER, TRAVEL, COUNT, PLAY, RESULTS };   // netwire.h's EventPhase
 extern "C" int  HostNetState(void);   // host/online.cpp, as the rest
@@ -36,6 +37,7 @@ extern "C" int  HostNetTrack(int mission);
 extern "C" void HostNetEventTitle(char * text, int size);
 extern "C" int  HostNetEventRacer(int index, char * name, int size, int * lap, unsigned * time);
 extern "C" void HostNetEventJoin(void);
+extern "C" void HostNetEventLeave(void);
 extern "C" void HostNetEventRun(int lap, int section, unsigned time);
 extern "C" int  HostInStory(void);             // host/start.cpp
 double HostGameSeconds();                      // host/device.cpp
@@ -44,12 +46,102 @@ float HudWindowDx(int side);   // Hud/HudEdge.hpp: how far out the window's edge
 extern void HostLog(const char * format, ...);
 float TextStringWidth(float scaleFactor, char * text);
 
-static struct { BOOL away, placing; UINT mission; float at[3]; int angle; int to; BOOL there; } s_back;   // where this player was, and where they went
+static struct { BOOL away, placing, nearest; UINT mission; float at[3]; int angle; int to; BOOL there; } s_back;   // where this player was, and where they went
 // A Tagger's Tag: how many this player put out and when the last, what their back had left, when it was last sprayed
 // and when the player last said so, and whether they are out
 static struct { int outs, left, out; double outAt, hitAt, voiceAt; } s_tag;
 static double s_go;        // the clock at the start
 static unsigned s_time;    // this player's, once done
+
+static BOOL s_quit;        // this player is out of the event that is on: they died in it
+static BOOL s_apart;       // nobody meets another's body now (NetRaceApart)
+static double s_apartAt;
+
+// Whoever joins an event has what a game of their own begins with: all their health, no item and no power of one, and
+// a back with all its paint to take (gStamina). cans: how many, or -1 for those they have
+static void Fresh(CPlayer * me, int cans) {
+	if (me->dead) return;
+	if ((cans >= 0 && me->cans != cans) || me->stamina != me->staminaMax || me->heldItem != ITEM_NONE) me->setQuantities(cans, 100, 0);
+	if (me->powerupTimer > 0) me->powerupTimer = 0, me->invincible = me->invisible = FALSE;
+	CSysTagManagerChild * tag = me->hasBackTag ? g_lpTagManager.FindTag(me->backTagId) : NULL;
+	if (tag != NULL && tag->stamina != tag->maxStamina) {
+		if (tag->stamina <= 0.0f) tag->frontTagState = (DWORD)-1, tag->rivalOwners = (DWORD)-1;
+		tag->stamina = tag->maxStamina;
+		me->gStamina = tag->stamina;
+		me->gStaminaMax_MAYBE = 1;
+	}
+}
+
+// A race's line has the four places the game's own race has. The racers past the fourth, and the game's own, begin in
+// them too, one inside another: nobody meets another's body on the line, nor for the first five seconds of the race
+// (CPlayer::SetupSphereQuery and the stand-ins' NetGhostMeet ask)
+BOOL NetRaceApart() { return s_apart && HostNetState() == 3 && HostGameSeconds() - s_apartAt < 0.5; }
+
+// The player put at the stage's place to start that is nearest a point: where one who died comes back
+static void NearestStart(const float from[3]) {
+	CMission * running = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
+	if (running == NULL || running->layout == NULL) return;
+	const Coordinates * places = (const Coordinates *)running->layout->coordinates.offset.p, * best = NULL;
+	float least = 0.0f;
+	for (UINT i = 0; i < running->layout->coordinates.count; i++) {
+		if (places[i].type == COORDTYPE_DEST) continue;   // (somewhere to skate to, not to begin at)
+		// (a place one skates in from begins outside the stage: where that ends)
+		const D3DVECTOR & at = places[i].type == COORDTYPE_STARTDEST ? places[i].endPos : places[i].startPos;
+		float dx = at.x - from[0], dy = at.y - from[1], dz = at.z - from[2], d = dx * dx + dy * dy + dz * dz;
+		if (best == NULL || d < least) best = places + i, least = d;
+	}
+	if (best == NULL) return;
+	const D3DVECTOR & at = best->type == COORDTYPE_STARTDEST ? best->endPos : best->startPos;
+	float to[3] = { at.x, at.y + 0.5f, at.z };
+	HostPlayerPlace(to, best->startAngles[1]);
+	HostLog("this player comes back at the start nearest %.0f %.0f %.0f: %.0f %.0f %.0f", from[0], from[1], from[2], at.x, at.y, at.z);
+}
+
+// An admin's move of this player (NetItems.cpp): to a place in a stage of the world, this one or another
+static struct { BOOL on; int stage; float at[3]; } s_moved;
+void NetRaceMove(int stage, const float at[3]) {
+	s_moved.on = TRUE;
+	s_moved.stage = stage;
+	memcpy(s_moved.at, at, sizeof s_moved.at);
+}
+
+// Where this player was sent, by their own /go (to where the game begins in a stage: host/online.cpp) or an admin's
+// move: the mission to go to, or -1 (NetDoorsExit, each tick of play)
+extern "C" int HostNetTeleport(void);
+int NetRaceTeleport(UINT mission, int * place) {
+	int to = HostNetTeleport();
+	BOOL moved = s_moved.on;
+	s_moved.on = FALSE;
+	CPlayer * me = (CPlayer *)g_lpActMan->GetAction(eACTID_PLAYER_MIN);
+	*place = 0;
+	if (!moved || me == NULL) return to;
+	UINT here = mission == 94 || mission == 95 || mission == 97 ? 0 : mission;   // (the Garage is one place)
+	if ((UINT)s_moved.stage == here) {
+		HostPlayerPlace(s_moved.at, (int)me->angleY);
+		return -1;
+	}
+	if (s_back.away) return -1;
+	s_back.placing = TRUE;
+	s_back.nearest = FALSE;
+	s_back.mission = (UINT)s_moved.stage;
+	memcpy(s_back.at, s_moved.at, sizeof s_back.at);
+	s_back.angle = (int)me->angleY;
+	return s_moved.stage;
+}
+
+// A spectator of the event (/spectate: host/online.cpp's HostNetSpectating): this game is in the event's place, its
+// player held where they came in, drawn nowhere and told to nobody, and the camera is on one of the event's players
+// (Event/PlayerCameraModes.cpp's WatchCamera): the first of it, and at a click or the A button the next
+extern "C" int HostNetSpectating(void);
+extern "C" int HostNetWatch(int next);
+extern "C" int HostMouseClicked(void);   // host/input.cpp
+extern "C" int HostFreeCam(void);
+extern "C" int HostNetGhostName(int index, char * text, int size);
+BOOL NetGhostPlace(int index, D3DVECTOR * at, int * angleY);   // Player/NetGhost.cpp
+static BOOL s_watching;
+static double s_watchAt;
+BOOL NetRaceWatching() { return s_watching && HostNetState() == 3 && HostGameSeconds() - s_watchAt < 0.5; }
+BOOL NetRaceWatchView(D3DVECTOR * at, int * angleY) { return NetRaceWatching() && NetGhostPlace(HostNetWatch(0), at, angleY); }
 
 static CPlayerInput * Input() { return (CPlayerInput *)g_lpActMan->GetAction(eACTID_SOMEPLAYERSTATE_MIN); }
 
@@ -127,7 +219,15 @@ static void TagTick(CPlayer * me, int phase, float left, UINT mission, int at, i
 		s_tag.outs = s_tag.out = 0;
 		s_tag.left = 1000;
 		s_tag.outAt = s_tag.hitAt = s_tag.voiceAt = 0.0;
-		me->cans = 0;   // everyone begins with none, as in a race, and finds them in the stage
+		Fresh(me, 0);   // everyone begins with no cans, as in a race, and finds them in the stage
+		// and all of the stage's are there to find: those taken before it began (a can of the world is gone for two
+		// minutes, in everyone's game) are back as the count ends
+		CMission * running = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
+		for (UINT i = 0; running != NULL && running->pickupListsAllocated != NULL && i < running->layout->pickupLists.count; i++) {
+			PickupList * list = (int)running->pickupListsAllocated[i] > 0 ? (PickupList *)g_lpActMan->GetAction((eACTID)running->pickupListsAllocated[i]) : NULL;
+			for (UINT n = 0; list != NULL && n < list->count; n++)
+				if (!list->allocatedPickups[n].visible && list->allocatedPickups[n].hideFrames > 60) list->allocatedPickups[n].hideFrames = 60;
+		}
 		// everyone who came to the stage for it comes in at its door: each goes to their own place on a ring about it
 		// as they arrive, so that nobody stands in another. And so does one who stands in another as the countdown begins.
 		static BOOL spread;
@@ -162,7 +262,7 @@ static void TagTick(CPlayer * me, int phase, float left, UINT mission, int at, i
 			s_back.at[0] = me->position.x, s_back.at[1] = me->position.y, s_back.at[2] = me->position.z;
 			s_back.angle = (int)me->angleY;
 			s_back.away = TRUE;
-			s_back.placing = FALSE;
+			s_back.placing = s_back.nearest = FALSE;
 			s_back.to = at;
 			s_back.there = TRUE;
 		}
@@ -218,7 +318,47 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 
 	if (s_back.placing && mission == s_back.mission) {
 		s_back.placing = FALSE;
-		HostPlayerPlace(s_back.at, s_back.angle);
+		if (s_back.nearest) NearestStart(s_back.at);
+		else HostPlayerPlace(s_back.at, s_back.angle);
+		s_back.nearest = FALSE;
+	}
+	// Whoever joins an event has all their health, no item and a fresh back, whatever became of them in the world
+	{
+		static BOOL was;
+		BOOL in = phase != NONE && mine >= 0;
+		if (in && !was) Fresh(me, -1);
+		was = in;
+	}
+	if (mine < 0 || phase == NONE) s_quit = FALSE;
+	// Nobody of the world has a game over (CMission::startBlockingCall). One with no health left lies there a moment,
+	// and comes into the stage again at its place to start that is nearest where they fell. In an event they are out
+	// of it: from a race's track they go back to the stage they came from, and its start nearest where they were
+	{
+		static double since, went;
+		double now = HostGameSeconds();
+		if (!me->dead) since = 0.0;
+		else if (since == 0.0) since = now;
+		if (since != 0.0 && now - went > 5.0 && ((me->movementState == MOVESTATE_DEAD && now - since > 2.5) || now - since > 6.0)) {
+			UINT to = mission;
+			float at[3] = { me->position.x, me->position.y, me->position.z };
+			if (mine >= 0 && phase >= TRAVEL && !s_quit) {
+				s_quit = TRUE;
+				HostNetEventLeave();
+				HostLog("this player died in the event, and is out of it");
+			}
+			if (s_back.away && HostNetTrack((int)mission)) to = s_back.mission, memcpy(at, s_back.at, sizeof at);
+			s_back.away = FALSE;
+			s_back.placing = s_back.nearest = TRUE;
+			s_back.mission = to;
+			memcpy(s_back.at, at, sizeof at);
+			s_back.angle = (int)me->angleY;
+			me->setQuantities(-1, 100, -1);   // (and the health the next stage's player is made with: all of it)
+			since = 0.0, went = now;
+			s_apart = FALSE;
+			*place = 0;
+			HostLog("this player has no health left: into mission %u again", to);
+			return (int)to;
+		}
 	}
 	// Nobody comes into a stage inside another player: one who finds someone where they came in, in the first
 	// seconds there and before they skated off, goes to the nearest free place on a ring about it (each begins
@@ -245,8 +385,51 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 			}
 		}
 	}
-	BOOL racing = mine >= 0 && phase >= TRAVEL;
+	{
+		BOOL watch = HostNetSpectating() && mine < 0;
+		int here = mission == 94 || mission == 95 || mission == 97 ? 0 : (int)mission;   // (the Garage is one place)
+		double now = HostGameSeconds();
+		if (watch && here != track) {
+			if (!s_back.away) {
+				s_back.mission = mission;
+				s_back.at[0] = me->position.x, s_back.at[1] = me->position.y, s_back.at[2] = me->position.z;
+				s_back.angle = (int)me->angleY;
+			}
+			s_back.away = TRUE;
+			s_back.placing = s_back.nearest = FALSE;
+			s_back.to = track;
+			s_back.there = FALSE;
+			*place = 0;
+			HostLog("spectate: to mission %d", track);
+			return track;
+		}
+		if (watch) {
+			if (!s_watching) HostLog("spectate: this player watches the event");
+			s_watching = TRUE;
+			s_watchAt = now;
+			s_apart = TRUE, s_apartAt = now;   // (and meets nobody's body)
+			if (input != NULL) input->setSomeFieldToOne();   // held: the pad is not the player's
+			static double clicked;
+			BOOL click = HostMouseClicked() || (g_inputs[0].pressedButtonMask & 4) != 0;
+			if (click && !HostFreeCam() && now - clicked > 0.2) clicked = now, HostNetWatch(1);
+			return -1;
+		}
+		if (s_watching) {   // over, or they asked to leave: back to where they were
+			s_watching = FALSE;
+			HostLog("spectate: over");
+			if (s_back.away) {
+				s_back.away = FALSE;
+				s_back.placing = TRUE;
+				s_back.nearest = FALSE;
+				*place = 0;
+				return (int)s_back.mission;
+			}
+		}
+	}
+	BOOL racing = mine >= 0 && phase >= TRAVEL && !s_quit;
 	if (!racing) s_tagHere = FALSE;
+	s_apart = racing && HostNetEventKind() == 0 && (int)mission == track && (phase <= COUNT || (phase == PLAY && HostGameSeconds() - s_go < 5.0));
+	s_apartAt = HostGameSeconds();
 	// The mode the game is in is its mission's first flag word (the HUD's parts and the markers: CMission::SetGameFlags).
 	// An event is played in the versus game's mode of its kind, with the word of that game's own missions (City Rush
 	// 20xx, Tagger's Tag 28xx); the world in its stage's, with the markers of what a player locks on to (0x40000),
@@ -259,6 +442,11 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 			BOOL here = (int)mission == track || (track == 0 && (mission == 94 || mission == 95 || mission == 97));
 			BOOL playing = racing && phase >= COUNT && here;
 			UINT want = !playing ? own | 0x40000 : HostNetEventKind() == 1 ? 0x8D640200 : 0x8DE70600;
+			// A can taken is back in two minutes in a stage of the world, as in the versus game's Tagger's Tag, where
+			// two to four play. Here any number do, each of whose games loses the can another took: in a Tagger's Tag
+			// of the world one is back in fifteen seconds (PickupList::Exec1Default, NetItems.cpp)
+			DWORD back = playing && HostNetEventKind() == 1 ? 15 : running->layout->global19FValue_MAYBE;
+			if (g_lpActMan->GetGlobal((eGLOBAL)0x19F) != back) g_lpActMan->SetGlobal((eGLOBAL)0x19F, back);
 			if (running->layout->missionFlags[0] != want) {
 				running->layout->missionFlags[0] = want;
 				if (g_lpActMan->GetGlobal(eGLOBAL_MISSIONFLAGS1) != 0) running->SetGameFlags();
@@ -277,7 +465,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 				s_back.angle = (int)me->angleY;
 			}
 			s_back.away = TRUE;
-			s_back.placing = FALSE;
+			s_back.placing = s_back.nearest = FALSE;
 			s_back.to = track;
 			s_back.there = FALSE;
 			*place = 0;
@@ -295,7 +483,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 	if (!tag && ((int)mission != track || !s_back.away)) {
 		if (racing && phase <= COUNT && (int)mission != track) {
 			s_back.away = TRUE;
-			s_back.placing = FALSE;
+			s_back.placing = s_back.nearest = FALSE;
 			s_back.mission = mission;
 			s_back.to = track;
 			s_back.there = FALSE;
@@ -314,6 +502,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 	if (!racing) {   // over, or out of it
 		s_back.away = FALSE;
 		s_back.placing = TRUE;
+		s_back.nearest = FALSE;
 		*place = 0;
 		HostLog("race: back to mission %u", s_back.mission);
 		return (int)s_back.mission;
@@ -323,7 +512,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 		s_go = HostGameSeconds() + left;
 		s_time = 0;
 		HostNetEventRun(0, 0, 0);
-		me->cans = 0;   // every racer begins with none, whatever they had where they came from
+		Fresh(me, 0);   // every racer begins with no cans, whatever they had where they came from
 		if (input != NULL) input->setSomeFieldToOne();   // held on the line: the pad is not read this tick
 	} else if (phase == PLAY && s_time == 0) {
 		static int lap = -1;
@@ -367,9 +556,30 @@ void NetRaceHud() {
 	float left;
 	if (HostNetState() != 3 || !HostInStory()) return;
 	int phase = HostNetEvent(&track, &left, &racers, &mine);
-	if (phase == NONE || (mine < 0 && phase != GATHER)) return;
+	if (phase == NONE || (mine < 0 && phase != GATHER && !NetRaceWatching())) return;
 	if (Input() == NULL || g_lpActMan->GetAction((eACTID)0x1167) != NULL) return;   // not in play; the pause screen
 	char text[160], clock[32], name[40];
+	if (NetRaceWatching()) {   // a spectator: whom they watch, and how to watch another
+		if (HostNetGhostName(HostNetWatch(0), name, sizeof name)) sprintf(text, "SPECTATING %s", name);
+		else strcpy(text, "SPECTATING");
+		Centred(392.0f, 0.7f, 0xFFFFE040, text);
+		strcpy(text, "Click or A: next player    /spectate: leave");
+		Centred(414.0f, 0.45f, 0xFFFFFFFF, text);
+		if (phase == RESULTS) {
+			strcpy(text, HostNetEventKind() == 1 ? "TAGGER'S TAG RESULTS" : "CITY RUSH RESULTS");
+			At(24.0f, 70.0f, 0.7f, 0xFFFFE040, text);
+			for (int i = 0; i < racers && i < 8; i++) {
+				int lap = 0;
+				unsigned time = 0;
+				if (!HostNetEventRacer(i, name, sizeof name, &lap, &time)) break;
+				if (time) Clock(clock, time);
+				else clock[0] = 0;
+				sprintf(text, "%d  %s  %s", i + 1, name, clock);
+				At(24.0f, 94.0f + 17.0f * (float)i, 0.55f, 0xFFFFFFFF, text);
+			}
+		}
+		return;
+	}
 	BOOL tag = HostNetEventKind() == 1;
 	if (phase == GATHER) {
 		int seconds = (int)left + 1;
@@ -413,6 +623,15 @@ void NetRaceHud() {
 			Centred(190.0f, 1.4f, YELLOW, text);
 		}
 		float y = 70.0f;
+		// what this player's own back has left (the server's count: the others' are on their backs)
+		if (phase < RESULTS && !s_tag.out) {
+			int outs = 0, mine = 1000, out = 0;
+			HostNetTagMine(&outs, &mine, &out);
+			float part = (float)mine / 1000.0f;
+			strcpy(text, "YOUR TAG");
+			At(24.0f, y, 0.5f, WHITE, text);
+			NetHudBar(24.0f + HudWindowDx(-1), y + 18.0f, 120.0f, 7.0f, part, part > 0.34f ? 0xFF40E060 : 0xFFFF5040);
+		}
 		int seconds = (int)left + 1;
 		(void)seconds;   // (the versus game shows no clock: the game is over when one is left, or after TAG_MINUTES)
 		if (phase == RESULTS) {

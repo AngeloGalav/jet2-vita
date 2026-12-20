@@ -1061,6 +1061,7 @@ void HostNetGhostSend(const GhostState * mine) {
 		place = mine->place;
 		if (Connected()) Log(place < 0 ? "this player is not in play" : "this player is in chapter %d mission %d", place / 1000, place % 1000);
 	}
+	if (Connected() && place >= 0) HostScreen("online:stage mission=%d", place % 1000);   // (a flow waits for the stage a player came to)
 	s_mine = *mine;
 	s_mine.stamp = (uint32_t)(Now() * 1000);
 	if (Connected()) TestSay();
@@ -1341,7 +1342,8 @@ int HostNetEvent(int * mission, float * left, int * racers, int * me) {
 }
 
 // Where this player starts: how many of the racers came online before them
-// (of the places the race's line has: past them the racers share one)
+// (of the places the race's line has, the four the game's own race has: past them the racers share them, one inside
+// another, and nobody meets another's body until five seconds into the race: Mission/NetRace.cpp's NetRaceApart)
 int HostNetEventGrid(void) {
 	static const char * grid = getenv("JSRF_TEST_GRID");   // (a test: the place on the line)
 	int n = 0;
@@ -1450,6 +1452,84 @@ void HostNetEventJoin(void) {
 	s_eventWishId = s_event.id;
 }
 
+// Out of an event that is on (one who died in it: Mission/NetRace.cpp)
+void HostNetEventLeave(void) {
+	if (s_event.phase < EVENT_TRAVEL || s_event.me < 0) return;
+	s_eventWish = 2;
+	s_eventWishId = s_event.id;
+}
+
+// /spectate: this player watches the event that is on, which they are not in. Their game takes them to its place, as
+// a racer's does, where nobody sees them (the others are told a place far under the stage) and the camera is on a
+// player of the event: the first of it, and the next at each click (Mission/NetRace.cpp). Again, and they are back.
+static bool s_spectate;
+static int s_watchSlot;   // the slot of the player watched; 0: the first of the event
+extern "C" int HostNetSpectating(void) {
+	if (!Connected() || s_event.phase == EVENT_NONE || s_event.me >= 0) s_spectate = false;
+	return s_spectate && s_event.phase >= EVENT_TRAVEL;
+}
+// Which of the other players is watched, by their place among the ghosts, or -1 while none of the event is here.
+// next: the one after them in the event's standing
+extern "C" int HostNetWatch(int next) {
+	auto remote = [](int slot) {
+		for (int i = 0; i < 28; i++)
+			if (s_remotes[i].slot == slot && !s_remotes[i].states.empty()) return i;
+		return -1;
+	};
+	int count = (int)s_event.racers.size(), at = -1;
+	for (int i = 0; i < count; i++)
+		if (s_event.racers[i].slot == s_watchSlot && remote(s_watchSlot) >= 0) at = i;
+	for (int n = 1; n <= count && (at < 0 || next); n++) {
+		int i = (at + n) % count;
+		if (at < 0) i = n - 1;
+		if (remote(s_event.racers[i].slot) < 0) continue;
+		at = i;
+		break;
+	}
+	if (at < 0) return -1;
+	s_watchSlot = s_event.racers[at].slot;
+	return remote(s_watchSlot);
+}
+
+// /go STAGE: this player goes to a stage of the world, where the game begins there. It is the game's own
+// to do, as a door is, and the server is not asked. The line is not said.
+static int s_teleport = -1;
+static bool Teleport(const std::string & line) {
+	size_t space = line.find(' ');
+	std::string word = line.substr(0, space), stage = space == std::string::npos ? "" : line.substr(line.find_first_not_of(' ', space) == std::string::npos ? line.size() : line.find_first_not_of(' ', space));
+	for (char & c : word) c = (char)tolower((unsigned char)c);
+	for (char & c : stage) c = (char)tolower((unsigned char)c);
+	if (word == "/spectate") {
+		if (s_spectate) s_spectate = false;   // (and back to where they were: Mission/NetRace.cpp)
+		else if (s_event.phase == EVENT_NONE) ChatShow("There is no event to watch.");
+		else if (s_event.me >= 0) ChatShow("You are in it.");
+		else {
+			s_spectate = true;
+			s_watchSlot = 0;
+			ChatShow(s_event.phase == EVENT_GATHER ? "You will watch it once it begins. /spectate again to leave." : "Spectating. /spectate again to leave.");
+		}
+		return true;
+	}
+	if (word != "/go") return false;
+	if (s_spectate) { ChatShow("Not while spectating: /spectate to leave."); return true; }
+	if (s_event.me >= 0 && s_event.phase >= EVENT_TRAVEL) { ChatShow("Not in the middle of an event."); return true; }
+	for (int i = 0; i < WORLD_STAGES; i++)
+		if (stage == WORLD_STAGE[i].word) {
+			s_teleport = WORLD_STAGE[i].mission;
+			return true;
+		}
+	std::string usage = "/go STAGE: ";
+	for (int i = 0; i < WORLD_STAGES; i++) usage += std::string(i ? ", " : "") + WORLD_STAGE[i].word;
+	ChatShow(usage);
+	return true;
+}
+// The mission of chapter 9 to go to now, once, or -1 (Mission/NetDoors.cpp)
+int HostNetTeleport(void) {
+	int to = Connected() ? s_teleport : -1;
+	s_teleport = -1;
+	return to;
+}
+
 void HostNetEventRun(int lap, int section, unsigned time) {
 	s_eventLap = lap < 0 ? 0 : lap;
 	s_eventSection = section < 0 ? 0 : section;
@@ -1461,7 +1541,8 @@ static void TestSay(void) {
 	static const char * say = getenv("JSRF_NET_SAY");   // (several: "20:/race;24:/bet 50")
 	if (!say || !strchr(say, ':') || HostGameSeconds() < atof(say)) return;
 	const char * text = strchr(say, ':') + 1, * end = strchr(text, ';');
-	s_said.push_back({ ++s_lineNumber, end ? std::string(text, end) : std::string(text) });
+	std::string line = end ? std::string(text, end) : std::string(text);
+	if (!Teleport(line)) s_said.push_back({ ++s_lineNumber, line });
 	say = end ? end + 1 : nullptr;
 }
 
@@ -1477,7 +1558,7 @@ extern "C" int HostNetAnnounce(char * text, int size, float * alpha) {
 // A line said by a test's script (host/script.cpp's "say"), as if typed: 0 while the game is not online
 extern "C" int HostNetSay(const char * text) {
 	if (!Connected() || !PlainText(text, CHAT_MAX) || s_said.size() >= 8) return 0;
-	s_said.push_back({ ++s_lineNumber, text });
+	if (!Teleport(text)) s_said.push_back({ ++s_lineNumber, text });
 	return 1;
 }
 
@@ -1518,7 +1599,7 @@ int HostNetKey(unsigned message, unsigned long long key) {
 	} else if (key == '\r') {
 		s_typingOpen = false;
 		while (!s_typing.empty() && s_typing.back() == ' ') s_typing.pop_back();
-		if (PlainText(s_typing, CHAT_MAX) && s_said.size() < 8) s_said.push_back({ ++s_lineNumber, s_typing });
+		if (PlainText(s_typing, CHAT_MAX) && s_said.size() < 8 && !Teleport(s_typing)) s_said.push_back({ ++s_lineNumber, s_typing });
 	} else if (key >= 32 && key <= 126 && key != '$' && s_typing.size() < CHAT_MAX && !(key == ' ' && s_typing.empty())) {
 		s_typing.push_back((char)key);
 	}

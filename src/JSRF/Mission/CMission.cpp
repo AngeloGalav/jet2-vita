@@ -132,6 +132,7 @@ extern "C" void HostMissionEnded(void * mission);
 void NetDoorsMission(MissionBin * bin, UINT missionId);
 void NetDoorsStage(struct StageBin * stage, UINT missionId);
 int  NetDoorsExit(UINT missionId, int * place);
+BOOL NetDoorsRespawns(UINT missionId);
 extern "C" int HostNetTagHolds(void);   // host/online.cpp
 extern void HostLog(const char * format, ...);
 extern void HostGameEvent(const char * format, ...);   // host/log.cpp: the flight recorder's ring of the game's flow
@@ -3541,6 +3542,9 @@ int CMission::startBlockingCall() {
 	}
 	Cmd * calls = (Cmd *)layout->blockingCmds.offset.p;
 	for (UINT i = 0; i < layout->blockingCmds.count; i++) {
+		// port: nobody of the online world has a game over: one with no health left is put back at the nearest place
+		// to start (NetRace.cpp)
+		if (calls[i].header.opcode == CMD_GAMEOVERIFDEADORLOST && NetDoorsRespawns(missionId)) continue;
 		if (g_SaveData.CheckFlagConditions((DWORD *)calls[i].header.conditions.offset.p, calls[i].header.conditions.count)) {
 			switch (calls[i].header.opcode) {
 			case 0xE2: case 0xE3: case 0xE4: case 0xE5: case 0xE6: case 0xE7: case 0xE8:

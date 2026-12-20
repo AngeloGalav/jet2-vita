@@ -769,6 +769,7 @@ static CPlayer * Me() {
 // each tick of play)
 int NetRaceGoes(UINT mission, CPlayer * me, int * place);   // NetRace.cpp
 extern "C" int HostNetTagHolds(void);   // host/online.cpp
+int NetRaceTeleport(UINT mission, int * place);   // NetRace.cpp
 int NetDoorsExit(UINT missionId, int * place) {
 	if (missionId >> 16 != CHAPTER || !Online()) return -1;
 	CPlayer * me = Me();
@@ -785,6 +786,13 @@ int NetDoorsExit(UINT missionId, int * place) {
 		*place = door.place;
 		HostLog("doors: through to 9,%u", door.goes);
 		goes = (int)door.goes;
+	}
+	// /go, and an admin's goto: as through a door. (Not from a track, nor out of an event: what was asked for there
+	// is dropped)
+	int asked = NetRaceTeleport(mission, place);
+	if (asked >= 0 && goes < 0 && !HostNetTagHolds() && !HostNetTrack((int)mission)) {
+		HostLog("doors: sent to 9,%d", asked);
+		goes = asked;
 	}
 	return goes < 0 ? -1 : (int)(CHAPTER * 100) + goes;
 }
@@ -827,6 +835,10 @@ void * NetDoorsRivalRoute(int index) {
 	MissionBin * bin = against[arena];
 	return bin != NULL && bin->playerPaths.count > 1 ? (Route *)bin->playerPaths.offset.p + 1 : NULL;
 }
+
+// Whether a player with no health left is the online world's to put back (NetRace.cpp), and the mission's own game
+// over is not shown (CMission::startBlockingCall)
+BOOL NetDoorsRespawns(UINT missionId) { return Online() && missionId >> 16 == CHAPTER; }
 
 // Whether the game is in a stage of the online world, a track or not
 BOOL NetDoorsInWorld() {
