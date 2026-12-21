@@ -266,11 +266,8 @@ void CCounterWindow::DrawListDefault(unsigned phase) {
 						this->quad->SetScale(1.4f, 0.0f);
 						this->quad->DrawQuads(this->saved);
 					}
-					// port: the disc's sign is the wide X of the Japanese sheet (0x8277, at 0.7), which is drawn as small as it is on
-					// the disc and was soft beside the digits; the Latin sheet's X, which is drawn large (hd), over the same place
-					// at the same size (measured: the wide one's ink is 11.7 by 12.9 from 2.5, 3.3)
-					drawText(HudDx(-1) + 115.0f - 0.2f - (g_firstNumberGlyphs[0].x + g_thirdNumberGlyphs[5].x + 16.0f) * (1.0f - this->slide),
-					         g_textRowPositions_MAYBE[this->kind][1] + 0.65f, 1.1f, colour, 1.05f, 0.63f, "X");
+					drawText(HudDx(-1) + 115.0f - (g_firstNumberGlyphs[0].x + g_thirdNumberGlyphs[5].x + 16.0f) * (1.0f - this->slide),
+					         g_textRowPositions_MAYBE[this->kind][1], 1.1f, colour, 0.7f, 0.7f, "\x82\x77");
 					if (g_alphaBlendEnabled != blend) {
 						g_alphaBlendEnabled = blend;
 						g_pMGameGLInterface->setAlphaBlendEnabled(blend);
