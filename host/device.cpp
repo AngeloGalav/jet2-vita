@@ -1696,9 +1696,9 @@ static void InitDevice() {
 #else
 	g_gpu = gpu::CreateVulkan(g_window, OutputWidth(), OutputHeight());
 #ifdef __ANDROID__
-	const char * why = "Vulkan could not be started. Jet2 needs a phone or tablet whose graphics driver has Vulkan 1.3.";
+	const char * why = "Vulkan could not be started. Jet2 needs a phone or tablet whose graphics driver has Vulkan 1.1.";
 #else
-	const char * why = "Vulkan could not be started. Jet2 needs a graphics card with Vulkan 1.3: try updating its driver. The log says what was missing.";
+	const char * why = "Vulkan could not be started. Jet2 needs a graphics card with Vulkan 1.1: try updating its driver. The log says what was missing.";
 #endif
 #endif
 	if (!g_gpu) {

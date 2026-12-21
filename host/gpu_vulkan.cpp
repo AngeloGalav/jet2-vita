@@ -1,5 +1,7 @@
-// The graphics API on Vulkan 1.3 (gpu.h): dynamic rendering, push descriptors, and the shaders device.cpp writes in
-// HLSL compiled to SPIR-V by Microsoft's DirectX Shader Compiler (dxc.cpp).
+// The graphics API on Vulkan 1.1 and later (gpu.h): dynamic rendering, push descriptors, and the shaders device.cpp
+// writes in HLSL compiled to SPIR-V by Microsoft's DirectX Shader Compiler (dxc.cpp). A driver without dynamic
+// rendering (Vulkan 1.3's, or VK_KHR_dynamic_rendering), as many phones' are, draws in render passes of one subpass
+// instead (RenderPassFor, FramebufferFor), which load and store what they draw to and leave it in the one layout.
 // The window is SDL's, which loads the system's Vulkan and makes the surface.
 //
 // One command buffer records a frame; the textures made during it are uploaded by a second one, submitted before it.
@@ -52,7 +54,8 @@ namespace gpu {
 	X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdCopyImage) X(vkCmdResolveImage) X(vkCmdBlitImage) X(vkCmdClearColorImage) \
 	X(vkCmdClearDepthStencilImage) X(vkCmdClearAttachments) X(vkCmdBeginRendering) X(vkCmdEndRendering) \
 	X(vkCmdBindPipeline) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetBlendConstants) X(vkCmdSetStencilReference) \
-	X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) X(vkCmdDrawIndexed) X(vkCmdPushDescriptorSetKHR) X(vkCmdCopyBuffer)
+	X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) X(vkCmdDrawIndexed) X(vkCmdPushDescriptorSetKHR) X(vkCmdCopyBuffer) \
+	X(vkCreateRenderPass) X(vkCreateFramebuffer) X(vkDestroyFramebuffer) X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass)
 
 #define VK_DECLARE(name) static PFN_##name name;
 static PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr;
@@ -174,6 +177,9 @@ class Vulkan : public Device {
 	bool wireframe = false, anisotropy = false;
 	bool pushes = true;      // VK_KHR_push_descriptor; some phones' drivers have none, and a draw's are in a set (DescriptorSet)
 	bool blocks4x4 = true;   // the GPU reads BC textures; many of the phones' do not, and are given them decoded (CreateTexture)
+	bool dynamicRendering = true;   // Vulkan 1.3's or VK_KHR_dynamic_rendering; without it, render passes (Render)
+	std::unordered_map<uint32_t, VkRenderPass> renderPasses;   // by PipelineKey's targets
+	std::map<std::pair<VkImageView, VkImageView>, VkFramebuffer> framebuffers;   // by the colour's and the depth's attachment
 	bool surfaceCapabilities2 = false, fullScreenExclusive = false;
 	bool colourSpaces = false;            // the instance has VK_EXT_swapchain_colorspace: HDR10 can be asked for
 	bool hdrWanted = false, hdr = false;  // SetHdr: asked for, and what the swapchain is
@@ -279,11 +285,11 @@ class Vulkan : public Device {
 #define VK_LOAD_GLOBAL(name) name = (PFN_##name)vkGetInstanceProcAddr(nullptr, #name);
 		VK_GLOBAL(VK_LOAD_GLOBAL)
 		uint32_t version = 0;
-		if (!vkEnumerateInstanceVersion || vkEnumerateInstanceVersion(&version) != VK_SUCCESS || version < VK_API_VERSION_1_3)
-			return Fail("Vulkan 1.3 is needed");
+		if (!vkEnumerateInstanceVersion || vkEnumerateInstanceVersion(&version) != VK_SUCCESS || version < VK_API_VERSION_1_1)
+			return Fail("Vulkan 1.1 is needed");
 		VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
 		app.pApplicationName = "Jet2";
-		app.apiVersion = VK_API_VERSION_1_3;
+		app.apiVersion = std::min<uint32_t>(version, VK_API_VERSION_1_3);
 		// those a surface of SDL's window needs: VK_KHR_surface and the one of the system's windows
 		Uint32 needed = 0;
 		const char * const * names = SDL_Vulkan_GetInstanceExtensions(&needed);
@@ -346,7 +352,7 @@ class Vulkan : public Device {
 		for (VkPhysicalDevice d : devices) {
 			VkPhysicalDeviceProperties p;
 			vkGetPhysicalDeviceProperties(d, &p);
-			if (p.apiVersion < VK_API_VERSION_1_3 || !HasExtension(d, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
+			if (p.apiVersion < VK_API_VERSION_1_1 || !HasExtension(d, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
 				continue;
 			uint32_t families = 0;
 			vkGetPhysicalDeviceQueueFamilyProperties(d, &families, nullptr);
@@ -361,7 +367,7 @@ class Vulkan : public Device {
 				break;
 			}
 		}
-		if (!physical) return Fail("no GPU with Vulkan 1.3 and a queue that draws to the window");
+		if (!physical) return Fail("no GPU with Vulkan 1.1 and a queue that draws to the window");
 		vkGetPhysicalDeviceProperties(physical, &properties);
 		vkGetPhysicalDeviceMemoryProperties(physical, &memoryProperties);
 #ifdef _WIN32
@@ -369,10 +375,18 @@ class Vulkan : public Device {
 #endif
 		VkPhysicalDeviceFeatures available;
 		vkGetPhysicalDeviceFeatures(physical, &available);
+		// dynamic rendering: Vulkan 1.3's, else VK_KHR_dynamic_rendering's, else render passes (a test of them: JSRF_NODYNAMIC)
+		static const bool passes = getenv("JSRF_NODYNAMIC") && atoi(getenv("JSRF_NODYNAMIC"));
+		bool core13 = properties.apiVersion >= VK_API_VERSION_1_3;
+		bool dynamicExtension = !core13 && HasExtension(physical, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
 		VkPhysicalDeviceVulkan13Features available13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
-		VkPhysicalDeviceFeatures2 query = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &available13 };
+		VkPhysicalDeviceDynamicRenderingFeaturesKHR availableDynamic = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR };
+		VkPhysicalDeviceFeatures2 query = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+		if (core13) query.pNext = &available13;
+		else if (dynamicExtension) query.pNext = &availableDynamic;
 		vkGetPhysicalDeviceFeatures2(physical, &query);
-		if (!available13.dynamicRendering) return Fail("no dynamic rendering");
+		dynamicRendering = !passes && (core13 ? available13.dynamicRendering : availableDynamic.dynamicRendering);
+		if (!dynamicRendering) HostLog("vulkan: render passes, not dynamic rendering%s", passes ? " (JSRF_NODYNAMIC)" : "");
 		static const bool decoded = getenv("JSRF_NOBC") && atoi(getenv("JSRF_NOBC"));   // (a test of the decoding)
 		blocks4x4 = available.textureCompressionBC && !decoded;
 		if (!blocks4x4) HostLog("vulkan: BC textures are decoded: %s", decoded ? "JSRF_NOBC" : "the GPU has none");
@@ -382,6 +396,8 @@ class Vulkan : public Device {
 		features.fillModeNonSolid = wireframe = available.fillModeNonSolid;
 		VkPhysicalDeviceVulkan13Features features13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
 		features13.dynamicRendering = VK_TRUE;
+		VkPhysicalDeviceDynamicRenderingFeaturesKHR featuresDynamic = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR };
+		featuresDynamic.dynamicRendering = VK_TRUE;
 		float priority = 1;
 		VkDeviceQueueCreateInfo qi = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
 		qi.queueFamilyIndex = family;
@@ -399,7 +415,9 @@ class Vulkan : public Device {
 		if (HasExtension(physical, "VK_KHR_portability_subset")) extensions.push_back("VK_KHR_portability_subset");
 		bool hdrMetadata = HasExtension(physical, VK_EXT_HDR_METADATA_EXTENSION_NAME);
 		if (hdrMetadata) extensions.push_back(VK_EXT_HDR_METADATA_EXTENSION_NAME);
-		VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &features13 };
+		if (dynamicRendering && !core13) extensions.push_back(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+		VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
+		if (dynamicRendering) di.pNext = core13 ? (void *)&features13 : (void *)&featuresDynamic;
 		di.queueCreateInfoCount = 1;
 		di.pQueueCreateInfos = &qi;
 		di.enabledExtensionCount = (uint32_t)extensions.size();
@@ -409,6 +427,10 @@ class Vulkan : public Device {
 		if (r != VK_SUCCESS) return Fail("vkCreateDevice", r);
 #define VK_LOAD_DEVICE(name) name = (PFN_##name)vkGetDeviceProcAddr(device, #name);
 		VK_DEVICE(VK_LOAD_DEVICE)
+		if (dynamicRendering && !core13) {   // the extension's names for the same commands
+			vkCmdBeginRendering = (PFN_vkCmdBeginRendering)vkGetDeviceProcAddr(device, "vkCmdBeginRenderingKHR");
+			vkCmdEndRendering = (PFN_vkCmdEndRendering)vkGetDeviceProcAddr(device, "vkCmdEndRenderingKHR");
+		}
 		vkSetHdrMetadataEXT = hdrMetadata ? (PFN_vkSetHdrMetadataEXT)vkGetDeviceProcAddr(device, "vkSetHdrMetadataEXT") : nullptr;
 		vkGetDeviceQueue(device, family, 0, &queue);
 		VkFormatProperties fp;
@@ -764,16 +786,95 @@ class Vulkan : public Device {
 	// Outside a target's draws, after what came before is done.
 	void Outside() {
 		if (rendering) {
-			vkCmdEndRendering(cb);
+			if (dynamicRendering) vkCmdEndRendering(cb);
+			else vkCmdEndRenderPass(cb);
 			rendering = false;
 		}
 		if (written) Barrier(cb);
 		written = false;
 	}
 
+	// The targets' format is a PipelineKey's targets: 1 with a depth buffer, the samples from bit 8, the colour's format
+	// from bit 16. Its render pass loads and stores each, in VK_IMAGE_LAYOUT_GENERAL from start to end, as dynamic
+	// rendering does here; its dependencies are the barrier over all memory that goes before and after (Outside).
+	VkRenderPass RenderPassFor(uint32_t targets) {
+		VkRenderPass & pass = renderPasses[targets];
+		if (pass) return pass;
+		VkSampleCountFlagBits samples = (VkSampleCountFlagBits)(targets >> 8 & 0xFF);
+		VkAttachmentDescription a[2] = {};
+		a[0].format = (VkFormat)(targets >> 16);
+		a[1].format = depthFormat;
+		for (VkAttachmentDescription & d : a) {
+			d.samples = samples;
+			d.loadOp = d.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+			d.storeOp = d.stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+			d.initialLayout = d.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
+		}
+		VkAttachmentReference colourRef = { 0, VK_IMAGE_LAYOUT_GENERAL }, depthRef = { 1, VK_IMAGE_LAYOUT_GENERAL };
+		VkSubpassDescription subpass = {};
+		subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+		subpass.colorAttachmentCount = 1;
+		subpass.pColorAttachments = &colourRef;
+		if (targets & 1) subpass.pDepthStencilAttachment = &depthRef;
+		VkSubpassDependency dependencies[2] = {};
+		dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+		dependencies[0].dstSubpass = 0;
+		dependencies[1].srcSubpass = 0;
+		dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+		for (VkSubpassDependency & d : dependencies) {
+			d.srcStageMask = d.srcSubpass == VK_SUBPASS_EXTERNAL ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
+			d.dstStageMask = d.dstSubpass == VK_SUBPASS_EXTERNAL ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
+			d.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+			d.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+		}
+		VkRenderPassCreateInfo info = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
+		info.attachmentCount = targets & 1 ? 2 : 1;
+		info.pAttachments = a;
+		info.subpassCount = 1;
+		info.pSubpasses = &subpass;
+		info.dependencyCount = 2;
+		info.pDependencies = dependencies;
+		if (vkCreateRenderPass(device, &info, nullptr, &pass) != VK_SUCCESS) HostFatal("vulkan: render pass of %08x", targets);
+		return pass;
+	}
+
+	// The framebuffer of a colour target and maybe a depth buffer, made once and let go with either (Destroy).
+	VkFramebuffer FramebufferFor(Texture * colour, Texture * depth) {
+		VkFramebuffer & framebuffer = framebuffers[{ colour->attachment, depth ? depth->attachment : VK_NULL_HANDLE }];
+		if (framebuffer) return framebuffer;
+		VkImageView views[2] = { colour->attachment, depth ? depth->attachment : VK_NULL_HANDLE };
+		VkFramebufferCreateInfo info = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+		info.renderPass = RenderPassFor(TargetsOf(colour, depth));
+		info.attachmentCount = depth ? 2 : 1;
+		info.pAttachments = views;
+		info.width = colour->width;
+		info.height = colour->height;
+		info.layers = 1;
+		if (vkCreateFramebuffer(device, &info, nullptr, &framebuffer) != VK_SUCCESS)
+			HostFatal("vulkan: framebuffer of %ux%u", colour->width, colour->height);
+		return framebuffer;
+	}
+
+	static uint32_t TargetsOf(Texture * colour, Texture * depth) {
+		return (depth != nullptr) | (uint32_t)colour->samples << 8 | (uint32_t)colour->format << 16;
+	}
+
 	void Render(Texture * colour, Texture * depth) {
 		if (rendering && renderColour == colour && renderDepth == depth) return;
 		Outside();
+		if (!dynamicRendering) {
+			VkRenderPassBeginInfo begin = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+			begin.renderPass = RenderPassFor(TargetsOf(colour, depth));
+			begin.framebuffer = FramebufferFor(colour, depth);
+			begin.renderArea.extent = { colour->width, colour->height };
+			vkCmdBeginRenderPass(cb, &begin, VK_SUBPASS_CONTENTS_INLINE);
+			rendering = true;
+			written = true;
+			renderColour = colour;
+			renderDepth = depth;
+			boundPipeline = VK_NULL_HANDLE;
+			return;
+		}
 		VkRenderingAttachmentInfo c = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
 		VkRenderingAttachmentInfo d = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
 		VkRenderingInfo info = { VK_STRUCTURE_TYPE_RENDERING_INFO };
@@ -945,6 +1046,14 @@ class Vulkan : public Device {
 	}
 
 	void Destroy(Texture * t) {
+		for (auto i = framebuffers.begin(); i != framebuffers.end();) {   // (its frame is done: Release)
+			if (t->attachment && (i->first.first == t->attachment || i->first.second == t->attachment)) {
+				vkDestroyFramebuffer(device, i->second, nullptr);
+				i = framebuffers.erase(i);
+			} else {
+				++i;
+			}
+		}
 		if (t->view) vkDestroyImageView(device, t->view, nullptr);
 		if (t->attachment && t->attachment != t->view) vkDestroyImageView(device, t->attachment, nullptr);
 		if (t->image) vkDestroyImage(device, t->image, nullptr);
@@ -1000,7 +1109,7 @@ class Vulkan : public Device {
 		k.vs = r.vertexShader;
 		k.ps = r.pixelShader;
 		k.state = r.state;
-		k.targets = (r.depth != nullptr) | (uint32_t)r.colour->samples << 8 | (uint32_t)r.colour->format << 16;
+		k.targets = TargetsOf(r.colour, r.depth);
 		// most draws are of the pipeline of the draw before
 		if (lastPipeline && k == lastPipelineKey) return lastPipeline;
 		VkPipeline & pipeline = pipelines[k];
@@ -1100,6 +1209,11 @@ class Vulkan : public Device {
 		info.pColorBlendState = &blend;
 		info.pDynamicState = &dynamic;
 		info.layout = pipelineLayout;
+		if (!dynamicRendering) {   // (any render pass of the same targets is compatible with it)
+			info.pNext = nullptr;
+			info.renderPass = RenderPassFor(k.targets);
+			info.subpass = 0;
+		}
 		double start = HostSeconds();
 		VkResult result = vkCreateGraphicsPipelines(device, pipelineCache, 1, &info, nullptr, &pipeline);
 		g_spent[SPENT_COMPILE] += HostSeconds() - start;

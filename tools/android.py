@@ -1,4 +1,4 @@
-"""Jet2 for Android: one app (arm64, Android 13 or newer, Vulkan 1.3) of the game and the launcher, made on a Mac.
+"""Jet2 for Android: one app (arm64, Android 13 or newer, Vulkan 1.1) of the game and the launcher, made on a Mac.
 
   python3 tools/android.py                 dist/Jet2-vV-android.apk, for a release: it asks for the player's ISO
   python3 tools/android.py --install       and onto the device adb has
