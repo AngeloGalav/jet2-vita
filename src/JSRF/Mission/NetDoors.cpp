@@ -315,6 +315,9 @@ void NetDoorsMission(MissionBin * bin, UINT missionId) {
 			List(bin->exitNameRegions, names[arena], nameCount);
 			List(bin->cameraRegions, cameras[arena], cameraCount);
 		}
+		// A track's places are its line's alone: four, and the Test Runs' one. The rest are where the story comes in
+		UINT line = s_arenas[arena].chapter == 32 ? 1 : s_arenas[arena].chapter == 20 || s_arenas[arena].versus == 21 ? 4 : bin->coordinates.count;
+		if (bin->coordinates.count > line) bin->coordinates.count = line;
 		List(bin->immediateCmds, start, count);
 		Command(listen[0], 16);
 		List(listen[0].header.writes, s_dead, 1);

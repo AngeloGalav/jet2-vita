@@ -135,7 +135,7 @@ inline bool PlainText(const std::string & text, size_t most, bool dollars = fals
 // many laps it is (/race 5, /race chuo 5): LAPS_USUAL where it is not said, LAPS_MOST at the most, and one on a track
 // that does not come round.
 const int LAPS_USUAL = 2, LAPS_MOST = 5;
-const int RACE_MOST = 4;   // the players of an event
+const int RACE_MOST = 16;   // the players of an event
 
 // What a player did with the things of a race, which the others in the place have to know of. Each game has its own
 // pickups and its own bombs: one tells what became of its own, the server tells the others of the place, and each of

@@ -616,7 +616,7 @@ void NetRaceHud() {
 		if (phase == RESULTS) {
 			strcpy(text, HostNetEventKind() == 1 ? "TAGGER'S TAG RESULTS" : "CITY RUSH RESULTS");
 			At(24.0f, 70.0f, 0.7f, 0xFFFFE040, text);
-			for (int i = 0; i < racers && i < 8; i++) {
+			for (int i = 0; i < racers && i < 16; i++) {
 				int lap = 0;
 				unsigned time = 0;
 				if (!HostNetEventRacer(i, name, sizeof name, &lap, &time)) break;
@@ -721,7 +721,7 @@ void NetRaceHud() {
 		for (int i = 0; i < racers && phase == RESULTS; i++) {
 			int tags = 0;
 			unsigned time = 0;
-			if (i >= 8 && i != mine) continue;   // (the first eight, and this player wherever they stand)
+			if (i >= 16 && i != mine) continue;   // (the first sixteen, and this player wherever they stand)
 			if (!HostNetEventRacer(i, name, sizeof name, &tags, &time)) break;
 			int part = 1000, out = 0;
 			HostNetTagRacer(i, &part, &out);
@@ -748,7 +748,7 @@ void NetRaceHud() {
 		At(24.0f, y, 0.7f, YELLOW, text);
 		y += 24.0f;
 	}
-	for (int i = 0; i < racers && i < 8 && phase == RESULTS; i++) {
+	for (int i = 0; i < racers && i < 16 && phase == RESULTS; i++) {
 		int lap = 0;
 		unsigned time = 0;
 		if (!HostNetEventRacer(i, name, sizeof name, &lap, &time)) break;
@@ -761,7 +761,7 @@ void NetRaceHud() {
 		Row(24.0f, y, 0.55f, i == mine ? YELLOW : WHITE, i, text, name, after);
 		y += 17.0f;
 	}
-	if (mine >= 8 && phase == RESULTS) {   // (the first eight, and this player wherever they stand)
+	if (mine >= 16 && phase == RESULTS) {   // (the first sixteen, and this player wherever they stand)
 		int lap = 0;
 		unsigned time = 0;
 		if (HostNetEventRacer(mine, name, sizeof name, &lap, &time)) {
