@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.9.22 (2026-12-21)
+
+- **Smoother online:** other players' tricks, grinds and movement no longer stall, skip or jump about.
+- **Races and Tagger's Tag for up to 16 players.** Everyone starts at the start line, at Sky Dinosaurian Square too.
+- **Mods on Android:** the launcher has the Mods page. Add character mods, graffiti and songs from your phone, and paint skins.
+- **Android apps made with Make Android App update themselves.** Make the app once more with this version first.
+- **Fixed:** custom music did not play on Android, Mac and Linux, and the Android launcher was black after coming back to it.
+- 0.9.21 players can still play with you.
+
 ## v0.9.21 (2026-12-21)
 
 - **Character mods online:** everyone online now sees your mod's own model, not just its repaints. Up to 12 different models show at once.
