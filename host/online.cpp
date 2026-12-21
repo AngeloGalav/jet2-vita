@@ -215,26 +215,24 @@ void ClockHeard(Reader & r, double now) {
 // ---- the others: those the server sends, shown where they are now (NetGhost.cpp) ----
 // A player's state comes late, by the time it took to come here (it is stamped with the server's clock when it was
 // made). Each other player is shown where their state says they are now: where it put them, gone on for as long as it
-// was on its way at the speed it gave, and the way that speed was changing for the first moment of it (Project). A
-// state that comes and puts them elsewhere than they were shown is not a jump: the player goes from where they were
-// shown, as they were going, to where the new one has them over BLEND seconds (Shown). Only one put somewhere (a door,
-// a fall, a start: the state's leap) or found far off is put there at once.
+// was on its way at the speed it gave, and the way that speed was changing for the first moment of it (Project).
+// When a new state puts them somewhere else than they were shown, the difference is kept as an offset that fades out,
+// so they never jump. Only a leap (a door, a fall, a start) or a long way off is put there at once.
 struct Remote {
 	int slot;
-	double heard, every;          // when a state of theirs last came, and about how often they come
+	double heard, every;          // when a state of theirs last came, and the seconds between two of them
 	bool has;
-	GhostState last, before;      // the newest state, and the one before it (the pose goes from one to the other)
-	double lastCame;              // when the newest came, by this machine's clock
+	GhostState last;              // the newest state
+	std::deque<GhostState> poses; // the last few, oldest first: their poses are played back a little late (PoseAt)
+	double late;                  // how old nearly all of their states are when they come, in seconds
 	float accel[3];               // how their speed was changing, by their last two states
-	float fromAt[3], fromVelocity[3]; int fromAngles[3]; double from;   // where they were shown when the newest came, and when
-	double blend;                 // the seconds they take to go from there to where the newest has them
+	float off[3], offAngles[3];   // how far they were shown from where the newest state has them,
+	double from;                  // when it came
 };
 Remote s_remotes[28];
 const double AHEAD_MOST = 0.25;   // the seconds a player is taken on past their last state, at the most: they stop there
 const double TURNING = 0.12;      // the seconds of that for which their speed is taken to change as it was changing
-const double BLEND = 0.1;         // the seconds a player takes to go from where they were shown to where a new state has them,
-const double BLEND_MOST = 0.3;    // and at the most, for a long way (a second's way of BLEND_SPEED takes BLEND_MOST)
-const float BLEND_SPEED = 400;
+const double FADE = 0.1;          // the offset is down to a third after this many seconds
 const float SNAP = 150;           // further than that from where they were shown: put there at once
 
 void Project(const Remote & r, double at, float position[3], float velocity[3]) {
@@ -246,16 +244,12 @@ void Project(const Remote & r, double at, float position[3], float velocity[3]) 
 }
 // Where the player is shown at a moment of the server's clock, how fast they go and which way they face
 void Shown(const Remote & r, double at, float position[3], float velocity[3], int angles[3]) {
-	float to[3], toVelocity[3];
-	Project(r, at, to, toVelocity);
-	double part = r.from < 0 ? 1.0 : std::min(1.0, std::max(0.0, (at - r.from) / r.blend));
-	float u = (float)(part * part * (3 - 2 * part));   // (eased at both ends)
-	double since = std::max(0.0, at - r.from);
+	Project(r, at, position, velocity);
+	float left = (float)exp(-std::max(0.0, at - r.from) / FADE);
 	for (int i = 0; i < 3; i++) {
-		float was = r.fromAt[i] + r.fromVelocity[i] * (float)since;
-		position[i] = was + (to[i] - was) * u;
-		velocity[i] = r.fromVelocity[i] + (toVelocity[i] - r.fromVelocity[i]) * u;
-		angles[i] = r.fromAngles[i] + (int)((int16_t)(r.last.angles[i] - r.fromAngles[i]) * u);
+		position[i] += r.off[i] * left;
+		velocity[i] -= r.off[i] * left / (float)FADE;
+		angles[i] = r.last.angles[i] + (int)(r.offAngles[i] * left);
 	}
 }
 
@@ -276,6 +270,32 @@ void HeardStats(double age, float off, bool snapped, bool leapt, double now) {
 	h.since = now;
 }
 
+// Poses are played back by their stamps, late enough that the next one is nearly always here, so that uneven packets
+// do not stall or skip an animation
+const double LATE_MOST = 0.3, POSES_KEPT = 0.6;
+void KeepPose(Remote & r, const GhostState & state, double at) {
+	double age = std::max(0.0, std::min(LATE_MOST, at - state.stamp / 1000.0));
+	if (r.poses.empty() || !s_clockSet) r.late = age;
+	else r.late += 0.2 * std::min(0.1, r.every) * (age > r.late ? 1.0 : -0.03 - (r.late - age));   // (slowly: it is the speed of the animation)
+	auto place = r.poses.end();
+	while (place != r.poses.begin() && (int32_t)((place - 1)->stamp - state.stamp) > 0) --place;
+	if (place != r.poses.begin() && (place - 1)->stamp == state.stamp) return;
+	r.poses.insert(place, state);
+	while (r.poses.size() > 2 && at - r.poses[1].stamp / 1000.0 > POSES_KEPT) r.poses.pop_front();
+}
+void PoseAt(const Remote & r, double at, GhostState * out) {
+	double when = (at - r.late - r.every) * 1000;
+	size_t next = 0;
+	while (next < r.poses.size() && r.poses[next].stamp <= when) next++;
+	const GhostState & b = r.poses[std::min(next, r.poses.size() - 1)], & a = next ? r.poses[next - 1] : b;
+	float t = b.stamp != a.stamp ? (float)((when - a.stamp) / (b.stamp - a.stamp)) : 0.0f;
+	out->bones = std::min(a.bones, b.bones);
+	for (int i = 0; i < 3; i++) out->root[i] = a.root[i] + (b.root[i] - a.root[i]) * t;
+	for (int bone = 0; bone < out->bones; bone++)
+		for (int i = 0; i < 3; i++)
+			out->rotation[bone][i] = (short)(a.rotation[bone][i] + (int)((int16_t)(b.rotation[bone][i] - a.rotation[bone][i]) * t));
+}
+
 void Heard(int slot, const GhostState & state, double now) {
 	Remote * found = nullptr, * empty = nullptr;
 	for (Remote & r : s_remotes) {
@@ -290,8 +310,12 @@ void Heard(int slot, const GhostState & state, double now) {
 		found->every = 1.0 / 30;
 	}
 	Remote & r = *found;
-	if (r.has && (int32_t)(state.stamp - r.last.stamp) <= 0) { r.heard = now; return; }   // (the same again, or one older than the newest)
 	double at = ServerNow();
+	if (r.has && (int32_t)(state.stamp - r.last.stamp) <= 0) {   // (the same again, or one older than the newest)
+		r.heard = now;
+		if (state.place == r.last.place && state.character == r.last.character) KeepPose(r, state, at);
+		return;
+	}
 	float shown[3] = {}, moving[3] = {};
 	int facing[3] = {};
 	if (r.has) Shown(r, at, shown, moving, facing);
@@ -303,14 +327,14 @@ void Heard(int slot, const GhostState & state, double now) {
 			change = std::max(-1500.0f, std::min(1500.0f, change));
 			r.accel[i] = r.accel[i] * 0.5f + change * 0.5f;
 		}
-		r.every = r.every * 0.8 + std::min(1.0, now - r.lastCame) * 0.2;
-		r.before = r.last;
+		between = std::min(0.25, between);
+		r.every += (between - r.every) * between / 0.5;
 	} else {
 		memset(r.accel, 0, sizeof r.accel);
-		r.before = state;
 	}
+	if (r.has && (state.place != r.last.place || state.character != r.last.character)) r.poses.clear();
+	KeepPose(r, state, at);
 	r.last = state;
-	r.lastCame = now;
 	r.heard = now;
 	r.has = true;
 	float to[3], toVelocity[3];
@@ -318,14 +342,11 @@ void Heard(int slot, const GhostState & state, double now) {
 	float dx = to[0] - shown[0], dy = to[1] - shown[1], dz = to[2] - shown[2];
 	float off = sqrtf(dx * dx + dy * dy + dz * dz);
 	bool snap = leapt || off > SNAP;
-	if (s_clockSet && r.before.stamp != state.stamp) HeardStats(at - state.stamp / 1000.0, off, snap, leapt, now);
-	r.blend = std::min(BLEND_MOST, BLEND + off / BLEND_SPEED);   // (a long way is gone over for longer, not in a jump)
-	if (snap) {
-		r.from = -1;
-		memcpy(r.fromAt, to, sizeof to), memcpy(r.fromVelocity, toVelocity, sizeof to), memcpy(r.fromAngles, state.angles, sizeof facing);
-	} else {
-		r.from = at;
-		memcpy(r.fromAt, shown, sizeof shown), memcpy(r.fromVelocity, moving, sizeof moving), memcpy(r.fromAngles, facing, sizeof facing);
+	if (s_clockSet && !leapt) HeardStats(at - state.stamp / 1000.0, off, snap, leapt, now);
+	r.from = at;
+	for (int i = 0; i < 3; i++) {
+		r.off[i] = snap ? 0.0f : shown[i] - to[i];
+		r.offAngles[i] = snap ? 0.0f : (float)(int16_t)(facing[i] - state.angles[i]);
 	}
 }
 
@@ -1430,19 +1451,13 @@ void HostNetGhostSend(const GhostState * mine) {
 }
 
 // Another player as of now: 0 when nobody is that one. Where they are and which way they face as they are shown now
-// (Shown); their pose goes from the state before the newest to the newest over the time between two of them, so that
-// it moves as evenly as they did however the states came
+// (Shown), and their pose of a moment ago (PoseAt)
 int HostNetGhostGet(int index, GhostState * theirs) {
 	if (index < 0 || index >= 28 || !s_remotes[index].slot || !s_remotes[index].has) return 0;
 	const Remote & r = s_remotes[index];
 	*theirs = r.last;
 	Shown(r, ServerNow(), theirs->position, theirs->velocity, theirs->angles);
-	const GhostState & a = r.before, & b = r.last;
-	float t = (float)std::min(1.0, std::max(0.0, (Now() - r.lastCame) / std::max(0.008, r.every)));
-	for (int i = 0; i < 3; i++) theirs->root[i] = a.root[i] + (b.root[i] - a.root[i]) * t;
-	for (int bone = 0; bone < b.bones && bone < a.bones; bone++)
-		for (int i = 0; i < 3; i++)
-			theirs->rotation[bone][i] = (short)(a.rotation[bone][i] + (int)((int16_t)(b.rotation[bone][i] - a.rotation[bone][i]) * t));
+	PoseAt(r, ServerNow(), theirs);
 	return 1;
 }
 
