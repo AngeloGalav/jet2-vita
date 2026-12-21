@@ -577,10 +577,27 @@ static void WaitUntil(double time) {
 	}
 }
 
+// The blanks stop while the app is in the background (Android: the device asleep, another app in front), as the game
+// and its sound do there: SDL holds the game's thread and pauses the sound device. CRI's player is run by them
+// (src/CRI/adx_mwin.c's AdxmVsyncProc), and a stream it plays that does not move for 5 s of them it stops for good
+// (adx_tsvr.c's ADXT_ExecErrChk): the music, after a sleep. host/sdlwindow.cpp says when.
+static HANDLE FrontEvent() {
+	static HANDLE front = CreateEventA(nullptr, TRUE, TRUE, nullptr);
+	return front;
+}
+
+void HostInFront(bool front) {
+	if (front) SetEvent(FrontEvent());
+	else ResetEvent(FrontEvent());
+}
+
+static void WaitInFront() { WaitForSingleObject(FrontEvent(), INFINITE); }
+
 static unsigned __stdcall VBlankThread(void *) {
 	for (;;) {
 		double next = (floor(Seconds() * REFRESH) + 1) / REFRESH;
 		WaitUntil(next);
+		WaitInFront();
 		s_vblankCount = s_vblankCount + 1;
 		auto callback = s_vblankCallback;
 		if (callback) {
@@ -1965,7 +1982,10 @@ void __stdcall D3DDevice_Swap(DWORD flags) {
 
 void __stdcall D3DDevice_SetVerticalBlankCallback(void(__cdecl * callback)(XVBlankData *)) { s_vblankCallback = callback; }
 
-void __stdcall D3DDevice_BlockUntilVerticalBlank() { if (!s_fast) WaitUntil((floor(Seconds() * REFRESH) + 1) / REFRESH); }
+void __stdcall D3DDevice_BlockUntilVerticalBlank() {
+	if (!s_fast) WaitUntil((floor(Seconds() * REFRESH) + 1) / REFRESH);
+	WaitInFront();
+}
 
 void __stdcall D3DDevice_GetRasterStatus(XRasterStatus * status) {
 	double phase = Seconds() * REFRESH;
