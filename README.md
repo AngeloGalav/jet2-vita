@@ -53,6 +53,8 @@ Put `.mp3`, `.flac` or `.wav` files in `mods/music`. **N** or a click of the rig
 
 Put character mods (from GameBanana or anywhere, zipped or not) in `mods/characters`: **Mods → Custom Characters** opens it. Everyone online sees them.
 
+The [modding guide](https://github.com/2Jet2Set/Jet2/blob/main/docs/MODDING.md) covers skins, character mods, graffiti and what shows online.
+
 
 ## More than one device
 
