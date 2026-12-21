@@ -553,6 +553,8 @@ def compile_game(env, target=None):
         # libraries are packed the same: their structures hold pointers, and the game's units and theirs share them
         flags += COMPILER['flags_game'].split()
         flags += ['/FIptr32.h']
+        if VARIANT == '-tests' and not target:
+            flags += ['/DJET2_TESTS', f'/I{PORT / "tests"}']
         files = closure(unit.resolve(), set())
         command = posix_command(target, unit.suffix, flags) if target else None
         digest = hashlib.sha256(json.dumps([CL, *flags, *(command or [*X64_CL, *CLANG_FLAGS])]).encode())
