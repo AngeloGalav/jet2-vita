@@ -412,8 +412,11 @@ def compiler(target, name):
     return str(NDK / 'bin' / name) if target == ANDROID else tool(name)
 
 
+# -ftrivial-auto-var-init=zero: a local the original reads before it is set (src/ names several) is 0 in every machine;
+# it held what the stack had, which is another thing on an ARM than on an Intel, and the games of an event went apart
 CLANG_FLAGS = [
     '-fno-strict-aliasing', '-fwrapv', '-fno-delete-null-pointer-checks', '-fno-strict-return', '-ffp-contract=off',
+    '-ftrivial-auto-var-init=zero',
     '-fno-vectorize', '-fno-slp-vectorize', '-Wno-c++11-narrowing', '-Wno-incompatible-pointer-types',
     '-Wno-implicit-function-declaration', '-Wno-int-conversion', '-w']
 # --cover and --bounds (off Windows): the game's units with something more of clang's in them, in objects of their own,

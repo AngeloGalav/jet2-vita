@@ -530,10 +530,22 @@ size_t OsPage() {
 	}
 	return s_osPage;
 }
+unsigned long s_split;   // the stretches that were more than one allocation
 void Writable(char * at, size_t bytes, bool writable) {
 #ifdef _WIN32
-	DWORD was;
-	VirtualProtect(at, bytes, writable ? PAGE_READWRITE : PAGE_READONLY, &was);
+	// Windows does nothing to a range that goes from one allocation into the next (the arena's runs are side by side)
+	// or over a page decommitted since: such a stretch was not kept from writes, which went unseen, nor let be written
+	// again as the session ended, and the game's next write there was its end. Each committed stretch of one
+	// allocation, then
+	DWORD protect = writable ? PAGE_READWRITE : PAGE_READONLY, was;
+	if (VirtualProtect(at, bytes, protect, &was)) return;
+	s_split++;
+	MEMORY_BASIC_INFORMATION m;
+	for (char * p = at, * end = at + bytes; p < end && VirtualQuery(p, &m, sizeof m);) {
+		char * next = (char *)m.BaseAddress + m.RegionSize, * stop = next < end ? next : end;
+		if (m.State == MEM_COMMIT) VirtualProtect(p, (size_t)(stop - p), protect, &was);
+		p = stop;
+	}
 #else
 	mprotect(at, bytes, writable ? PROT_READ | PROT_WRITE : PROT_READ);
 #endif
@@ -825,8 +837,9 @@ void HostStateKeep(uint32_t tick) { Keep(tick); }
 bool HostStateBackTo(uint32_t tick) { return BackTo(tick); }
 void HostStateForgetBefore(uint32_t tick) { ForgetBefore(tick); }
 void HostStateEnd() {
-	if (s_ringKeeps) HostLog("rollback: %lu keeps, %.1f pages of %zu KB written in each, %lu of every region whole", s_ringKeeps, (double)s_ringPages / s_ringKeeps, OsPage() / 1024, s_ringWholes);
-	s_ringKeeps = s_ringPages = s_ringWholes = 0;
 	RingEnd();
+	if (s_ringKeeps) HostLog("rollback: %lu keeps, %.1f pages of %zu KB written in each, %lu of every region whole; %lu stretches kept from writes or let be "
+	                         "written were more than one allocation", s_ringKeeps, (double)s_ringPages / s_ringKeeps, OsPage() / 1024, s_ringWholes, s_split);
+	s_ringKeeps = s_ringPages = s_ringWholes = s_split = 0;
 }
 size_t HostStateKeptCount() { return s_ring.size(); }

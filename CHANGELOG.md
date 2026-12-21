@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.9.18 (2026-12-20)
+
+- **Online races and Tagger's Tag stay together.** Everyone's game now plays the same tick on every screen, Mac, Windows, Linux and Android alike: a player pushed through a wall went one way on a Mac and another on Windows, and the games came apart.
+- **Online events are up to four players, 60 times a second**, with no CPU racers. Several events can be on at once.
+- **Smoother online play:** your presses are sent sooner on a good connection and a little earlier on a far one, and faster machines guess further ahead, so nobody waits.
+- **When a player leaves an event, the others play on at full speed**, and if everyone else leaves you are the last player standing.
+- **Tagger's Tag:** your tag's paint is shown at the top right, above your health, as it really is.
+- **Bets:** `/bet MORE` raises the bet, and puts the clock back to 10 seconds if it was nearly up. `/bet` matches it. If nobody matches a raise, the bet falls back to the last one that was matched.
+- **Online:** players' cash is over their heads beside their reputation. In events only names are shown.
+- Fixed: the game crashing at the start of an event on Mac, Linux and Android, and on Windows on the way back from one; and having no control of your player after an event.
+- This version and the ones before it cannot play online together: update to play.
+
 ## v0.9.17 (2026-12-20)
 
 - **Online races and Tagger's Tag are one shared game now.** Everyone's game plays the same race, tick for tick, 120 times a second, with rollback: what you hit, and what hits you, is the same on every screen. Up to ten can race, at any frame rate from 60 to 480.

@@ -296,6 +296,8 @@ static const float NAME_NEAR = 350.0f, NAME_FAR = 700.0f;  // full to NAME_NEAR 
 static const float NAME_SCALE = 0.5f;
 
 extern "C" int HostNamesHidden(void);   // host/input.cpp: H
+BOOL NetSessionActive();                     // below
+extern "C" int HostNetGhostCash(int index);       // host/online.cpp
 static void Nameplate(int i, const D3DVECTOR & position) {
 	if (HostNamesHidden()) return;
 	char name[32];
@@ -311,11 +313,14 @@ static void Nameplate(int i, const D3DVECTOR & position) {
 	DWORD a = (DWORD)(alpha * 255.0f);
 	drawText(x + 1.0f, y + 1.0f, 1.1f, (a * 0xA0 / 255) << 24, NAME_SCALE, NAME_SCALE, name);   // its shadow
 	drawText(x, y, 1.1f, a << 24 | HostNetGhostColour(i), NAME_SCALE, NAME_SCALE, name);
-	// their reputation over the name: the number alone (a bot has none)
-	int reputation = HostNetReputation(i);
+	// their reputation over the name, the number alone, and their cash beside it (a bot has neither): in the world,
+	// not in an event, where the name is all
+	if (NetSessionActive()) return;
+	int reputation = HostNetReputation(i), cash = HostNetGhostCash(i);
 	if (reputation < 0) return;
-	char number[16];
-	sprintf(number, "%d", reputation);
+	char number[40];
+	if (cash >= 0) sprintf(number, "%d   $$%d", reputation, cash);   // ("$$": a dollar sign, '$' beginning a code of the game's text)
+	else sprintf(number, "%d", reputation);
 	x = screen[0] - TextStringWidth(NAME_SCALE, number) * 0.5f, y -= 13.0f;
 	drawText(x + 1.0f, y + 1.0f, 1.1f, (a * 0xA0 / 255) << 24, NAME_SCALE, NAME_SCALE, number);
 	drawText(x, y, 1.1f, a << 24 | 0xFFFFFF, NAME_SCALE, NAME_SCALE, number);
@@ -713,6 +718,7 @@ extern "C" int  HostRaceGo(void);
 extern "C" int  HostRaceId(void);
 extern "C" void HostRaceTagged(int racer, float sprayed, float most);   // this machine's racer sprayed that one's back
 extern "C" void HostRaceSafe(int safe);
+extern "C" int  HostRaceReplaying(void);
 extern "C" int  HostRaceLogs(void);
 extern "C" void HostRaceLog(const char * line);
 extern "C" void HostNetEventRun(int lap, int section, unsigned time);
@@ -742,7 +748,10 @@ BOOL NetSessionPlayer(const CPlayer * player) {
 	}
 	return FALSE;
 }
+// (while the session is on: its racers' records stay after it, and the world's player is made in the slot of the one who
+// was racer 0, whose input then took the pads of a session that was no more, nothing pressed, every tick)
 int NetSessionRacer(const CPlayerInput * input) {
+	if (!NetSessionActive()) return -1;
 	for (int i = 0; i < RIVALS; i++)
 		if (s_rivals[i].state != eACTID_NOTINDEXED && s_rivals[i].state != 0 && s_rivals[i].record.state == 14
 		    && g_lpActMan->GetAction(s_rivals[i].state) == (CActBase *)input) return i;
@@ -755,6 +764,20 @@ CPlayer * NetSessionMinePlayer() {
 	if (i < 0 || i >= RIVALS || s_rivals[i].state == eACTID_NOTINDEXED || s_rivals[i].state == 0) return NULL;
 	CPlayerInput * input = (CPlayerInput *)g_lpActMan->GetAction(s_rivals[i].state);
 	return input != NULL ? (CPlayer *)g_lpActMan->GetAction(input->childActID) : NULL;
+}
+// A Tagger's Tag: what this machine's racer's back still takes, as the game has it (what the others see on that back),
+// from 1 to 0, 0 once it is out. FALSE: this machine has no racer with a back. (The server's count, which says who is
+// out, comes after the time the spray takes to be settled, told and passed on: the bar of it lagged, and a player went
+// out with half of it left)
+BOOL NetSessionMineBack(float * part) {
+	CPlayer * me = NetSessionMinePlayer();
+	int mine = NetSessionMine();
+	if (me == NULL || mine < 0 || !me->hasBackTag) return FALSE;
+	CSysTagManagerChild * tag = g_lpTagManager.FindTag(me->backTagId);
+	if (tag == NULL || !(tag->maxStamina > 0.0f)) return FALSE;
+	float left = s_session.done[mine] != 0 ? 0.0f : tag->stamina / tag->maxStamina;
+	*part = left < 0.0f ? 0.0f : left > 1.0f ? 1.0f : left;
+	return TRUE;
 }
 extern "C" int HostRaceGhost(int racer);   // host/online.cpp
 // Another racer's name over them, in the view of this machine's racer's camera (CPlayer::DrawListDefault)
@@ -1042,6 +1065,13 @@ BOOL NetSessionTick() {
 			if (by == HostRaceMine()) HostRaceTagged(i, told[i] - left, tag->maxStamina);
 			told[i] = left;
 		}
+		// each second, every back as the game has it and as it was told (the server's JET2_TAG_LOG has what it counted)
+		if ((tick - go) % 60 == 0 && !HostRaceReplaying())
+			for (int i = 0; i < n; i++) {
+				CPlayer * player = players[i];
+				CSysTagManagerChild * tag = player != NULL && player->hasBackTag ? g_lpTagManager.FindTag(player->backTagId) : NULL;
+				if (tag != NULL) HostLog("tag: tick %d, racer %d's back %.1f of %.1f (told %.1f, team %d, character %d)%s", tick, i, tag->stamina, tag->maxStamina, told[i], (int)player->team, HostRaceCharacter(i), s_session.done[i] ? ", out" : "");
+			}
 	}
 	// what the versus game's HUD shows besides each racer's place and lap: of how many laps
 	mission->pauseOptions.pauseGameType = HostNetEventLaps();

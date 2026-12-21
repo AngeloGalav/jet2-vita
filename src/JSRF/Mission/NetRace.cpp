@@ -27,6 +27,7 @@ extern "C" int  HostNetEvent(int * mission, float * left, int * racers, int * me
 extern "C" int  HostNetEventGrid(void);
 extern "C" int  HostNetEventKind(void);        // 0 a race, 1 a Tagger's Tag
 extern "C" int  HostNetTagMine(int * outs, int * left, int * out);
+BOOL NetSessionMineBack(float * part);   // Player/NetGhost.cpp
 extern "C" int  HostNetTagRacer(int index, int * left, int * out);
 extern "C" int  HostNetGraffitiId(void);
 int  NetGhostNear(const D3DVECTOR * at, float within, BOOL bots);   // Player/NetGhost.cpp
@@ -42,6 +43,7 @@ extern "C" int  HostInStory(void);             // host/start.cpp
 double HostGameSeconds();                      // host/device.cpp
 extern "C" int  HostPlayerPlace(const float * at, int angleY);   // Player/CPlayer.cpp
 float HudWindowDx(int side);   // Hud/HudEdge.hpp: how far out the window's edge on that side is from the 4:3 picture's
+float HudDx(int side);         // Hud/HudEdge.hpp: how far out the HUD's gauges on that side are
 extern void HostLog(const char * format, ...);
 float TextStringWidth(float scaleFactor, char * text);
 
@@ -474,12 +476,37 @@ void NetRaceHud() {
 		if (mine < 0) sprintf(text, "Press J or D-pad down to join   %d:%02d", seconds / 60, seconds % 60);
 		else sprintf(text, tag ? "You're in! %d player%s   %d:%02d" : "You're in! %d racer%s   %d:%02d", racers, racers == 1 ? "" : "s", seconds / 60, seconds % 60);
 		Centred(150.0f, 0.65f, YELLOW, text);
-		// the bet on it (host/netwire.h's cash): typed in the chat
+		// the bet on it (host/netwire.h's cash), typed in the chat: the stake large, from green at $10 through yellow at
+		// $100 to red at $1000 as it grows (by its tens, smoothly), swelling and flashing a moment when it is raised
 		int stake = 0, bets = 0, in = 0;
-		if (!HostNetEventBet(&stake, &bets, &in)) strcpy(text, "Type /bet AMOUNT to bet on yourself");
-		else if (in) sprintf(text, "You bet $$%d. The pot is $$%d", stake, stake * bets);
-		else sprintf(text, "The bet is $$%d, the pot $$%d. Type /bet to match it", stake, stake * bets);
-		Centred(172.0f, 0.5f, WHITE, text);
+		static int seen;
+		static double raisedAt = -10.0;
+		if (!HostNetEventBet(&stake, &bets, &in)) {
+			seen = 0;
+			strcpy(text, "Type /bet AMOUNT to bet on yourself");
+			Centred(172.0f, 0.5f, WHITE, text);
+			return;
+		}
+		if (stake > seen) raisedAt = HostGameSeconds();
+		seen = stake;
+		float u = (log10f((float)(stake > 1 ? stake : 1)) - 1.0f) / 2.0f;
+		u = u < 0.0f ? 0.0f : u > 1.0f ? 1.0f : u;
+		static const float green[3] = { 64, 224, 96 }, yellow[3] = { 255, 224, 64 }, red[3] = { 255, 64, 64 };
+		const float * from = u < 0.5f ? green : yellow, * to = u < 0.5f ? yellow : red;
+		float f = u < 0.5f ? u * 2.0f : (u - 0.5f) * 2.0f;
+		DWORD colour = 0xFF000000;
+		for (int c = 0; c < 3; c++) colour |= (DWORD)(from[c] + (to[c] - from[c]) * f) << (16 - 8 * c);
+		float since = (float)(HostGameSeconds() - raisedAt), scale = 0.9f;
+		if (since >= 0.0f && since < 1.0f) {
+			float k = 1.0f - since;
+			scale *= 1.0f + 0.5f * k * k;
+			if ((int)(since * 12.0f) % 2 == 0) colour = WHITE;
+		}
+		sprintf(text, "$$%d", stake);
+		Centred(176.0f - 9.0f * scale, scale, colour, text);
+		if (in) sprintf(text, "You're in the bet. The pot is $$%d. /bet MORE raises it", stake * bets);
+		else sprintf(text, "The pot is $$%d. Type /bet to match it, /bet MORE to raise it", stake * bets);
+		Centred(196.0f, 0.5f, WHITE, text);
 		return;
 	}
 	if (phase == TRAVEL) {
@@ -519,10 +546,16 @@ void NetRaceHud() {
 		}
 		float y = 70.0f;
 		if (phase < RESULTS && !out) {
+			// above the health bar (the game's gauge 0, at 395, 42 of the picture, 190.5 wide), from the window's right
+			// edge as it is: in a session the graffiti stamina of this machine's racer's back as the game has it, what
+			// the others see on it (the server's count came later, and further from it)
 			float part = (float)back / 1000.0f;
+			NetSessionMineBack(&part);
+			float x = 395.0f + HudDx(1);
 			strcpy(text, "YOUR TAG");
-			At(24.0f, y, 0.5f, WHITE, text);
-			NetHudBar(24.0f + HudWindowDx(-1), y + 18.0f, 120.0f, 7.0f, part, part > 0.34f ? 0xFF40E060 : 0xFFFF5040);
+			drawText(x + 1.0f, 17.0f, 1.1f, 0xC0000000, 0.45f, 0.45f, text);
+			drawText(x, 16.0f, 1.1f, WHITE, 0.45f, 0.45f, text);
+			NetHudBar(x, 31.0f, 190.5f, 7.0f, part, part > 0.34f ? 0xFF40E060 : 0xFFFF5040);
 		}
 		int seconds = (int)left + 1;
 		(void)seconds;   // (the versus game shows no clock: the game is over when one is left, or after TAG_MINUTES)

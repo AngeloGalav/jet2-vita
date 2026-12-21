@@ -198,28 +198,33 @@ static DWORD RegistryNumber(const char * key, const char * value) {
 	RegGetValueA(HKEY_LOCAL_MACHINE, key, value, RRF_RT_REG_DWORD, nullptr, &number, &size);
 	return number;
 }
-static void Machine(FILE * file) {
+// The machine, in two lines: its system, and its processor and memory (the log's header, and the online world's
+// report of this machine: host/online.cpp)
+static std::string MachineText() {
 	// Windows: its name says 10 on 11 too, so 11 is told by the build
 	const char * nt = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
-	char product[128], display[64], build[32];
+	char product[128], display[64], build[32], text[512];
 	RegistryText(nt, "ProductName", product, sizeof product);
 	RegistryText(nt, "DisplayVersion", display, sizeof display);
 	RegistryText(nt, "CurrentBuildNumber", build, sizeof build);
 	if (atoi(build) >= 22000 && !strncmp(product, "Windows 10", 10)) memcpy(product + 8, "11", 2);
-	fprintf(file, "%s %s, build %s.%lu%s\n", product, display, build, RegistryNumber(nt, "UBR"),
-	        GetModuleHandleA("ntdll.dll") && GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") ? " (Wine)" : "");
+	int at = snprintf(text, sizeof text, "%s %s, build %s.%lu%s\n", product, display, build, RegistryNumber(nt, "UBR"),
+	                  GetModuleHandleA("ntdll.dll") && GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") ? " (Wine)" : "");
 	char cpu[128];
 	RegistryText("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString", cpu, sizeof cpu);
 	for (size_t n = strlen(cpu); n && cpu[n - 1] == ' '; n--) cpu[n - 1] = 0;   // (some pad it with spaces)
 	MEMORYSTATUSEX memory = { sizeof memory };
 	GlobalMemoryStatusEx(&memory);
-	fprintf(file, "%s, %lu threads; memory %.1f GB, %.1f GB free\n", cpu, GetActiveProcessorCount(ALL_PROCESSOR_GROUPS),
-	        memory.ullTotalPhys / 1073741824.0, memory.ullAvailPhys / 1073741824.0);
+	snprintf(text + at, sizeof text - at, "%s, %lu threads; memory %.1f GB, %.1f GB free\n", cpu, GetActiveProcessorCount(ALL_PROCESSOR_GROUPS),
+	         memory.ullTotalPhys / 1073741824.0, memory.ullAvailPhys / 1073741824.0);
+	return text;
 }
 #else
-static void Machine(FILE * file) {
+static std::string MachineText() {
+	char text[512] = "";
+	int at = 0;
 	struct utsname name;
-	if (!uname(&name)) fprintf(file, "%s %s, %s\n", name.sysname, name.release, name.machine);
+	if (!uname(&name)) at = snprintf(text, sizeof text, "%s %s, %s\n", name.sysname, name.release, name.machine);
 	char cpu[128] = "a processor";
 	unsigned long long memory = 0;
 #ifdef __APPLE__
@@ -228,9 +233,22 @@ static void Machine(FILE * file) {
 	size = sizeof memory;
 	sysctlbyname("hw.memsize", &memory, &size, nullptr, 0);
 #else
+	// (an Intel's or AMD's name; an ARM's chip, where its kernel says it)
+	if (FILE * info = fopen("/proc/cpuinfo", "r")) {
+		char line[256];
+		while (fgets(line, sizeof line, info)) {
+			const char * colon = strchr(line, ':');
+			if (!colon || (strncmp(line, "model name", 10) && strncmp(line, "Hardware", 8))) continue;
+			snprintf(cpu, sizeof cpu, "%s", colon + 1 + (colon[1] == ' '));
+			cpu[strcspn(cpu, "\r\n")] = 0;
+			break;
+		}
+		fclose(info);
+	}
 	memory = (unsigned long long)sysconf(_SC_PHYS_PAGES) * (unsigned long long)sysconf(_SC_PAGESIZE);
 #endif
-	fprintf(file, "%s, %ld threads; memory %.1f GB\n", cpu, sysconf(_SC_NPROCESSORS_ONLN), memory / 1073741824.0);
+	snprintf(text + at, sizeof text - at, "%s, %ld threads; memory %.1f GB\n", cpu, sysconf(_SC_NPROCESSORS_ONLN), memory / 1073741824.0);
+	return text;
 }
 #endif
 
@@ -253,7 +271,7 @@ static void Header(FILE * file) {
 	std::string folder(exe, exeName - exe);
 	std::replace(folder.begin(), folder.end(), '\\', (char)fs::path::preferred_separator);
 	fprintf(file, "folder %s\n", folder.c_str());
-	Machine(file);
+	fputs(MachineText().c_str(), file);
 	if (FILE * ini = fopen(HostIniPath(), "r")) {
 		char line[512], all[4096] = "";
 		size_t used = 0;
