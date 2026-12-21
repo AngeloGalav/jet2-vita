@@ -33,6 +33,8 @@ void NetGhostPose(CPlayer * player);
 void NetGhostMeet(CPlayer * player);
 void NetGhostNameplate(CPlayer * player);
 void NetGhostPlainModels(CPlayer * player);
+int NetGhostIndex(const CPlayer * player);
+extern "C" void HostSkinOwner(int ghost);   // host/skins.cpp
 
 #define ABS(x) ((x) < 0 ? -(x) : (x))
 
@@ -1323,7 +1325,11 @@ BOOL NetRaceWatching();   // port: Mission/NetRace.cpp
 void CPlayer::DrawListDefault(unsigned phase) {
 	if (this->movementState != MOVESTATE_EVENT || NetGhostIs(this)) {
 		// port: a spectator of an event of the online world is not there to be seen, in their own game either
-		if (NetGhostIs(this) || this->controllerIndex != 0 || !NetRaceWatching()) this->DrawPlayer(phase);
+		// port: other players are drawn with their own skin
+		int ghost = NetGhostIndex(this);
+		if (ghost >= 0) HostSkinOwner(ghost);
+		if (ghost >= 0 || this->controllerIndex != 0 || !NetRaceWatching()) this->DrawPlayer(phase);
+		if (ghost >= 0) HostSkinOwner(-1);
 		if (phase == 5 && NetGhostIs(this)) NetGhostNameplate(this);   // port: the other player's name over them
 	}
 	if (phase == 5) NetGhostPlainModels(this);   // port: the other players shown as plain models

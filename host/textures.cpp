@@ -17,8 +17,11 @@
 #include <vector>
 #include "host.h"
 #include "png.h"
+#include "skin.h"
 
 int HostWatchChanged(const void * data, SIZE_T bytes, uint32_t & seen);   // watch.cpp
+int HostSkinPictureOf(const uint8_t * data, size_t bytes, unsigned width, unsigned height, unsigned format);   // skins.cpp
+gpu::Texture * HostSkinTexture(int picture);
 
 static unsigned s_frame = 1;
 unsigned g_textureEpoch = 1;   // moves on whenever a texture may have to be looked at again: what device.cpp remembers of one is of this
@@ -241,15 +244,15 @@ namespace {
 const UINT MOD_WIDE[5] = { 128, 128, 384, 512, 1024 }, MOD_HIGH[5] = { 128, 128, 256, 256, 256 };
 
 // The pixels (BGRA) as the game has a graffiti: blocks of 16 bytes, sixteen alphas of four bits and then two colours
-// (565) and sixteen choices of the four between them (the Xbox's format 0x0E)
-void ModEncode(const std::vector<uint32_t> & pixels, UINT wide, UINT high, uint8_t * out) {
+// (565) and sixteen choices of the four between them (the Xbox's format 0x0E). Without alpha: DXT1 (0x0C).
+void ModEncode(const std::vector<uint32_t> & pixels, UINT wide, UINT high, uint8_t * out, bool alpha = true) {
 	for (UINT by = 0; by < high; by += 4)
-		for (UINT bx = 0; bx < wide; bx += 4, out += 16) {
+		for (UINT bx = 0; bx < wide; bx += 4, out += alpha ? 16 : 8) {
 			int c[16][3], low[3] = { 255, 255, 255 }, top[3] = { 0, 0, 0 }, seen = 0;
 			uint64_t alphas = 0;
 			for (int i = 0; i < 16; i++) {
 				uint32_t p = pixels[(by + i / 4) * wide + bx + i % 4];
-				int a = ((p >> 24) * 15 + 127) / 255;
+				int a = alpha ? ((p >> 24) * 15 + 127) / 255 : 15;
 				alphas |= (uint64_t)a << i * 4;
 				for (int k = 0; k < 3; k++) c[i][k] = p >> (16 - k * 8) & 255;   // red, green, blue
 				if (!a) continue;
@@ -284,6 +287,12 @@ void ModEncode(const std::vector<uint32_t> & pixels, UINT wide, UINT high, uint8
 					if (d < least) least = d, best = n;
 				}
 				choices |= (uint32_t)best << i * 2;
+			}
+			if (!alpha) {
+				if (c0 < c1) std::swap(c0, c1), choices ^= 0x55555555;   // keep 4-colour mode
+				if (c0 == c1) choices = 0;
+				memcpy(out, &c0, 2), memcpy(out + 2, &c1, 2), memcpy(out + 4, &choices, 4);
+				continue;
 			}
 			memcpy(out, &alphas, 8);
 			memcpy(out + 8, &c0, 2), memcpy(out + 10, &c1, 2), memcpy(out + 12, &choices, 4);
@@ -351,37 +360,13 @@ extern "C" int HostModGraffiti(int size, void * out) {
 	return 1;
 }
 
-// One 4x4 block of BC1/2/3 as BGRA.
-void HostDecodeBlock(DWORD format, const uint8_t * block, uint32_t out[16]) {
-	const uint8_t * colour = format == 0x0C ? block : block + 8;
-	uint16_t c0 = colour[0] | colour[1] << 8, c1 = colour[2] | colour[3] << 8;
-	uint32_t r[4], g[4], b[4], a[4] = { 255, 255, 255, 255 };
-	r[0] = E5(c0 >> 11), g[0] = E6(c0 >> 5 & 63), b[0] = E5(c0 & 31);
-	r[1] = E5(c1 >> 11), g[1] = E6(c1 >> 5 & 63), b[1] = E5(c1 & 31);
-	if (format != 0x0C || c0 > c1) {
-		r[2] = (2 * r[0] + r[1]) / 3, g[2] = (2 * g[0] + g[1]) / 3, b[2] = (2 * b[0] + b[1]) / 3;
-		r[3] = (r[0] + 2 * r[1]) / 3, g[3] = (g[0] + 2 * g[1]) / 3, b[3] = (b[0] + 2 * b[1]) / 3;
-	} else {
-		r[2] = (r[0] + r[1]) / 2, g[2] = (g[0] + g[1]) / 2, b[2] = (b[0] + b[1]) / 2;
-		r[3] = g[3] = b[3] = 0, a[3] = 0;
-	}
-	uint32_t bits = colour[4] | colour[5] << 8 | colour[6] << 16 | (uint32_t)colour[7] << 24;
-	uint8_t alpha[16];
-	if (format == 0x0E) {
-		for (int i = 0; i < 16; i++) alpha[i] = (uint8_t)E4(block[i / 2] >> (i & 1) * 4 & 15);
-	} else if (format == 0x0F) {
-		uint32_t a0 = block[0], a1 = block[1], table[8] = { a0, a1 };
-		for (int i = 2; i < 8; i++)
-			table[i] = a0 > a1 ? ((8 - i) * a0 + (i - 1) * a1) / 7 : i < 6 ? ((6 - i) * a0 + (i - 1) * a1) / 5 : i == 6 ? 0 : 255;
-		uint64_t indices = 0;
-		for (int i = 0; i < 6; i++) indices |= (uint64_t)block[2 + i] << 8 * i;
-		for (int i = 0; i < 16; i++) alpha[i] = (uint8_t)table[indices >> 3 * i & 7];
-	}
-	for (int i = 0; i < 16; i++) {
-		int k = bits >> 2 * i & 3;
-		out[i] = Argb(format == 0x0C ? a[k] : alpha[i], r[k], g[k], b[k]);
-	}
+// BGRA to DXT3 (alpha) or DXT1, for skins sent online
+void HostEncodeBlocks(const std::vector<uint32_t> & pixels, UINT wide, UINT high, bool alpha, uint8_t * out) {
+	ModEncode(pixels, wide, high, out, alpha);
 }
+
+// One 4x4 block of BC1/2/3 as BGRA.
+void HostDecodeBlock(DWORD format, const uint8_t * block, uint32_t out[16]) { skin::DecodeBlock(format, block, out); }
 
 // texdump\<hash>_<w>x<h>_<format>.png: the top level of a 2D texture, once
 static void Dump(const XTextureInfo & info, const uint8_t * data, uint64_t hash) {
@@ -480,6 +465,7 @@ struct CacheEntry {
 	uint64_t hash = 0;
 	uint32_t written = 0;   // the generation of its pages last seen (HostWatchChanged)
 	bool hd = false;        // drawn from a replacement in the hd folder
+	int skin = -1;          // character texture id (host/skins.cpp), or -1
 	unsigned checked = 0;
 	unsigned used = 0;
 };
@@ -581,6 +567,7 @@ bool HostGetTexture(const XPixelContainer * texture, HostTexture & out) {
 				g_spentCount[SPENT_CREATE]++;
 				if (!made) return false;
 				entry.hash = hash;
+				entry.skin = info.cube || info.volume ? -1 : HostSkinPictureOf(data, bytes, info.width, info.height, info.format);
 			}
 		}
 	}
@@ -590,5 +577,7 @@ bool HostGetTexture(const XPixelContainer * texture, HostTexture & out) {
 	out.scaleV = info.linear ? 1.0f / info.height : 1.0f;
 	out.dimension = info.cube ? 6 : info.volume ? 3 : 2;
 	out.hd = entry.hd;
+	if (entry.skin >= 0)
+		if (gpu::Texture * skin = HostSkinTexture(entry.skin)) out.texture = skin, out.hd = true;
 	return true;
 }

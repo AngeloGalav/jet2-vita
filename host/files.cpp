@@ -2,10 +2,14 @@
 // folder beside it. save has the game's save, JSRFDATA.SAV; a graffiti the player drew and saved is a folder of mods\\graffiti.
 #include <windows.h>
 #include <ctype.h>
+#include <wctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+#include <algorithm>
+#include <map>
+#include <set>
 #include <vector>
 #include "host.h"
 #include "net.h"
@@ -79,6 +83,17 @@ std::wstring HostSaveFolder() { return SaveFolder(); }
 
 // The game's cache of the disc's files, which it makes again when it is not there: cache beside the executable (in a
 // test's save folder when it has its own). Up to 0.9.10 it was save\Z, which is moved, so save has only saves.
+static const std::wstring & CacheFolder();
+// Other players' models, downloaded (host/skins.cpp)
+std::wstring HostNetFolder() {
+	static std::wstring folder = [] {
+		std::wstring f = CacheFolder() + L"net\\";
+		CreateDirectoryW(f.c_str(), nullptr);
+		return f;
+	}();
+	return folder;
+}
+
 static const std::wstring & CacheFolder() {
 	static std::wstring folder = [] {
 		std::wstring base = getenv("JSRF_SAVE") ? SaveFolder() + L"cache" : ExecutableFolder() + L"cache";
@@ -109,10 +124,24 @@ static const std::wstring & GraffitiFolder() {
 
 std::wstring HostGraffitiFolder() { return GraffitiFolder(); }   // host/textures.cpp: the pictures put there
 
+static const std::map<std::wstring, std::wstring> & ModFiles();
 static std::wstring Translate(const char * name) {
+	static bool ready = (ModFiles(), true);   // clear modded files from the cache before anything is read
+	(void)ready;
 	if (!_strnicmp(name, "U:\\$graffiti\\", 13)) return GraffitiFolder() + Widen(name + 13);
 	// port: a custom song, D:\$custom\N.adx, is the cache file of song N (host/music.cpp)
 	if (!_strnicmp(name, "D:\\$custom\\", 11)) return HostCustomMusicFile(atoi(name + 11));
+	// another player's model (host/skins.cpp): D:\$net\<k>\<Name>.dat, and the disc's file where it sent none
+	if (!_strnicmp(name, "D:\\$net\\", 7)) {
+		const char * rest = name + 7, * slash = strchr(rest, '\\');
+		unsigned k = (unsigned)atoi(rest);
+		if (!slash || !k || k > 255 || strchr(slash + 1, '\\') || strstr(slash + 1, "..")) return L"";
+		size_t length = strlen(slash + 1);
+		bool bin = length > 4 && !_stricmp(slash + 1 + length - 4, ".bin");
+		std::wstring file = HostNetFolder() + std::to_wstring(k) + (bin ? L"\\model.bin" : L"\\model.dat");
+		if (GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES) return file;
+		return DataFolder() + L"Media\\Player\\" + Widen(slash + 1);
+	}
 	if (name[0] && name[1] == ':') {
 		char drive = (char)toupper(name[0]);
 		std::wstring base;
@@ -132,16 +161,147 @@ static std::wstring Translate(const char * name) {
 	return Widen(name);
 }
 
+// ---- mods: files that replace the disc's ----
+// Any file under mods (except music, graffiti, skins) replaces the disc file with the same name, e.g.
+// mods\characters\Cool Beat\Beat.dat. Names the disc has in several folders need the path from Media on.
+// The cache (Z:) keeps copies of disc files, so at startup we delete the cached copies of modded files, and of files
+// modded last time (cache\mods.txt) so removing a mod works.
+static std::wstring Lower(std::wstring s) {
+	for (wchar_t & c : s) c = (wchar_t)towlower(c);
+	return s;
+}
+
+static void ListFiles(const std::wstring & folder, const std::wstring & under, std::vector<std::wstring> & out, int depth = 0) {
+	if (depth > 8) return;
+	WIN32_FIND_DATAW found;
+	HANDLE find = FindFirstFileW((folder + L"*").c_str(), &found);
+	if (find == INVALID_HANDLE_VALUE) return;
+	do {
+		std::wstring name = found.cFileName;
+		if (name == L"." || name == L".." || name[0] == L'.') continue;
+		if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ListFiles(folder + name + L"\\", under + name + L"\\", out, depth + 1);
+		else out.push_back(under + name);
+	} while (FindNextFileW(find, &found));
+	FindClose(find);
+}
+
+// A test's mods are in its save folder
+static const std::wstring & ModsFolder() {
+	static std::wstring folder = getenv("JSRF_SAVE") ? SaveFolder() + L"mods\\" : ExecutableFolder() + L"mods\\";
+	return folder;
+}
+std::wstring HostModsFolder() { return ModsFolder(); }   // (host/skins.cpp)
+
+// Lower-case disc path (media\...) -> mod file
+static const std::map<std::wstring, std::wstring> & ModFiles() {
+	static std::map<std::wstring, std::wstring> found = [] {
+		std::map<std::wstring, std::wstring> map;
+		std::vector<std::wstring> disc, mods;
+		ListFiles(DataFolder() + L"Media\\", L"media\\", disc);
+		// every tail of every disc path (beat.dat, player\beat.dat, media\player\beat.dat); empty if not unique
+		std::map<std::wstring, std::wstring> tails, names;
+		auto add = [](std::map<std::wstring, std::wstring> & to, const std::wstring & key, const std::wstring & path) {
+			auto it = to.find(key);
+			if (it == to.end()) to[key] = path;
+			else if (it->second != path) it->second.clear();
+		};
+		for (const std::wstring & path : disc) {
+			std::wstring lower = Lower(path);
+			for (size_t at = 0; at != std::wstring::npos; at = lower.find(L'\\', at + 1)) add(tails, lower.substr(at ? at + 1 : 0), lower);
+			add(names, lower.substr(lower.find_last_of(L'\\') + 1), lower);
+		}
+		std::vector<std::pair<std::wstring, std::wstring>> lost;   // disc path, mod file that lost it
+		ListFiles(ModsFolder(), L"", mods);
+		std::sort(mods.begin(), mods.end());
+		for (const std::wstring & rel : mods) {
+			std::wstring lower = Lower(rel), top = lower.substr(0, lower.find(L'\\'));
+			if (top == L"music" || top == L"graffiti" || top == L"skins" || lower.find(L"__macosx") != std::wstring::npos) continue;
+			// the longest tail of the mod's path the disc has, so Media\Sounds\pv_rapid.dat still finds Sounds\SE's
+			std::wstring disc;
+			for (size_t at = 0; at != std::wstring::npos; at = lower.find(L'\\', at + 1)) {
+				auto it = tails.find(lower.substr(at ? at + 1 : 0));
+				if (it != tails.end()) { disc = it->second; break; }
+			}
+			// a renamed file (GOTHBis.dat, VENOMpv_p_jam.dat): the longest disc name it ends with
+			std::wstring name = lower.substr(lower.find_last_of(L'\\') + 1);
+			for (size_t at = 1; disc.empty() && at + 7 <= name.size(); at++) {
+				auto it = names.find(name.substr(at));
+				if (it != names.end()) disc = it->second;
+			}
+			if (disc.empty()) continue;
+			if (map.count(disc)) {
+				HostLog("mods: %ls is left out: %ls has that file already", rel.c_str(), map[disc].c_str());
+				lost.push_back({ disc, rel });
+				continue;
+			}
+			map[disc] = rel;
+			HostLog("mods: %ls in place of the disc's %ls", rel.c_str(), disc.c_str());
+		}
+		// a model's .dat and .bin go together: when one of a mod's lost to another mod, its other half is left out too
+		auto folder = [](const std::wstring & path) { return path.substr(0, path.find_last_of(L'\\') + 1); };
+		for (auto & l : lost) {
+			std::wstring other = l.first, ext = other.substr(other.size() - 4);
+			if (ext != L".dat" && ext != L".bin") continue;
+			other.replace(other.size() - 4, 4, ext == L".dat" ? L".bin" : L".dat");
+			auto it = map.find(other);
+			if (it == map.end() || folder(it->second) != folder(l.second)) continue;
+			HostLog("mods: %ls is left out too", it->second.c_str());
+			map.erase(it);
+		}
+		for (auto & m : map) m.second = ModsFolder() + m.second;
+		std::wstring record = CacheFolder() + L"mods.txt";
+		std::set<std::wstring> clear;
+		if (FILE * file = _wfopen(record.c_str(), L"r")) {
+			char line[1024];
+			while (fgets(line, sizeof line, file)) {
+				line[strcspn(line, "\r\n")] = 0;
+				if (*line) clear.insert(Widen(line));
+			}
+			fclose(file);
+		}
+		for (auto & m : map) clear.insert(m.first);
+		for (const std::wstring & path : clear)
+			if (path.find(L"..") == std::wstring::npos) DeleteFileW((CacheFolder() + path).c_str());
+		if (map.empty()) DeleteFileW(record.c_str());
+		else if (FILE * file = _wfopen(record.c_str(), L"w")) {
+			for (auto & m : map) {
+				std::string narrow(m.first.begin(), m.first.end());
+				fprintf(file, "%s\n", narrow.c_str());
+			}
+			fclose(file);
+		}
+		return map;
+	}();
+	return found;
+}
+
+// The mod file for a D: path, if any
+static const std::wstring * ModFile(const char * name) {
+	if (!name[0] || name[1] != ':' || toupper(name[0]) != 'D') return nullptr;
+	const char * rest = name + 2;
+	while (*rest == '\\' || *rest == '/') rest++;
+	std::wstring key = Lower(Widen(ItalianFile(rest).c_str()));
+	for (wchar_t & c : key) if (c == L'/') c = L'\\';
+	auto it = ModFiles().find(key);
+	return it == ModFiles().end() ? nullptr : &it->second;
+}
+
+static std::wstring TranslateRead(const char * name) {
+	if (const std::wstring * mod = ModFile(name)) return *mod;
+	return Translate(name);
+}
+
+// Whether a mod replaces this disc file (host/skins.cpp)
+extern "C" int HostDiscFileModded(const char * name) { return ModFile(name) != nullptr; }
+
 // Whether a file of the disc is there (D:\Media\Mission\mssn0225.bin): for the tests' starts (host/start.cpp,
 // JSRF_BLOCKING in src/JSRF/Mission/CMission.cpp), which leave out a mission the disc does not have.
 extern "C" int HostDiscFileExists(const char * name) {
-	return GetFileAttributesW(Translate(name).c_str()) != INVALID_FILE_ATTRIBUTES;
+	return GetFileAttributesW(TranslateRead(name).c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
-// A file of the disc, whole, in memory of malloc's (NULL when it is not there): for what the online game takes of a
-// mission's file that the game itself has not loaded (Mission/NetDoors.cpp)
-extern "C" void * HostDiscFileWhole(const char * name, unsigned * size) {
-	HANDLE file = CreateFileW(Translate(name).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+static void * ReadWhole(const std::wstring & path, unsigned * size) {
+	HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
 	if (file == INVALID_HANDLE_VALUE) return nullptr;
 	DWORD bytes = GetFileSize(file, nullptr), done = 0;
 	void * block = bytes && bytes != INVALID_FILE_SIZE ? malloc(bytes) : nullptr;
@@ -151,12 +311,18 @@ extern "C" void * HostDiscFileWhole(const char * name, unsigned * size) {
 	return block;
 }
 
+// A file of the disc, whole, in memory of malloc's (NULL when it is not there): for what the online game takes of a
+// mission's file that the game itself has not loaded (Mission/NetDoors.cpp)
+extern "C" void * HostDiscFileWhole(const char * name, unsigned * size) { return ReadWhole(TranslateRead(name), size); }
+// The disc's own file, never a mod's
+extern "C" void * HostDiscFileOriginal(const char * name, unsigned * size) { return ReadWhole(Translate(name), size); }
+
 extern "C" void HostDiscFileFree(void * block) { free(block); }
 
 // How long an ADX stream of the disc plays, in 60 Hz frames, from its header (0: not one, or not there): what a
 // network session takes a stream's state from, in place of the stream (CTrtADXStreamManagerXbox.cpp)
 extern "C" int HostStreamFrames(const char * name) {
-	HANDLE file = CreateFileW(Translate(name).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+	HANDLE file = CreateFileW(TranslateRead(name).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
 	if (file == INVALID_HANDLE_VALUE) return 0;
 	unsigned char h[16] = {};
 	DWORD done = 0;
@@ -173,7 +339,8 @@ HANDLE __stdcall HostCreateFile(const char * name, DWORD access, DWORD share, SE
                                 DWORD disposition, DWORD flags, HANDLE model) {
 	// unbuffered reads assume the sector sizes of the Xbox's drives
 	flags &= ~FILE_FLAG_NO_BUFFERING;
-	HANDLE file = CreateFileW(Translate(name).c_str(), access, share | FILE_SHARE_READ, security, disposition, flags, model);
+	bool reading = !(access & GENERIC_WRITE) && disposition == OPEN_EXISTING;
+	HANDLE file = CreateFileW((reading ? TranslateRead(name) : Translate(name)).c_str(), access, share | FILE_SHARE_READ, security, disposition, flags, model);
 	if (getenv("JSRF_FILES")) HostLog("open %s%s", name, file == INVALID_HANDLE_VALUE ? " (missing)" : "");
 	HostEvent("open %s%s", name, file == INVALID_HANDLE_VALUE ? " (missing)" : "");
 	// T:, U: and Z: miss as a matter of course: the game looks in its cache on Z: before the disc, and for saves that
@@ -188,7 +355,7 @@ HANDLE __stdcall HostCreateFile(const char * name, DWORD access, DWORD share, SE
 
 HANDLE __stdcall HostFindFirstFile(const char * name, WIN32_FIND_DATAA * out) {
 	WIN32_FIND_DATAW data;
-	HANDLE find = FindFirstFileW(Translate(name).c_str(), &data);
+	HANDLE find = FindFirstFileW(TranslateRead(name).c_str(), &data);
 	if (find != INVALID_HANDLE_VALUE) {
 		out->dwFileAttributes = data.dwFileAttributes;
 		out->ftCreationTime = data.ftCreationTime;

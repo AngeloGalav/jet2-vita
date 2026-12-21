@@ -30,6 +30,7 @@ enum Type : uint8_t {
 	ITEMS,
 	LINK, SAVE,                                            // (0.9.16: a server before it drops them unread)
 	CLOCK, DID,                                            // the server's clock, and what a player did that the others must know now (below)
+	SKIN, SKINASK, SKINS,                                  // skins (below); older servers drop these
 	TYPES
 };
 inline bool Sealed(int type) { return type >= JOIN && type < TYPES; }
@@ -247,8 +248,16 @@ inline bool GetState(Reader & r, GhostState & s, bool stamped = true) {
 // have gone. A painter's graffiti is one of each of the five sizes: one of the 150 the disc has, by its number, or one
 // the player drew, which is its picture (the compressed texture as the game keeps it) named by a hash of it.
 const int PAINT_TAGS = 16 * 80, PAINT_MARKS = 10, SIZES = 5, DISC_TAGS = 150;
-const size_t PICTURE[SIZES] = { 0x4000, 0x4000, 0x18000, 0x20000, 0x40000 };
+// Picture kinds for PIECEASK/PIECES: the five graffiti sizes, skin textures (512x512 DXT1 or DXT3), then a custom
+// model's .dat and .bin, whose sizes vary (the skin names them)
+const int SKIN_PLAIN = SIZES, SKIN_ALPHA = SIZES + 1, MODEL_DAT = SIZES + 2, MODEL_BIN = SIZES + 3, KINDS = SIZES + 4;
+const unsigned SKIN_SIDE = 512;
+const size_t PICTURE[KINDS] = { 0x4000, 0x4000, 0x18000, 0x20000, 0x40000, 0x20000, 0x40000, 4u << 20, 2u << 20 };   // models: at most
 const size_t PIECE = 1024;
+inline bool ModelKind(int kind) { return kind == MODEL_DAT || kind == MODEL_BIN; }
+inline bool PictureBytesOk(int kind, size_t bytes) {
+	return kind >= 0 && kind < KINDS && (ModelKind(kind) ? bytes >= 0x20 && bytes <= PICTURE[kind] : bytes == PICTURE[kind]);
+}
 
 // What the game is told of a painter's graffiti (src/JSRF/Graffiti/NetGraffiti.cpp has the same)
 struct Choice {
@@ -438,6 +447,46 @@ inline bool FreeTag(int tag, int gang) {
 }
 inline int TagPrice(int tag) { return tag < 0 || tag >= BOARD_TAGS ? 0 : (25 * (1 + tag / 28) + 5 * (tag % 28)) / 2; }
 inline bool OwnsTag(const Account & a, int tag, int gang) { return FreeTag(tag, gang) || (a.tags[tag >> 3] >> (tag & 7) & 1); }
+
+// ---- skins ----
+// SKIN: a game's current skin (character, then kind + hash per texture, hash 0 = none), sent every few seconds.
+// SKINASK: a list of slots; SKINS: slot + skin for each. Textures are fetched like graffiti pictures.
+// A custom model replaces the textures: model[0] is the .dat, model[1] the .bin (hash 0 = the disc's .bin).
+const int SKIN_MOST = 4, SKIN_NONE = 255;
+struct Skin {
+	uint8_t character = SKIN_NONE;
+	uint8_t kind[SKIN_MOST] = {};
+	uint64_t hash[SKIN_MOST] = {};
+	uint64_t model[2] = {};
+	uint32_t modelBytes[2] = {};
+};
+inline bool operator==(const Skin & a, const Skin & b) {
+	return a.character == b.character && !memcmp(a.kind, b.kind, sizeof a.kind) && !memcmp(a.hash, b.hash, sizeof a.hash) &&
+	       !memcmp(a.model, b.model, sizeof a.model) && !memcmp(a.modelBytes, b.modelBytes, sizeof a.modelBytes);
+}
+inline void PutSkin(Writer & w, const Skin & s) {
+	w.u8(s.character);
+	for (int i = 0; i < SKIN_MOST; i++) w.u8(s.kind[i]), w.u64(s.hash[i]);
+	for (int i = 0; i < 2; i++) w.u64(s.model[i]), w.u32(s.modelBytes[i]);
+}
+// Players' own models aren't sent yet: their checker isn't finished (host/modelcheck.h)
+const bool MODELS_ONLINE = false;
+
+inline void GetSkin(Reader & r, Skin & s) {
+	s = Skin();
+	s.character = r.u8();
+	if (s.character >= CHARACTERS) s.character = SKIN_NONE;
+	for (int i = 0; i < SKIN_MOST; i++) {
+		s.kind[i] = r.u8(), s.hash[i] = r.u64();
+		if ((s.kind[i] != SKIN_PLAIN && s.kind[i] != SKIN_ALPHA) || !s.hash[i] || s.character == SKIN_NONE) s.kind[i] = 0, s.hash[i] = 0;
+	}
+	for (int i = 0; i < 2; i++) s.model[i] = r.u64(), s.modelBytes[i] = r.u32();
+	for (int i = 0; i < 2; i++)
+		if (!MODELS_ONLINE || !s.model[i] || !PictureBytesOk(MODEL_DAT + i, s.modelBytes[i]) || s.character == SKIN_NONE) s.model[i] = 0, s.modelBytes[i] = 0;
+	if (!s.model[0]) s.model[1] = 0, s.modelBytes[1] = 0;   // a .bin alone is nothing
+	if (s.model[0])
+		for (int i = 0; i < SKIN_MOST; i++) s.kind[i] = 0, s.hash[i] = 0;
+}
 
 // ---- events ----
 // A versus game played in the world: someone starts it (/race), everyone is told and has thirty seconds to join, those who did

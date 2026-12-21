@@ -359,6 +359,20 @@ EDITS = {
         # read all the time (a crash in PickupList, or a loading that never ended).
         ('		VirtualFree(this->currentPlayerTempFileBuf, 0, MEM_RELEASE);\n		this->nextCurrentCharReadSwitch = eREADPLAYERPROGRESS_READPCMN;',
          '		VirtualFree(this->currentPlayerTempFileBuf, 0, MEM_RELEASE);\n		this->currentPlayerTempFileBuf = NULL;\n		this->nextCurrentCharReadSwitch = eREADPLAYERPROGRESS_READPCMN;'),
+        # a .dat with more than ten textures wrote past textureKeys, into textureCount and then anywhere
+        ('								character->textureKeys[character->textureCount++] = g_textureSlots.ParseTexture(data);',
+         '								if (character->textureCount < 10) character->textureKeys[character->textureCount++] = g_textureSlots.ParseTexture(data);'),
+        # another player's own model loads as character | k << 16 from A:\$net\k (no Z: cache); plain ids never match it
+        ('		wsprintf(pathBuf, "D:\\\\Media\\\\Player\\\\%s.bin", g_pczPlayerFileNameMap[this->characterId & 0xFF]);',
+         '		if (this->characterId >> 16) wsprintf(pathBuf, "A:\\\\$net\\\\%u\\\\%s.bin", this->characterId >> 16, g_pczPlayerFileNameMap[this->characterId & 0xFF]);\n'
+         '		else wsprintf(pathBuf, "D:\\\\Media\\\\Player\\\\%s.bin", g_pczPlayerFileNameMap[this->characterId & 0xFF]);'),
+        ('		wsprintf(pathBuf, "D:\\\\Media\\\\Player\\\\%s.dat", g_pczPlayerFileNameMap[this->characterId & 0xFF]);',
+         '		if (this->characterId >> 16) wsprintf(pathBuf, "A:\\\\$net\\\\%u\\\\%s.dat", this->characterId >> 16, g_pczPlayerFileNameMap[this->characterId & 0xFF]);\n'
+         '		else wsprintf(pathBuf, "D:\\\\Media\\\\Player\\\\%s.dat", g_pczPlayerFileNameMap[this->characterId & 0xFF]);'),
+        ('		if ((ch->charId & 0xFF) == id) {', '		if (ch->charId < 0x10000 && (ch->charId & 0xFF) == id) {'),
+    ],
+    'JSRF/Files/FileManagerPlayerGet.cpp': [
+        ('		if ((ch->charId & 0xFF) == id && ch->current == 0) {', '		if (ch->charId < 0x10000 && (ch->charId & 0xFF) == id && ch->current == 0) {'),
     ],
     # CRI's shared header declares these three with other parameter types than their definitions have, which MSVC's C
     # lets pass and clang does not: the unit that defines one does not see the header's declaration of it.

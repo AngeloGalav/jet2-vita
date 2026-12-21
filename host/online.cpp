@@ -39,6 +39,7 @@
 #include "host.h"
 #include "video.h"
 #include "netwire.h"
+#include "modelcheck.h"
 
 #ifndef JET2_VERSION
 #define JET2_VERSION "?"
@@ -59,6 +60,9 @@ extern "C" int HostAtTitle(void);
 std::wstring HostDataFolder();                               // host/files.cpp
 
 double HostGameSeconds();   // host/device.cpp
+
+int HostSkinMine(int character, int kinds[4], uint64_t hashes[4], const uint8_t * bytes[4]);   // host/skins.cpp
+bool HostModelMine(int character, const std::vector<uint8_t> * files[2]);                         // host/skins.cpp
 
 namespace {
 
@@ -399,6 +403,12 @@ Picture * FindPicture(int size, uint64_t hash) {
 	return nullptr;
 }
 
+// ---- skins (netwire.h) ----
+struct Skinned { Skin skin; bool known; double asked; int painter; };   // painter: who had the slot
+std::map<int, Skinned> s_skins;   // by slot
+Skin s_ownSkin;
+double s_ownSkinLooked, s_ownSkinSent;
+
 // ---- the event (netwire.h), as the server says it stands ----
 struct { int phase, id, race, me; double until, heard; std::string by; std::vector<Racer> racers; int kind, mission; uint32_t stake; int bets, laps; double go; } s_event;   // go: the moment it is played, on the server's clock (0: not known yet)
 int s_eventWish;                  // what this player asked for, of the event s_eventWishId: 1 in, 2 out
@@ -423,6 +433,8 @@ void WorldReset() {
 	s_account = {}, s_accountKnown = false;
 	s_sprayNumber = s_sprayTaken = 0;
 	s_chosen.clear();
+	s_skins.clear();
+	s_ownSkinSent = 0;
 	for (size_t i = 0; i < s_pictures.size();)
 		if (s_pictures[i].own) i++;
 		else s_pictures.erase(s_pictures.begin() + i);
@@ -593,7 +605,7 @@ void SendPieces(Reader & r) {
 	int size = r.u8();
 	uint64_t hash = r.u64();
 	int n = r.u8();
-	if (!r.ok || size >= SIZES || n > 16) return;
+	if (!r.ok || size >= KINDS || n > 16) return;
 	Picture * p = FindPicture(size, hash);
 	if (!p || !p->own || !p->whole) return;
 	for (; n > 0; n--) {
@@ -619,7 +631,7 @@ void TakePiece(Reader & r) {
 	uint8_t bytes[PIECE] = {};
 	if (length > PIECE) return;
 	r.bytes(bytes, length);
-	if (!r.ok || size >= SIZES) return;
+	if (!r.ok || size >= KINDS) return;
 	Picture * p = FindPicture(size, hash);
 	size_t from = index * PIECE;
 	if (!p || p->whole || p->bad || from >= p->bytes.size() || p->asked[index] < 0) return;
@@ -629,12 +641,138 @@ void TakePiece(Reader & r) {
 	p->asked[index] = -1;
 	if (--p->missing) return;
 	if (PictureHash(p->bytes.data(), p->bytes.size()) == hash) {
-		p->whole = true;
+		std::string why;
+		if (size == MODEL_DAT && !modelcheck::CheckDat(p->bytes.data(), p->bytes.size(), &why)) p->bad = true;
+		if (size == MODEL_BIN && !modelcheck::CheckBin(p->bytes.data(), p->bytes.size(), &why)) p->bad = true;
+		if (p->bad) Log("a model is refused: %s", why.c_str());
+		else p->whole = true;
 		return;
 	}
 	p->bad = ++p->failures >= 2;
 	p->missing = p->asked.size();
 	std::fill(p->asked.begin(), p->asked.end(), 0.0);
+}
+
+// Ask the server for pieces of a missing picture; false when enough are in flight
+bool Fetch(int size, uint64_t hash, double now, int & budget, int & fetching, size_t bytes = 0) {
+	if (!bytes) bytes = PICTURE[size];
+	Picture * p = FindPicture(size, hash);
+	if (p && (p->whole || p->bad || p->bytes.size() != bytes)) return true;
+	if (++fetching > 4) return false;
+	if (!p) {
+		auto held = [] { size_t n = 0; for (const Picture & q : s_pictures) n += q.own ? 0 : q.bytes.size(); return n; };
+		while (s_pictures.size() >= 96 || held() + bytes > (48u << 20)) {
+			size_t oldest = s_pictures.size();
+			for (size_t i = 0; i < s_pictures.size(); i++)
+				if (!s_pictures[i].own && (oldest == s_pictures.size() || s_pictures[i].used < s_pictures[oldest].used)) oldest = i;
+			if (oldest == s_pictures.size()) return false;
+			s_pictures.erase(s_pictures.begin() + oldest);
+		}
+		Picture fresh = {};
+		fresh.size = size;
+		fresh.hash = hash;
+		fresh.bytes.resize(bytes);
+		fresh.asked.assign((bytes + PIECE - 1) / PIECE, 0.0);
+		fresh.missing = fresh.asked.size();
+		fresh.used = now;
+		s_pictures.push_back(fresh);
+		p = &s_pictures.back();
+	}
+	Writer w;
+	w.u8((uint8_t)size);
+	w.u64(hash);
+	std::vector<uint16_t> pieces;
+	for (size_t i = 0; i < p->asked.size() && (int)pieces.size() < std::min(budget, 16); i++)
+		if (p->asked[i] >= 0 && (p->asked[i] == 0 || now - p->asked[i] > 0.5)) {
+			p->asked[i] = now;
+			pieces.push_back((uint16_t)i);
+		}
+	if (pieces.empty()) return true;
+	budget -= (int)pieces.size();
+	w.u8((uint8_t)pieces.size());
+	for (uint16_t piece : pieces) w.u16(piece);
+	Send(PIECEASK, w);
+	return true;
+}
+
+// Send our skin to the server and ask for the skins of players we can see
+void Skins(double now) {
+	if (now - s_ownSkinLooked >= 1) {
+		s_ownSkinLooked = now;
+		int kinds[SKIN_MOST];
+		uint64_t hashes[SKIN_MOST];
+		const uint8_t * bytes[SKIN_MOST];
+		Skin mine;
+		int character = s_mine.character;
+		if (HostSkinMine(character, kinds, hashes, bytes)) {
+			mine.character = (uint8_t)character;
+			for (int i = 0; i < SKIN_MOST; i++) {
+				if (!hashes[i]) continue;
+				mine.kind[i] = (uint8_t)kinds[i], mine.hash[i] = hashes[i];
+				if (Picture * p = FindPicture(kinds[i], hashes[i])) { if (p->own) continue; }
+				Picture p = {};
+				p.size = kinds[i];
+				p.hash = hashes[i];
+				p.own = p.whole = true;
+				p.bytes.assign(bytes[i], bytes[i] + PICTURE[kinds[i]]);
+				s_pictures.push_back(p);
+			}
+		}
+		const std::vector<uint8_t> * files[2] = {};
+		if (HostModelMine(character, files)) {
+			mine = Skin();
+			mine.character = (uint8_t)character;
+			for (int i = 0; i < 2; i++) {
+				if (!files[i]) continue;
+				mine.model[i] = PictureHash(files[i]->data(), files[i]->size());
+				mine.modelBytes[i] = (uint32_t)files[i]->size();
+				if (Picture * p = FindPicture(MODEL_DAT + i, mine.model[i])) { if (p->own) continue; }
+				Picture p = {};
+				p.size = MODEL_DAT + i;
+				p.hash = mine.model[i];
+				p.own = p.whole = true;
+				p.bytes = *files[i];
+				s_pictures.push_back(p);
+			}
+		}
+		for (size_t i = 0; i < s_pictures.size();) {   // drop our old skin pictures
+			const Picture & p = s_pictures[i];
+			bool used = false;
+			for (int k = 0; k < SKIN_MOST; k++) used = used || (mine.kind[k] == p.size && mine.hash[k] == p.hash);
+			for (int k = 0; k < 2; k++) used = used || (MODEL_DAT + k == p.size && mine.model[k] == p.hash);
+			if (p.own && p.size >= SIZES && !used) s_pictures.erase(s_pictures.begin() + i);
+			else i++;
+		}
+		if (!(mine == s_ownSkin)) {
+			s_ownSkin = mine, s_ownSkinSent = 0;
+			if (mine.character != SKIN_NONE) Log("this player's skin of character %d changed", mine.character);
+		}
+	}
+	if (now - s_ownSkinSent >= 3) {
+		s_ownSkinSent = now;
+		Writer w;
+		PutSkin(w, s_ownSkin);
+		Send(SKIN, w);
+	}
+	static double asked;
+	if (now - asked < 0.5) return;
+	asked = now;
+	Writer w;
+	w.u8(0);
+	int n = 0;
+	for (Remote & r : s_remotes) {
+		if (!r.slot || n >= 24) continue;
+		Skinned & s = s_skins[r.slot];
+		auto who = s_roster.slots.find(r.slot);
+		int painter = who == s_roster.slots.end() ? -1 : who->second.first;
+		if (painter != s.painter) s = Skinned{ Skin(), false, 0, painter };   // slot taken by someone else
+		if (s.known ? now - s.asked < 5 : now - s.asked < 1) continue;
+		s.asked = now;
+		w.u8((uint8_t)r.slot);
+		n++;
+	}
+	w.data[0] = (uint8_t)n;
+	if (n) Send(SKINASK, w);
 }
 
 // The pictures of the painters being shown that this game lacks, asked of the server: twelve pieces a tenth of a
@@ -660,45 +798,20 @@ void AskWorld(double now) {
 	int budget = 12, fetching = 0;
 	for (auto & c : s_chosen) {
 		if (!c.second.known || now - c.second.used > 30 || c.first == OwnerOf(s_painter, s_gang)) continue;
-		for (int size = 0; size < SIZES && budget > 0; size++) {
-			if (!(c.second.choice.custom >> size & 1)) continue;
-			uint64_t hash = c.second.choice.hash[size];
-			Picture * p = FindPicture(size, hash);
-			if (p && (p->whole || p->bad)) continue;
-			if (++fetching > 4) return;
-			if (!p) {
-				while (s_pictures.size() >= 96) {
-					size_t oldest = s_pictures.size();
-					for (size_t i = 0; i < s_pictures.size(); i++)
-						if (!s_pictures[i].own && (oldest == s_pictures.size() || s_pictures[i].used < s_pictures[oldest].used)) oldest = i;
-					if (oldest == s_pictures.size()) return;
-					s_pictures.erase(s_pictures.begin() + oldest);
-				}
-				Picture fresh = {};
-				fresh.size = size;
-				fresh.hash = hash;
-				fresh.bytes.resize(PICTURE[size]);
-				fresh.asked.assign((PICTURE[size] + PIECE - 1) / PIECE, 0.0);
-				fresh.missing = fresh.asked.size();
-				fresh.used = now;
-				s_pictures.push_back(fresh);
-				p = &s_pictures.back();
-			}
-			Writer w;
-			w.u8((uint8_t)size);
-			w.u64(hash);
-			std::vector<uint16_t> pieces;
-			for (size_t i = 0; i < p->asked.size() && (int)pieces.size() < std::min(budget, 16); i++)
-				if (p->asked[i] >= 0 && (p->asked[i] == 0 || now - p->asked[i] > 0.5)) {
-					p->asked[i] = now;
-					pieces.push_back((uint16_t)i);
-				}
-			if (pieces.empty()) continue;
-			budget -= (int)pieces.size();
-			w.u8((uint8_t)pieces.size());
-			for (uint16_t piece : pieces) w.u16(piece);
-			Send(PIECEASK, w);
-		}
+		for (int size = 0; size < SIZES && budget > 0; size++)
+			if (c.second.choice.custom >> size & 1)
+				if (!Fetch(size, c.second.choice.hash[size], now, budget, fetching)) return;
+	}
+	// the skins of the others shown
+	for (Remote & r : s_remotes) {
+		if (!r.slot) continue;
+		auto found = s_skins.find(r.slot);
+		if (found == s_skins.end() || !found->second.known) continue;
+		const Skin & skin = found->second.skin;
+		for (int i = 0; i < SKIN_MOST && budget > 0; i++)
+			if (skin.hash[i] && !Fetch(skin.kind[i], skin.hash[i], now, budget, fetching)) return;
+		for (int i = 0; i < 2 && budget > 0; i++)
+			if (skin.model[i] && !Fetch(MODEL_DAT + i, skin.model[i], now, budget, fetching, skin.modelBytes[i])) return;
 	}
 }
 
@@ -978,6 +1091,17 @@ void Receive(double now) {
 		}
 		case PIECEASK: SendPieces(r); break;
 		case PIECES: TakePiece(r); break;
+		case SKINS:
+			for (int n = r.u8(); n > 0 && r.ok; n--) {
+				int slot = r.u8();
+				Skin skin;
+				GetSkin(r, skin);
+				if (!r.ok || slot < 1 || slot > MOST_PLAYERS) break;
+				Skinned & s = s_skins[slot];
+				if (!s.known || !(s.skin == skin)) Log("player %d's skin: character %d", slot, skin.character == SKIN_NONE ? -1 : skin.character);
+				s.skin = skin, s.known = true;
+			}
+			break;
 		case CLOCK: ClockHeard(r, now); break;
 		case DID: {   // the server has this player's doings up to that one
 			uint16_t itemed = r.u16();
@@ -1106,6 +1230,7 @@ void Poll() {
 		Send(STATUS, w);
 	}
 	AskWorld(now);
+	Skins(now);
 	for (Remote & r : s_remotes)
 		if (r.slot && now - r.heard > 1.5) r.slot = 0;
 }
@@ -1504,7 +1629,7 @@ void HostNetGraffitiMine(int gang, const Choice * choice, const void * const * p
 		s_pictures.push_back(p);
 	}
 	for (size_t i = 0; i < s_pictures.size();)   // this player's own of before, which they no longer use
-		if (s_pictures[i].own && !(mine.custom >> s_pictures[i].size & 1 && mine.hash[s_pictures[i].size] == s_pictures[i].hash))
+		if (s_pictures[i].own && s_pictures[i].size < SIZES && !(mine.custom >> s_pictures[i].size & 1 && mine.hash[s_pictures[i].size] == s_pictures[i].hash))
 			s_pictures.erase(s_pictures.begin() + i);
 		else i++;
 	mine.custom |= CHOSEN;   // (theirs for this gang from now on: the server keeps it, and it is what they come back to)
@@ -1531,6 +1656,37 @@ int HostNetGraffitiPicture(int size, unsigned long long hash, void * out) {
 	p->used = Now();
 	memcpy(out, p->bytes.data(), PICTURE[size]);
 	return 1;
+}
+
+// Another player's skin texture, once downloaded (host/skins.cpp)
+bool HostNetSkinPicture(int ghost, int character, int index, const uint8_t ** bytes, int * kind, uint64_t * hash) {
+	if (ghost < 0 || ghost >= 28 || index < 0 || index >= SKIN_MOST || !s_remotes[ghost].slot) return false;
+	auto found = s_skins.find(s_remotes[ghost].slot);
+	if (found == s_skins.end() || !found->second.known) return false;
+	const Skin & skin = found->second.skin;
+	if (skin.character != character || !skin.hash[index]) return false;
+	Picture * p = FindPicture(skin.kind[index], skin.hash[index]);
+	if (!p || !p->whole) return false;
+	p->used = Now();
+	*bytes = p->bytes.data(), *kind = p->size, *hash = p->hash;
+	return true;
+}
+
+// Another player's custom model, once downloaded and checked: the .dat, and the .bin or null for the disc's
+bool HostNetModel(int ghost, int character, const std::vector<uint8_t> ** dat, const std::vector<uint8_t> ** bin, uint64_t * hash) {
+	if (ghost < 0 || ghost >= 28 || !s_remotes[ghost].slot) return false;
+	auto found = s_skins.find(s_remotes[ghost].slot);
+	if (found == s_skins.end() || !found->second.known) return false;
+	const Skin & skin = found->second.skin;
+	if (skin.character != character || !skin.model[0]) return false;
+	Picture * d = FindPicture(MODEL_DAT, skin.model[0]);
+	Picture * b = skin.model[1] ? FindPicture(MODEL_BIN, skin.model[1]) : nullptr;
+	if (!d || !d->whole || (skin.model[1] && (!b || !b->whole))) return false;
+	d->used = Now();
+	if (b) b->used = Now();
+	*dat = &d->bytes, *bin = b ? &b->bytes : nullptr;
+	*hash = skin.model[0] ^ skin.model[1] * 31;
+	return true;
 }
 
 // ---- tests (tools/nettest.py) ----

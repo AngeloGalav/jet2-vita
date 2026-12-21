@@ -65,11 +65,14 @@ extern "C" void HostNetGhostSend(const NetGhostState * mine);         // this ga
 extern "C" int  HostNetGhostGet(int index, NetGhostState * theirs);   // another's, as of now; 0: nobody is that one
 
 extern void HostLog(const char * format, ...);
+extern "C" void HostSkinOwner(int ghost);   // host/skins.cpp
+extern "C" UINT HostNetModelId(int ghost, int character);   // host/skins.cpp: character | k << 16 for their own model
+extern "C" void HostNetModelFreed(UINT id);
 struct Ghost {
 	CPlayerHolder * holder;
 	CPlayer *       player;      // the stand-in's, once the game has made it
 	CActBase *      input;       // its state, likewise
-	int             character;
+	int             character;   // the id its files are loaded by: their character, or a variant with their model
 	int             changing;    // ticks the player has asked to be another character
 	int             waiting;     // ticks before another try at a slot, after none was free
 	Motion *        pose;        // the pose shown: one frame, as many bones as the stand-in's character has
@@ -130,6 +133,13 @@ BOOL NetGhostIs(const CPlayer * player) {
 	for (int i = 0; i < GHOSTS; i++)
 		if (s_ghosts[i].player == player) return TRUE;
 	return FALSE;
+}
+
+// The ghost index of a stand-in, or -1
+int NetGhostIndex(const CPlayer * player) {
+	for (int i = 0; i < GHOSTS; i++)
+		if (player != NULL && s_ghosts[i].player == player) return i;
+	return -1;
 }
 
 extern UINT g_sphereColliderPartIds[12];   // PlayerMethodsTwo.cpp
@@ -409,6 +419,7 @@ void NetGhostPlainModels(CPlayer * player) {
 		}
 		if (g.state.bones > 0 || !DancePose(body->meshes, g.plainPose, (Motion *)FileGet(eFILETYPE_PLAYER, g.character, 4, g_playerAnimEntries[0xDA].fileIndex), i))
 			FillPose(g.plainPose, g.state);
+		HostSkinOwner(i);   // their skin
 		PushMatrix();
 		SetTranslateTransformedCoord(g.state.position);
 		RotateX(g.state.angles[0]);
@@ -437,6 +448,7 @@ void NetGhostPlainModels(CPlayer * player) {
 			}
 		}
 		PopMatrix();
+		HostSkinOwner(-1);
 		D3DVECTOR at;
 		at.x = g.state.position[0];
 		at.y = g.state.position[1];
@@ -530,6 +542,31 @@ static void ClearPlain(Ghost & g) {
 	g.plain = FALSE;
 	if (g.plainPose != NULL) operator delete(g.plainPose);
 	g.plainPose = NULL;
+}
+
+// Other players' own models (variant ids). Freed a few ticks after the last stand-in using one goes, and never
+// during a read, since freeing cancels it.
+static UINT s_variants[32];
+static int s_variantIdle[32];
+static void KeepVariant(UINT id) {
+	int free = -1;
+	for (int v = 0; v < 32; v++) {
+		if (s_variants[v] == id) return;
+		if (!s_variants[v] && free < 0) free = v;
+	}
+	if (free >= 0) s_variants[free] = id, s_variantIdle[free] = 0;
+}
+static void FreeVariants() {
+	for (int v = 0; v < 32; v++) {
+		if (!s_variants[v]) continue;
+		BOOL used = FALSE;
+		for (int i = 0; i < GHOSTS; i++) used |= (s_ghosts[i].holder || s_ghosts[i].plain) && (UINT)s_ghosts[i].character == s_variants[v];
+		if (used) { s_variantIdle[v] = 0; continue; }
+		if (++s_variantIdle[v] < 3 || IsReadPending()) continue;
+		if (FileCheck(eFILETYPE_PLAYER, s_variants[v])) FileFree(eFILETYPE_PLAYER, s_variants[v]);
+		HostNetModelFreed(s_variants[v]);
+		s_variants[v] = 0;
+	}
 }
 
 static void Remove(Ghost & g) {
@@ -728,18 +765,22 @@ void NetGhostsTick() {
 		if (g.holder && !Alive(g)) Remove(g);
 		BOOL here = me && HostNetGhostGet(i, &theirs) && theirs.place == mine.place && theirs.position[1] > -HIDDEN / 2;   // (not a spectator)
 		BOOL bot = here && HostNetGhostIsBot(i);
+		int want = here && !bot ? (int)HostNetModelId(i, theirs.character) : theirs.character;
 		// another character at most every few seconds: each change reads files and makes a player
-		if (g.holder && here && !bot && g.character != theirs.character && ++g.changing < 600) theirs.character = g.character;
+		if (g.holder && here && !bot && g.character != want && (g.character & 0xFF) != (want & 0xFF) && ++g.changing < 600) want = g.character;
 		// (one who is in a Tagger's Tag with this player, or no more, is made again: with a tag on their back, or without)
 		int target = here && !bot ? HostNetTagTarget(i) : 0;
-		if (g.holder && (!here || g.character != theirs.character || g.tag != (target != 0))) Remove(g);
-		if (g.plain && (!here || g.character != theirs.character)) ClearPlain(g);
+		if (g.holder && (!here || g.character != want || g.tag != (target != 0))) Remove(g);
+		if (g.plain && (!here || g.character != want)) ClearPlain(g);
 		if (!here) continue;
 		g.state = theirs;
 		if (!g.holder) {
 			// the character's files, read as a mission reads those of its own characters
-			if (!FileCheck(eFILETYPE_PLAYER, theirs.character)) {
-				if (!IsReadPending()) FileQueue(eFILETYPE_PLAYER, theirs.character);
+			if (!FileCheck(eFILETYPE_PLAYER, want)) {
+				if (!IsReadPending()) {
+					FileQueue(eFILETYPE_PLAYER, want);
+					if (want >> 16) KeepVariant(want);
+				}
 				continue;
 			}
 			// not before the roster says who they are, and so whether they are a bot
@@ -749,7 +790,7 @@ void NetGhostsTick() {
 				g.waiting--;
 				if (!g.plain) {
 					g.plain = TRUE;
-					g.character = theirs.character;
+					g.character = want;
 				}
 				continue;
 			}
@@ -757,8 +798,8 @@ void NetGhostsTick() {
 			position.x = theirs.position[0];
 			position.y = theirs.position[1];
 			position.z = theirs.position[2];
-			g.holder = new CPlayerHolder(theirs.character, &position, theirs.angles, 0);
-			g.character = theirs.character;
+			g.holder = new CPlayerHolder(want, &position, theirs.angles, 0);
+			g.character = want;
 			g.changing = 0;
 			if (g.holder->stateID == eACTID_NOTINDEXED) {   // no slot free
 				delete g.holder;
@@ -770,9 +811,10 @@ void NetGhostsTick() {
 			ClearPlain(g);
 			g.tag = target != 0;
 			g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_CONTROLLER_BASE + 0x80 + ((UINT)g.holder->stateID - eACTID_SOMEPLAYERSTATE_MIN)), g.tag);
-			HostLog("a player is shown here as character %d%s", theirs.character, g.tag ? ", with a tag on their back" : "");
+			HostLog("a player is shown here as character %d%s%s", want & 0xFF, want >> 16 ? " in their own model" : "", g.tag ? ", with a tag on their back" : "");
 		}
 		g.player = g.input ? PlayerOfState(g.holder->stateID) : NULL;
 		TagTick(i, g, target);
 	}
+	FreeVariants();
 }

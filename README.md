@@ -44,6 +44,16 @@ Or install the release's `android.apk` and pick an ISO that is on the phone. Kee
 Put `.mp3`, `.flac` or `.wav` files in `mods/music`. **N** or a click of the right stick skips a song.
 
 
+## Skins
+
+**Mods → Skins** in the launcher, then paint over your character's pictures. Everyone online sees your skin.
+
+
+## Character mods
+
+Put character mods (from GameBanana or anywhere, zipped or not) in `mods/characters`: **Mods → Custom Characters** opens it. Everyone online sees repaints; new models only you see.
+
+
 ## More than one device
 
 **Link** in the launcher: **Get a Code** on one device, type it on the other. Your saves and your online player are then the same on both.

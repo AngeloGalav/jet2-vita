@@ -280,7 +280,7 @@ void HostScriptTick() {
 	if (talk) HostScreen("talk");
 	else if (HostPlaying() && HostTalkOffered() >= 0) HostScreen("cantalk talk=%d", HostTalkOffered());   // (the talk mark is over them: the right trigger talks)
 	for (const std::string & said : s_now)
-		if (said.compare(0, 4, "step") && said.compare(0, 7, "cantalk") && said.compare(0, 5, "chat ") && said.compare(0, 9, "announce ") && said.compare(0, 12, "online:stage") && said.compare(0, 5, "sync ") && said.compare(0, 6, "music ")) busy = HostGameSeconds();
+		if (said.compare(0, 4, "step") && said.compare(0, 7, "cantalk") && said.compare(0, 5, "chat ") && said.compare(0, 9, "announce ") && said.compare(0, 12, "online:stage") && said.compare(0, 5, "sync ") && said.compare(0, 6, "music ") && said.compare(0, 5, "skin ")) busy = HostGameSeconds();
 	if (!HostPlaying()) busy = HostGameSeconds();
 	else HostScreen("play chapter=%d mission=%d character=%d%s", chapter, mission, character, HostGameSeconds() - busy >= 0.5 ? " free" : "");
 	s_last.swap(s_now);

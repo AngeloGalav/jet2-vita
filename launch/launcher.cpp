@@ -33,6 +33,7 @@
 #include "../host/vault.h"
 #include "../host/sdlkeys.h"
 #include "../host/icon.h"
+#include "../host/skin.h"
 namespace fs = std::filesystem;
 // The world's server and the public half of its key, as the game has them (host/online.cpp): build.py's, from
 // .local/online.txt. jsrf.ini's server= and serverkey= name another.
@@ -1078,9 +1079,14 @@ static const int SAMPLES = (int)std::size(s_samples) - 1;
 static const int SAMPLES = (int)std::size(s_samples);
 #endif
 
+#ifdef __ANDROID__   // no Mods page on Android
 enum { PAGE_GAME, PAGE_GRAPHICS, PAGE_CONTROLS, PAGE_LINK, PAGES };
 static const wchar_t * s_pageNames[PAGES] = { L"Game", L"Display", L"Controls", L"Link" };
-enum { IT_START = 1, IT_CHARACTER, IT_MSAA, IT_RESET, IT_LOOK, IT_SENS };
+#else
+enum { PAGE_GAME, PAGE_GRAPHICS, PAGE_CONTROLS, PAGE_MODS, PAGE_LINK, PAGES };
+static const wchar_t * s_pageNames[PAGES] = { L"Game", L"Display", L"Controls", L"Mods", L"Link" };
+#endif
+enum { IT_START = 1, IT_CHARACTER, IT_MSAA, IT_RESET, IT_LOOK, IT_SENS, IT_SKINS, IT_CUSTOM, IT_GRAFFITI, IT_MUSIC };
 // A row: a value of a list of them, or (no value) something to press. gap: space above it, between groups.
 struct Item {
 	const wchar_t * name; int * value; int count; std::wstring (*text)(int); int id; float gap;
@@ -1126,6 +1132,7 @@ static std::wstring OnOff(int i) { return i ? L"On" : L"Off"; }
 // The touch controls while a gamepad is connected: back at a touch of the screen, or not at all
 [[maybe_unused]] static std::wstring TouchText(int i) { return i ? L"On" : L"Off With A Gamepad"; }
 static std::wstring CustomMusicText(int i) { return i == 2 ? L"Only" : i == 1 ? L"Mixed" : L"Off"; }
+[[maybe_unused]] static std::wstring OpenText(int) { return L"Open Folder"; }
 // What the sound is made for, as host/sound.cpp's Output has them: whatever the system's device is, headphones,
 // two speakers, or the speakers of a 5.1 or a 7.1 system.
 static const struct { const char * word; const wchar_t * name; } s_outputs[] = {
@@ -1208,6 +1215,14 @@ static void BuildPages() {
 	s_pages[PAGE_CONTROLS] = {
 		{ L"Reset Controls", nullptr, 0, nullptr, IT_RESET },
 	};
+#ifndef __ANDROID__
+	s_pages[PAGE_MODS] = {   // each opens its folder
+		{ L"Skins", nullptr, 0, OpenText, IT_SKINS, 12 },
+		{ L"Custom Characters", nullptr, 0, OpenText, IT_CUSTOM },
+		{ L"Graffiti", nullptr, 0, OpenText, IT_GRAFFITI, 12 },
+		{ L"Music", nullptr, 0, OpenText, IT_MUSIC },
+	};
+#endif
 }
 
 static std::vector<Item> & Items() { return s_pages[s_page]; }
@@ -1463,6 +1478,8 @@ static void DrawRows(const Column & c) {
 				Text(L"<", left, top, c.size, down ? YELLOW : WHITE, value > 0 ? 1 : 0.35f);
 				Text(L">", right, top, c.size, up ? YELLOW : WHITE, value < item.count - 1 ? 1 : 0.35f);
 			}
+		} else if (item.text) {   // a button row
+			Text(item.text(0), c.value, top, c.size, colour, on ? 1 : 0.55f, 0, c.right - c.value - c.size);
 		}
 		y += c.pitch;
 	}
@@ -1731,6 +1748,10 @@ static const struct { const wchar_t * name, * help; } s_helps[] = {
 	{ L"Fog", L"The stages' distance fog." },
 	{ L"Cutscene Bars", L"The black bars over and under cutscenes." },
 	{ L"Reset Controls", L"Every key and button back to the default." },
+	{ L"Skins", L"Paint your character. Everyone online sees it." },
+	{ L"Custom Characters", L"Character mods, zipped or not. Repaints are seen online." },
+	{ L"Graffiti", L"Your graffiti: ss, s, m, l and xl.png." },
+	{ L"Music", L"Your songs: .mp3, .flac or .wav." },
 };
 static const wchar_t * Help() {
 	int row = Chosen();
@@ -1876,6 +1897,8 @@ static void Play();
 static bool s_played;   // the game was started
 #ifndef __ANDROID__
 static void StartPacking();
+static void OpenMods(int id);
+static void UnpackMods();
 #endif
 static void StartUnpack(const std::wstring & disc, bool play);
 
@@ -1886,6 +1909,9 @@ static void Activate(int index) {
 	Item & item = items[index];
 	s_focus = index;
 	if (item.id == IT_RESET && !Locked(item)) DefaultControls();
+#ifndef __ANDROID__
+	else if (item.id >= IT_SKINS && item.id <= IT_MUSIC) OpenMods(item.id);
+#endif
 	else if (item.id == IT_SENS) {
 		if (!Locked(item)) s_typeRow = index, s_typed.clear();
 	} else if (item.count == 2) Set(item, !Shown(item));
@@ -2234,9 +2260,9 @@ static void StartPacking() {
 	Redraw();
 }
 
-// The folder the app is in, in the system's files
-static void ShowFolder() {
-	std::string folder = HostNativePath(s_folder.c_str());
+// A folder in the system's files
+static void OpenFolder(const std::wstring & path) {
+	std::string folder = HostNativePath(path.c_str());
 #ifndef _WIN32   // (which takes the folder's name as it is)
 	std::string url = "file://";
 	for (unsigned char c : folder) {
@@ -2247,6 +2273,94 @@ static void ShowFolder() {
 	folder = url;
 #endif
 	SDL_OpenURL(folder.c_str());
+}
+
+// The folder the app is in
+static void ShowFolder() { OpenFolder(s_folder); }
+
+// ---- the Mods page ----
+// Skins exports every character's textures to mods/skins to paint over (host/skins.cpp). Custom characters are files
+// that replace the disc's (host/files.cpp); zips there get unpacked at startup, at Play and when the row is pressed.
+static std::wstring ModsFolder(const wchar_t * kind) {
+	std::wstring folder = s_folder + L"mods";
+	CreateDirectoryW(folder.c_str(), nullptr);
+	folder += std::wstring(L"\\") + kind;
+	CreateDirectoryW(folder.c_str(), nullptr);
+	return folder;
+}
+
+static std::wstring DataFolder() {
+	wchar_t data[MAX_PATH];
+	return GetEnvironmentVariableW(L"JSRF_DATA", data, MAX_PATH) ? std::wstring(data) + L"\\" : s_folder + L"game\\";
+}
+
+// Files under mods, skipping music, graffiti and skins
+static void ModFiles(const fs::path & folder, std::vector<fs::path> & out) {
+	std::error_code error;
+	for (auto it = fs::recursive_directory_iterator(folder, fs::directory_options::skip_permission_denied, error);
+	     !error && it != fs::recursive_directory_iterator(); it.increment(error)) {
+		std::string name = TextOf(it->path().filename());
+		for (char & c : name) c = (char)tolower((unsigned char)c);
+		if (it.depth() == 0 && it->is_directory(error) && (name == "music" || name == "graffiti" || name == "skins")) { it.disable_recursion_pending(); continue; }
+		if (it->is_regular_file(error)) out.push_back(it->path());
+	}
+}
+
+static fs::path CharacterFile(int character) {
+	return PathOf(DataFolder() + L"Media\\Player\\" + Wide(skin::FILE_NAME[character]) + L".dat");
+}
+
+// Write mods/skins/<Name>/1.png, 2.png... for files that aren't there yet
+static void PutSkins() {
+	std::wstring skins = ModsFolder(L"skins");
+	for (int c = 0; c < skin::CHARACTERS; c++) {
+		apk::Bytes dat;
+		if (!apk::ReadAll(CharacterFile(c), dat)) continue;
+		std::vector<skin::Picture> pictures = skin::Pictures(dat.data(), dat.size());
+		if (pictures.empty()) continue;
+		std::wstring folder = skins + L"\\" + Wide(skin::NAME[c]);
+		CreateDirectoryW(folder.c_str(), nullptr);
+		for (size_t n = 0; n < pictures.size(); n++) {
+			std::wstring path = folder + L"\\" + std::to_wstring(n + 1) + L".png";
+			if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) continue;
+			std::vector<uint32_t> pixels = skin::Decode(dat.data() + pictures[n].at, pictures[n].width, pictures[n].format);
+			HostPngSave(path.c_str(), pixels.data(), pictures[n].width, pictures[n].width, true);
+		}
+	}
+}
+
+// Unpack new archives in mods into a folder of the same name (tar handles zip on Windows and macOS; unzip on Linux)
+static void UnpackMods() {
+	std::vector<fs::path> files;
+	ModFiles(PathOf(s_folder + L"mods"), files);
+	for (const fs::path & archive : files) {
+		std::string extension = TextOf(archive.extension());
+		for (char & c : extension) c = (char)tolower((unsigned char)c);
+		if (extension != ".zip" && extension != ".7z" && extension != ".rar") continue;
+		std::error_code error;
+		fs::path into = archive.parent_path() / archive.stem();
+		if (fs::exists(into, error)) continue;
+		fs::create_directories(into, error);
+		// Windows' and macOS' tar read all three; Linux's GNU tar reads none, so try what it may have
+		std::string from = TextOf(archive), to = TextOf(into);
+		bool done = RunTool({ "tar", "-xf", from, "-C", to }) == 0 || RunTool({ "bsdtar", "-xf", from, "-C", to }) == 0 ||
+		            RunTool({ "7z", "x", "-y", "-o" + to, from }) == 0 || RunTool({ "7zz", "x", "-y", "-o" + to, from }) == 0 ||
+		            (extension == ".zip" && RunTool({ "unzip", "-q", "-o", from, "-d", to }) == 0) ||
+		            (extension == ".rar" && RunTool({ "unrar", "x", "-o+", from, to + "/" }) == 0);
+		if (!done) {
+			fs::remove_all(into, error);
+			Say(L"Could not unpack " + Wide(TextOf(archive.filename())) + L". Unpack it into mods/characters yourself.", SDL_MESSAGEBOX_WARNING);
+		}
+	}
+}
+
+static void OpenMods(int id) {
+	switch (id) {
+	case IT_SKINS: PutSkins(); OpenFolder(ModsFolder(L"skins")); break;
+	case IT_CUSTOM: OpenFolder(ModsFolder(L"characters")); UnpackMods(); break;
+	case IT_GRAFFITI: OpenFolder(ModsFolder(L"graffiti")); break;
+	case IT_MUSIC: OpenFolder(ModsFolder(L"music")); break;
+	}
 }
 #endif
 
@@ -2267,6 +2381,9 @@ static void Play() {
 		Say(L"Could not write jsrf.ini.", SDL_MESSAGEBOX_ERROR);
 		return;
 	}
+#ifndef __ANDROID__
+	UnpackMods();
+#endif
 	if (start >= START_STAGES) {
 		wchar_t value[32];
 		if (start >= STARTS) swprintf(value, 32, L"%d,%d,%d", o.missionChapter, o.missionNumber, o.character);
@@ -2527,9 +2644,17 @@ int main(int, char **) {
 		if (error) fprintf(stderr, "launcher: %s\n", Utf8(error).c_str());
 		return error ? 1 : 0;
 	}
+	if (GetEnvironmentVariableW(L"JSRF_LAUNCHER_MODS", nullptr, 0)) {   // test: export skins, unpack zips, exit
+		PutSkins();
+		UnpackMods();
+		return 0;
+	}
 #endif
 	bool shooting = GetEnvironmentVariableW(L"JSRF_LAUNCHER_SHOT", nullptr, 0) != 0;
 	if (!shooting && Update()) return 0;
+#ifndef __ANDROID__
+	if (!shooting) UnpackMods();
+#endif
 	if (!LoadFont()) {
 		Say(L"The hd folder is not beside the launcher. Unpack the whole release again.", SDL_MESSAGEBOX_ERROR);
 		return 1;
