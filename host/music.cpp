@@ -21,10 +21,39 @@ struct Song {
 std::vector<Song> s_songs;
 bool s_started;
 
+// A test's songs (JSRF_TEST_MUSIC="COUNT,SECONDS", tools/flows/music-*.flow): so many tones that long, each a pitch of
+// its own, written as the cache's files are into test-music where the game was started, in place of mods/music
+bool TestSongs() {
+	const char * test = getenv("JSRF_TEST_MUSIC");
+	if (!test) return false;
+	int count = 4, seconds = 8;
+	sscanf(test, "%d,%d", &count, &seconds);
+	std::error_code e;
+	fs::create_directories("test-music", e);
+	for (int n = 0; n < count; n++) {
+		fs::path file = fs::absolute(fs::path("test-music") / (std::to_string(n) + ".wav"), e);
+		FILE * out = _wfopen(file.wstring().c_str(), L"wb");
+		if (!out) continue;
+		unsigned frames = 44100u * seconds, bytes = frames * 4;
+		struct { char riff[4]; unsigned size; char wave[8]; unsigned fmtSize; unsigned short format, channels; unsigned rate, byteRate; unsigned short align, bits; char data[4]; unsigned dataSize; } header = {
+			{ 'R', 'I', 'F', 'F' }, 36 + bytes, { 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ' }, 16, 1, 2, 44100, 44100 * 4, 4, 16, { 'd', 'a', 't', 'a' }, bytes };
+		fwrite(&header, sizeof header, 1, out);
+		std::vector<short> samples(frames * 2);
+		for (unsigned i = 0; i < frames; i++)
+			samples[i * 2] = samples[i * 2 + 1] = (short)(3000 * sin(6.2831853 * (220 + 110 * n) * i / 44100));
+		fwrite(samples.data(), 2, samples.size(), out);
+		fclose(out);
+		s_songs.push_back({ file.wstring(), "Test " + std::to_string(n) });
+	}
+	HostLog("custom music: %d test songs of %d seconds", (int)s_songs.size(), seconds);
+	return true;
+}
+
 // The songs whose cache file is there, listed once
 void Start() {
 	if (s_started) return;
 	s_started = true;
+	if (TestSongs()) return;
 	wchar_t exe[MAX_PATH];
 	GetModuleFileNameW(nullptr, exe, MAX_PATH);
 	bool listed;

@@ -2,7 +2,8 @@
 //
 // Every screen that reads the pad says so each tick it does, with what it has under the cursor (HostScreen: the
 // title, the save menu, a message box, character select, the pause screen, the garage's menu, the settings, a text
-// box, a scene), and the host adds the main sequence's step, a talk with a character or that one can be talked to
+// box, a scene, the music: "music song=N custom=1 started=K", K the songs begun since the start), and the host adds
+// the main sequence's step, a talk with a character or that one can be talked to
 // ("cantalk talk=1": the right trigger talks), and play ("play ... free" once
 // nothing has been in the player's way for half a second). A script is steps, one a line,
 // each taken on the first tick it can be:
@@ -35,7 +36,7 @@
 // JSRF_SCRIPT_TRACE=1 logs a line each time other screens are up than the tick before, which is how a flow is written:
 // play it as far as it goes and read what came next. A wait that is not met ends the run with exit code 4 and a line that says what was on screen instead. Buttons are
 // JSRF_INPUT's: a b x y black white lt rt start back, up down left right (the left stick), dup ddown dleft dright,
-// lookleft lookright lookup lookdown. '#' begins a comment.
+// lookleft lookright lookup lookdown, and next (Next song, host/input.cpp). '#' begins a comment.
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -279,7 +280,7 @@ void HostScriptTick() {
 	if (talk) HostScreen("talk");
 	else if (HostPlaying() && HostTalkOffered() >= 0) HostScreen("cantalk talk=%d", HostTalkOffered());   // (the talk mark is over them: the right trigger talks)
 	for (const std::string & said : s_now)
-		if (said.compare(0, 4, "step") && said.compare(0, 7, "cantalk") && said.compare(0, 5, "chat ") && said.compare(0, 9, "announce ") && said.compare(0, 12, "online:stage") && said.compare(0, 5, "sync ")) busy = HostGameSeconds();
+		if (said.compare(0, 4, "step") && said.compare(0, 7, "cantalk") && said.compare(0, 5, "chat ") && said.compare(0, 9, "announce ") && said.compare(0, 12, "online:stage") && said.compare(0, 5, "sync ") && said.compare(0, 6, "music ")) busy = HostGameSeconds();
 	if (!HostPlaying()) busy = HostGameSeconds();
 	else HostScreen("play chapter=%d mission=%d character=%d%s", chapter, mission, character, HostGameSeconds() - busy >= 0.5 ? " free" : "");
 	s_last.swap(s_now);

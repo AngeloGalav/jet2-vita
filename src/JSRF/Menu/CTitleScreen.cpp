@@ -31,6 +31,7 @@ extern BOOL g_fogEnable;
 extern UINT g_activeController_MAYBE;
 int getSomeUnknownAllocated_0x6Field();
 void setMusic(int id, UINT mode);
+void setGarageMusic(int id);   // port: the garage's music, which the custom music may take (Sound/CTrtADXStreamManagerXbox.cpp)
 void OpenTitleSettingsShortcut();
 void DrawTitleSettingsOverlay();
 // port: the pause screen's settings (Menu/PauseSettings.cpp), on Y here too: the same menu in both places
@@ -274,7 +275,7 @@ void CTitleScreen::RunTitleMenu() {
 		SetFadeEndColour(0xFF000000, 1.0f / 60.0f);
 		playSound(eSFXFILE_SYS, 0, NULL);
 		this->chosen = 1;
-		setMusic(0x1E, 0);
+		setGarageMusic(0x1E);   // port: the garage's default song, as the custom music has it
 		return;
 	}
 	if (NetLobbyInput() || NetLobbyWaiting()) {
@@ -356,7 +357,7 @@ void CTitleScreen::RunTitleMenu() {
 			SetFadeEndColour(0xFF000000, 1.0f / 60.0f);
 			playSound(eSFXFILE_SYS, 0, NULL);
 			this->chosen = 1;
-			setMusic(0x1E, 0);
+			setGarageMusic(0x1E);   // port: (as above)
 		} else {
 			if (this->menuCursor != 3 && this->stateFrames++ >= 600) {
 				this->state = 5;

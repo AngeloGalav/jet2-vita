@@ -31,7 +31,7 @@ bool HostPlaying();
 // Aligned memory of the host's malloc (the runtime's _aligned_malloc has a heap of its own, anywhere in the 64-bit
 // address space, and the game is handed this memory: host/lowmem.cpp).
 static void * AlignedAlloc(size_t bytes, size_t alignment) {
-	char * raw = (char *)HostStateAlloc(bytes + alignment + sizeof(void *));   // (a texture's or a buffer's: the game's)
+	char * raw = (char *)malloc(bytes + alignment + sizeof(void *));
 	if (!raw) return nullptr;
 	char * p = (char *)(((size_t)raw + sizeof(void *) + alignment - 1) & ~(alignment - 1));
 	((void **)p)[-1] = raw;
@@ -59,10 +59,6 @@ extern _D3DMATRIX g_projectionBuffer;     // MUSASHI's projection matrix
 
 gpu::Device * g_gpu;
 static bool s_device;   // made (InitDevice): g_gpu draws
-// host/rollback.cpp (JSRF_TEST_ROLLBACK_UNDRAWN=2): the game draws this tick as ever, and nothing of it is sent to the
-// GPU or shown, which is what a tick played again after a rewind would do: the game's drawing is part of its logic
-static bool s_hollow;
-#define HOLLOW s_hollow
 static UINT s_guestWidth = 640, s_guestHeight = 480;
 static UINT s_backWidth, s_backHeight;    // the host size of the back buffer
 static UINT s_pictureWidth, s_pictureHeight;   // the size it is shown at: smaller when supersampled (the render scale)
@@ -772,8 +768,6 @@ static void Screenshot(gpu::Texture * texture) {
 }
 
 static HANDLE s_gameThread;
-static DWORD s_gameThreadId;
-extern "C" int HostGameThread(void) { return s_gameThreadId && GetCurrentThreadId() == s_gameThreadId; }   // (the caller is)
 static volatile DWORD s_lastPresent;
 
 // The game waits on purpose (a network session, for the other players: host/net.cpp)
@@ -896,19 +890,11 @@ static void StateHash(unsigned long ticks) {
 	void HostDumpGlobals(unsigned long tick);
 	HostDumpGlobals(ticks);
 	if ((!file && !net::Session()) || ticks % (g_options.logic / 60)) return;
-	// a session that rewinds: a state is told once, and only when every pad that led to it was a player's own
-	static unsigned long told;
-	if (net::Session() && (!net::Settled() || (told && ticks <= told))) return;
-	told = ticks;
-	void HostStateDump(unsigned long tick);
-	HostStateDump(ticks);
 	unsigned parts[6] = {};
 	unsigned hash = HostStateHash(parts);
 	if (file) {
-		fprintf(file, "%lu %08X random %08X globals %08X players %08X actions %u flow %d", ticks, hash, parts[0], parts[1],
+		fprintf(file, "%lu %08X random %08X globals %08X players %08X actions %u flow %d\n", ticks, hash, parts[0], parts[1],
 		        parts[2], parts[3], HostFlowState());
-		if (net::Session()) fprintf(file, " net %u", net::Serving());
-		fprintf(file, "\n");
 		if (ticks % 600 == 0) fflush(file);
 	}
 	net::Checkpoint(ticks, hash);
@@ -981,41 +967,20 @@ static void TestFrame() {
 // Whether the game should run this tick's logic without drawing it: when the frames fall more than a tick behind (the
 // GPU or the draws cannot keep up with the tick rate), the logic keeps to its clock and frames are left out instead,
 // or the game itself slows down with the frame rate. At least 30 frames a second are drawn.
-void HostTicksBack(unsigned long ticks) { s_ticks -= ticks; }   // host/net.cpp: the game was put back that many ticks
-int HostRollbackTick(unsigned long * ticks, double since);   // host/rollback.cpp: JSRF_TEST_ROLLBACK
-extern "C" double HostRaceAhead(void);   // host/online.cpp
-extern "C" int HostRaceOn(void);
-void HostSoundTicked();   // host/sound.cpp: the stops held back in the tick before are done
 extern "C" int HostSkipDraw(void) {
 	static int skipped;
 	// every tick, not only those drawn: at 240 Hz a hitch at boot left the one tick of the logos' load undrawn, and a
 	// test went into the intros
 	HostSkipToMission();
 	HostScriptTick();   // host/script.cpp: a test's script, a step at a time
-	HostSoundTicked();
-	int undrawn = HostRollbackTick(&s_ticks, s_playStart < 0 ? -1 : HostGameSeconds() - s_playStart);
-	s_hollow = undrawn == 2 || net::Replayed();
 	Trace(s_ticks);   // the state after the ticks done
 	StateHash(s_ticks);
 	s_ticks++;
 	s_ticked = true;
 	ApplyTickRate();
-	if (undrawn == 1) return 1;
 	// a network session draws every tick: what is drawn decides what a player can touch (below), and which frames
 	// are late is each machine's own. A machine that cannot keep up slows the game down for everyone instead.
 	if (!s_device || s_fast || net::Session()) return 0;
-	// A race session's (host/online.cpp) ticks are each drawn by the game, as every machine's are: what is drawn decides
-	// what a racer can touch (below), and a tick the game did not draw on one machine had a racer hit, or a Tag's paint
-	// land, there and not on the others. One the host would leave out is drawn hollow: the game's drawing is done,
-	// and nothing of it goes to the GPU or the screen (as a tick played again after a rewind is).
-	const bool race = HostRaceOn() != 0;
-	// one that is behind the server's clock draws every other tick until it is not (it drew one in four: each frame
-	// drawn was four ticks on from the last, and a racer jumped as the game caught up)
-	{
-		static bool undrawn;
-		if (race && HostRaceAhead() < -2 && !undrawn) { undrawn = true; s_next = Seconds(); s_hollow = true; return 0; }
-		undrawn = false;
-	}
 	// Above 60 Hz one tick of every 60 Hz frame is drawn whatever the delay: stage objects, pickups and doors take part
 	// in a frame's collisions only if the frame before drew them (they set a flag in their draw and clear it in their
 	// step), so a 60 Hz frame with none of its ticks drawn took the ground from under a player and the barrels out of reach
@@ -1026,7 +991,6 @@ extern "C" int HostSkipDraw(void) {
 	if (now > s_next + period && skipped + 1 < g_options.logic / 30 && !(per > 1 && phase == per - 1 && !drawn)) {
 		s_next += period;   // the tick Present would have counted
 		skipped++;
-		if (race) { s_hollow = true; return 0; }
 		return 1;
 	}
 	skipped = 0;
@@ -1731,7 +1695,6 @@ static void InitDevice() {
 	s_device = true;
 	_beginthreadex(nullptr, 0, VBlankThread, nullptr, 0, nullptr);
 	DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &s_gameThread, 0, FALSE, DUPLICATE_SAME_ACCESS);
-	s_gameThreadId = GetCurrentThreadId();
 	s_lastPresent = GetTickCount();
 	_beginthreadex(nullptr, 0, Watchdog, nullptr, 0, nullptr);
 #ifdef _WIN32
@@ -1950,16 +1913,6 @@ ULONG __stdcall D3DDevice_Release() { return 0; }
 
 void __stdcall D3DDevice_Swap(DWORD flags) {
 	// 2 flips without showing: the finish (4) that follows presents
-	if (HOLLOW) {
-		if (flags != 2 && s_fast) {   // (the blank the game may be waiting for: Present)
-			s_vblankCount = s_vblankCount + 1;
-			if (auto callback = s_vblankCallback) {
-				XVBlankData data = { s_vblankCount, s_swapCount, 0 };
-				callback(&data);
-			}
-		}
-		return;
-	}
 	if (flags != 2) Present();
 }
 
@@ -2008,7 +1961,6 @@ void __stdcall D3DDevice_SetRenderTarget(XPixelContainer * colour, XPixelContain
 void __stdcall D3DDevice_SetViewport(const XViewport * viewport) { s_viewport = *viewport; }
 
 void __stdcall D3DDevice_Clear(DWORD count, const XRect * rects, DWORD flags, DWORD colour, float z, DWORD stencil) {
-	if (HOLLOW) return;
 	Bound b = CurrentTargets();
 	if (flags & 0xF0) {
 		std::array<float, 4> rgba = { ((colour >> 16) & 255) / 255.0f, ((colour >> 8) & 255) / 255.0f, (colour & 255) / 255.0f,
@@ -3917,7 +3869,7 @@ static void Watch(GeometryEntry & e, const WORD * indices, UINT count, UINT firs
 }
 
 static void DrawIndices(DWORD type, UINT count, const WORD * indices, UINT base, const BYTE * up, UINT stride) {
-	if (!count || HOLLOW) return;
+	if (!count) return;
 	GeometryEntry * watching = nullptr;
 	if (!up) {
 		if (DrawKept(type, count, indices, base)) return;
@@ -3956,7 +3908,7 @@ static void SetVertexData(INT index, float a, float b, float c, float d) {
 extern "C" {
 
 void __stdcall D3DDevice_DrawVertices(DWORD type, UINT first, UINT count) {
-	if (!count || HOLLOW) return;
+	if (!count) return;
 	if (DrawKept(type, count, nullptr, first)) return;
 	GeometryEntry * watching = s_watching;
 	uint16_t attributes = Fetch(first, count, nullptr, 0);
@@ -3966,7 +3918,7 @@ void __stdcall D3DDevice_DrawVertices(DWORD type, UINT first, UINT count) {
 }
 
 void __stdcall D3DDevice_DrawVerticesUP(DWORD type, UINT count, const BYTE * data, UINT stride) {
-	if (!count || HOLLOW) return;
+	if (!count) return;
 	uint16_t attributes = Fetch(0, count, data, stride);
 	gpu::Topology topology = Expand(type, count, s_expanded, [](UINT i) { return i; });
 	Submit(topology, attributes, count);
@@ -3993,7 +3945,7 @@ void __stdcall D3DDevice_End() {
 	DWORD type = s_immediateType;
 	s_immediateType = 0;
 	UINT count = (UINT)(s_immediate.size() / 64);
-	if (!type || !count || HOLLOW) return;
+	if (!type || !count) return;
 	uint16_t attributes = s_immediateSet | CurrentLayout().attributes | 1;
 	UINT width = 0;
 	for (int i = 0; i < 16; i++)

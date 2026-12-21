@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.9.20 (2026-12-21)
+
+- **New online netcode, the same in the world, races and Tagger's Tag.** Your game runs your skater, and everyone else is shown where they are right now, smoothly, from how they were moving. No more waiting on the slowest player, freezing or rewinding.
+- **The players nearest you reach you the moment they move**, up to 120 times a second.
+- **Hits, sprays and items land at once**, and still get through when the connection drops a packet.
+- **Races start at the same moment on every screen**, and your place is worked out as you race.
+- **Tagger's Tag:** a spray counts from as far behind a back as it does in the versus game.
+- **Music:** songs no longer change by themselves every few seconds in races and Tagger's Tag, custom songs play to the end, Next song works on any song, and shuffle plays every custom song once before any repeats. New Game and Load Game start with your custom music.
+- This version and the ones before it cannot play online together: update to play.
+
 ## v0.9.19 (2026-12-21)
 
 - **Fixed: Windows players' games freezing as an online race began** at Kibogaoka Hill and Sky Dinosaurian Square, and in Kibogaoka Hill's Tagger's Tag, which dropped everyone from the server.

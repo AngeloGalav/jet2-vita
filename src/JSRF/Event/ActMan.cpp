@@ -90,7 +90,6 @@ static void FreeCamText() {
 // being typed, then the lines said, newest lowest. While a line is typed the ones said before can be scrolled back to, by
 // rows (the wheel, the up and down keys, a finger on Android)
 extern "C" int HostNetChatLine(int line, char * text, int size, float * alpha);
-// (Where it is scrolled to is the host's to keep: a race that rewinds puts the game's own data back.)
 extern "C" int HostNetChatUp(int * asked, int * fresh);   // the rows it is up by; how many more were asked for and how many lines were said since the last time
 extern "C" void HostNetChatGo(int up);
 extern "C" int HostNetTyping(void);

@@ -1,7 +1,6 @@
 // The data the XDK's inline functions and the game write directly, and the three functions of critical sections
 // the game calls by the kernel's names. On every system alike, but for the names a system's compiler gives them.
 #include <windows.h>
-#include "state.h"   // these are the game's, saved with it (host/rollback.cpp)
 
 extern "C" {
 
@@ -32,19 +31,17 @@ void (*__imp_RtlLeaveCriticalSection)(CRITICAL_SECTION *) = HostLeaveCriticalSec
 // comes right after the array (Inputs is 0x40 bytes). The two are laid out here by hand, one after the other, by the
 // names the game's units know them by: Windows' C++ names, Mach-O's with _ before them.
 #if defined(_WIN32)
-#define DATA_SECTION ".section gdata,\"dw\""
 #define INPUTS "\"?g_inputs@@3PAUInputs@@A\""
 #define ACTIVE "\"?g_activeControllerInput_MAYBE@@3UInputs@@A\""
 #elif defined(__APPLE__)
-#define DATA_SECTION ".section __DATA,__gdata"
 #define INPUTS "_g_inputs"
 #define ACTIVE "_g_activeControllerInput_MAYBE"
 #else
-#define DATA_SECTION ".section gdata,\"aw\""
 #define INPUTS "g_inputs"
 #define ACTIVE "g_activeControllerInput_MAYBE"
 #endif
-__asm__("\t" DATA_SECTION R"(
+__asm__(R"(
+	.data
 	.balign 16
 	.globl )" INPUTS R"(
 )" INPUTS R"(:

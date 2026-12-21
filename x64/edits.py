@@ -160,9 +160,8 @@ EDITS = {
          '\t\tvDiff(&u->offset, &u->from, &previous);\n\t\tif (g_colliderStep != 1.0f) u->offset.x /= g_colliderStep, u->offset.y /= g_colliderStep, u->offset.z /= g_colliderStep;   // frame units (Core/TickRate.hpp)\n'),
         # The original's defect in TraceSweptSphere, where the sweep goes through a triangle: the end of the sweep that
         # is behind the plane was to give the depth, and the test read the bytes of the pointer `to` and of what the
-        # stack held after it in place of the point. That is another number in every machine and every run, and the
-        # games of an online event, which must all move a player pushed through a wall the same, did not (a Tagger's
-        # Tag of four went apart on the tick the racers first met). The point, as it was meant.
+        # stack held after it in place of the point. That is another number in every machine and every run, and a
+        # player pushed through a wall was moved by it. The point, as it was meant.
         ('						vDiff(&delta, (D3DVECTOR *)&to, &hit);\n						if (vDot(&delta, (D3DVECTOR *)&plane->normal) < 0.0f) {\n							depths[0] = dTo + radius;\n						} else {\n							depths[0] = dFrom + radius;\n						}\n						goto stageHit;',
          '						vDiff(&delta, to, &hit);\n						if (vDot(&delta, (D3DVECTOR *)&plane->normal) < 0.0f) {\n							depths[0] = dTo + radius;\n						} else {\n							depths[0] = dFrom + radius;\n						}\n						goto stageHit;'),
         ('						vDiff(&delta, (D3DVECTOR *)&to, &hit);\n						if (vDot(&delta, (D3DVECTOR *)&plane->normal) < 0.0f) {\n							depths[0] = dTo + radius;\n						} else {\n							depths[0] = dFrom + radius;\n						}\n						goto objectHit;',

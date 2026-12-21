@@ -154,7 +154,7 @@ extern "C" void * HostDiscFileWhole(const char * name, unsigned * size) {
 extern "C" void HostDiscFileFree(void * block) { free(block); }
 
 // How long an ADX stream of the disc plays, in 60 Hz frames, from its header (0: not one, or not there): what a
-// session that rewinds takes a stream's state from, in place of the stream (CTrtADXStreamManagerXbox.cpp)
+// network session takes a stream's state from, in place of the stream (CTrtADXStreamManagerXbox.cpp)
 extern "C" int HostStreamFrames(const char * name) {
 	HANDLE file = CreateFileW(Translate(name).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
 	if (file == INVALID_HANDLE_VALUE) return 0;
@@ -205,32 +205,7 @@ HANDLE __stdcall HostFindFirstFile(const char * name, WIN32_FIND_DATAA * out) {
 // The game's reads and writes that it does not wait for (FileManager asks each frame whether one is done): in a
 // network session they are done when they return, so a load takes the same ticks on every machine whatever its disk.
 // Only the game's own thread's: the sound's streams keep theirs.
-//
-// In a race of the online world every read is done when it returns, on every thread, and into the host's own memory
-// first, then copied: a race session keeps the game's pages from writes (host/rollback.cpp), and the system's own
-// write into one would fail where the game's is let be.
-extern "C" int HostRaceOn(void);   // host/online.cpp
 BOOL __stdcall HostReadFile(HANDLE file, void * buffer, DWORD bytes, DWORD * done, OVERLAPPED * overlapped) {
-	if (HostRaceOn()) {
-		static thread_local std::vector<char> room;
-		static thread_local HANDLE event = CreateEventA(nullptr, TRUE, FALSE, nullptr);
-		if (room.size() < bytes) room.resize(bytes);
-		OVERLAPPED own = {};
-		if (overlapped) own.Offset = overlapped->Offset, own.OffsetHigh = overlapped->OffsetHigh, own.hEvent = event;
-		DWORD got = 0;
-		BOOL ok = ReadFile(file, room.data(), bytes, &got, overlapped ? &own : nullptr);
-		if (!ok && overlapped && GetLastError() == ERROR_IO_PENDING) ok = GetOverlappedResult(file, &own, &got, TRUE);
-		DWORD error = GetLastError();
-		memcpy(buffer, room.data(), got);
-		if (done) *done = got;
-		if (overlapped) {
-			overlapped->Internal = ok ? 0 : own.Internal;
-			overlapped->InternalHigh = got;
-			if (overlapped->hEvent) SetEvent(overlapped->hEvent);
-		}
-		SetLastError(error);
-		return ok;
-	}
 	BOOL ok = ReadFile(file, buffer, bytes, done, overlapped);
 	if (!ok && overlapped && GetLastError() == ERROR_IO_PENDING && net::Session() && net::MainThread()) {
 		DWORD count;

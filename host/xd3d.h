@@ -24,13 +24,10 @@ struct XPixelContainer : XResource {
 };
 
 // What the host keeps behind a resource it created itself (XCOMMON_CREATED).
-extern "C" void * HostStateAlloc(size_t bytes);   // host/crt.cpp: the game's memory, which host/rollback.cpp saves
 struct XHostResource : XPixelContainer {
 	DWORD magic;
 	XHostResource * parent;
 	void * memory;
-	static void * operator new(size_t bytes) { return HostStateAlloc(bytes); }
-	static void operator delete(void * p) { free(p); }
 };
 
 constexpr DWORD XCOMMON_REFCOUNT = 0x0000FFFF;

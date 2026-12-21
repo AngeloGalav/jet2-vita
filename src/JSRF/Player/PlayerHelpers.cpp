@@ -32,7 +32,6 @@ BOOL NetGhostIs(const CPlayer * player);   // NetGhost.cpp: another player of a 
 void NetGhostPose(CPlayer * player);
 void NetGhostMeet(CPlayer * player);
 void NetGhostNameplate(CPlayer * player);
-void NetSessionNameplate(CPlayer * player);   // NetGhost.cpp: a race session's other racer's name
 void NetGhostPlainModels(CPlayer * player);
 
 #define ABS(x) ((x) < 0 ? -(x) : (x))
@@ -1326,7 +1325,6 @@ void CPlayer::DrawListDefault(unsigned phase) {
 		// port: a spectator of an event of the online world is not there to be seen, in their own game either
 		if (NetGhostIs(this) || this->controllerIndex != 0 || !NetRaceWatching()) this->DrawPlayer(phase);
 		if (phase == 5 && NetGhostIs(this)) NetGhostNameplate(this);   // port: the other player's name over them
-		else if (phase == 5) NetSessionNameplate(this);
 	}
 	if (phase == 5) NetGhostPlainModels(this);   // port: the other players shown as plain models
 }
@@ -2495,13 +2493,11 @@ BOOL CPlayer::StateInSomeRange() {
 	return FALSE;
 }
 
-BOOL NetSessionPlayer(const CPlayer * player);   // port: Player/NetGhost.cpp
 // Address: 0x0007F540
 // Status: matching
 BOOL CPlayer::HasControllerInRange() {
 	CPlayerInput * state = (CPlayerInput *)this->getParentAction();
-	// port: a racer of a race session is a pad's player on every machine, not only on the one that has its pad
-	if (state->state >= 3 && state->state <= 5 && (state->controller != -1 || NetSessionPlayer(this))) {
+	if (state->state >= 3 && state->state <= 5 && state->controller != -1) {
 		return TRUE;
 	}
 	return FALSE;

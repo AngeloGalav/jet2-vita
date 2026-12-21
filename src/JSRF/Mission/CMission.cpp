@@ -75,9 +75,6 @@ extern char * keyStrings[];
 
 #include "../Sound/CSoundSources.hpp"
 
-void NetSessionSpawn(CMission * mission, int missionId, int slot, const void * coords, unsigned count);   // port: Player/NetGhost.cpp
-int NetSessionCharacters(int missionId, int * characters);
-
 // Library and neighbour-unit functions the code below calls. Declared here
 // (not through their units' headers, which disagree on some prototypes).
 void  __fastcall vDiff(D3DVECTOR * out, D3DVECTOR * u, D3DVECTOR * v);
@@ -1567,7 +1564,7 @@ void CMission::WaitMssnDat() {
 // as one condition, the result is tested with test eax,eax instead of the
 // original's cmp eax,ebx against the zero register.
 void CMission::ReadResourceList() {
-	resources = (Resource *)operator new((layout->resources.count + 9 + 4) * sizeof(Resource));   // port: + 4, NetSessionCharacters
+	resources = (Resource *)operator new((layout->resources.count + 9) * sizeof(Resource));
 	resourceCnt = 0;
 	for (UINT i = 0; i < layout->resources.count; i++) {
 		Resource * res = (Resource *)layout->resources.offset.p + i;
@@ -1594,14 +1591,6 @@ void CMission::ReadResourceList() {
 				Resource * done = (Resource *)layout->resources.offset.p + i;
 				g_SaveData.WriteStateFlags((DWORD *)done->writes.offset.p, done->writes.count);
 			}
-		}
-	}
-	{   // port: a race session's track has every racer's character, its players (Player/NetGhost.cpp)
-		int characters[4];
-		for (int k = 0, n = NetSessionCharacters((int)this->missionId, characters); k < n; k++) {
-			resources[resourceCnt].resType = eRESTYPE_CHARACTER;
-			resources[resourceCnt].dwResId = (DWORD)characters[k];
-			resourceCnt++;
 		}
 	}
 	g_ResourceManager.FreeUnusedResources(resources, resourceCnt);
@@ -8220,8 +8209,6 @@ void CMission::runNonblockingCmd(Cmd * calls, UINT index) {
 			break;
 		}
 		}
-		// port: in a race session's track (Player/NetGhost.cpp) the players are the session's racers
-		NetSessionSpawn(this, (int)this->missionId, slot, layout->coordinates.offset.p, layout->coordinates.count);
 		child->perPlayer[slot] = *member;
 		if ((UINT)cmd->args[4].i > 0) {
 			OffCnt * list = &((OffCnt *)layout->characterPreviewLists.offset.p)[cmd->args[4].i - 1];

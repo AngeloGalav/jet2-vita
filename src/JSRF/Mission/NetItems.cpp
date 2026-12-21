@@ -39,9 +39,6 @@ int  NetGhostNear(const D3DVECTOR * at, float within, BOOL bots);      // Player
 // The projectiles that are another game's, made here on its word: what becomes of them is not told again
 static CProjectile * s_theirs[32];
 static BOOL s_making;   // one of them is being made
-// In a race session (Player/NetGhost.cpp) none of this is done: every racer is a player of this game's own, and what
-// one takes, lays or throws is in every machine's game as it is in this one.
-BOOL NetSessionShown();
 
 static BOOL Theirs(const CProjectile * projectile) {
 	for (CProjectile * one : s_theirs)
@@ -58,7 +55,6 @@ static void Keep(CProjectile * projectile) {
 void NetItemTaken(PickupList * list, UINT item) {
 	CMission * mission = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
 	if (mission == NULL || mission->pickupListsAllocated == NULL || !NetDoorsInWorld()) return;   // (the cans of any stage)
-	if (NetSessionShown()) return;
 	if (NetRaceWatching()) return;   // (a spectator takes nothing from anyone)
 	for (UINT i = 0; i < mission->layout->pickupLists.count; i++)
 		if ((int)mission->pickupListsAllocated[i] > 0 && g_lpActMan->GetAction((eACTID)mission->pickupListsAllocated[i]) == list) {
@@ -70,19 +66,19 @@ void NetItemTaken(PickupList * list, UINT item) {
 
 // A mine was laid by this game's player (ThrowProjectile)
 void NetItemMine(const D3DVECTOR * at) {
-	if (s_making || !NetDoorsOnTrack() || NetSessionShown()) return;
+	if (s_making || !NetDoorsOnTrack()) return;
 	HostNetItemAt(MINE, &at->x, -1);
 }
 
 // A projectile in flight, each tick (CProjectile::Exec0Default): one of this game's goes off close a bot
 void NetItemFlies(CProjectile * projectile) {
-	if (!NetDoorsOnTrack() || NetSessionShown() || Theirs(projectile) || projectile->aliveFrames < 20) return;
+	if (!NetDoorsOnTrack() || Theirs(projectile) || projectile->aliveFrames < 20) return;
 	if (NetGhostNear(&projectile->position, 12.0f, TRUE) >= 0) projectile->state = 1;
 }
 
 // A projectile goes off (CProjectile::Exec0Default): one of this game's is told, with the player it went off at
 void NetItemBlast(CProjectile * projectile) {
-	if (!NetDoorsOnTrack() || NetSessionShown() || Theirs(projectile)) return;
+	if (!NetDoorsOnTrack() || Theirs(projectile)) return;
 	int ghost = NetGhostNear(&projectile->prevPosition, 24.0f, FALSE);
 	HostLog("items: a bomb of this player's goes off, at %s", ghost < 0 ? "nobody" : "another player");
 	HostNetItemAt(BLAST, &projectile->prevPosition.x, ghost);
@@ -197,7 +193,6 @@ void NetItemsTick(CPlayer * me) {
 	float at[3];
 	CMission * mission = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
 	while ((kind = HostNetItemNext(&a, &b, at, &mine)) != 0) {
-		if (NetSessionShown()) continue;
 		if (kind == RAM) {   // another player's boost dash hit this one: NetItemRammed, below
 			if (mine == 1) {
 				s_rammed = TRUE;

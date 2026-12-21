@@ -15,12 +15,6 @@
 #include "host.h"
 
 extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD protect);   // host/lowmem.cpp
-#ifdef _WIN32
-extern "C" BOOL HostLowFree(void * base);
-extern "C" void HostLayoutChanged(void);
-#else
-static BOOL HostLowFree(void * base) { return VirtualFree(base, 0, MEM_RELEASE); }
-#endif
 
 // An address is kept here as 32 bits, its offset from a base.
 // The game's memory is anywhere above 4 GB (host/lowmem.cpp): the 4 GB watched here are those around the first block
@@ -86,7 +80,7 @@ extern "C" void * HostWatchAlloc(SIZE_T bytes) {
 	if (!s_watchBase) s_watchBase = (size_t)base > 0x80000000ull ? (size_t)base - 0x80000000ull : 1;
 	if (!Inside(base) || (size_t)Offset(base) + bytes > 0x100000000ull) {
 		ReleaseSRWLockExclusive(&s_lock);
-		HostLowFree(base);
+		VirtualFree(base, 0, MEM_RELEASE);
 		return nullptr;
 	}
 	if (!s_regions) {
@@ -103,7 +97,7 @@ extern "C" void * HostWatchAlloc(SIZE_T bytes) {
 	} else {
 		// more blocks than there is room to keep track of: this one is not watched
 		ReleaseSRWLockExclusive(&s_lock);
-		HostLowFree(base);
+		VirtualFree(base, 0, MEM_RELEASE);
 		return nullptr;
 	}
 	RegionAt(index) = { Offset(base), (DWORD)bytes, 0 };
@@ -133,7 +127,7 @@ extern "C" bool HostWatchFree(void * base) {
 		s_regions->erase(it);
 	}
 	ReleaseSRWLockExclusive(&s_lock);
-	if (ours) HostLowFree(base);
+	if (ours) VirtualFree(base, 0, MEM_RELEASE);
 	return ours;
 }
 
@@ -209,15 +203,7 @@ extern "C" int __stdcall HostVirtualFree(void * address, SIZE_T bytes, DWORD typ
 		WideBlockFreed(address, bytes);
 	}
 #endif
-	if (type == MEM_RELEASE && address) return HostLowFree(address);
-#ifdef _WIN32
-	HostLayoutChanged();   // (lowmem.cpp: a run's stretches are other now; before and after)
-	BOOL done = VirtualFree(address, bytes, type);
-	HostLayoutChanged();
-	return done;
-#else
 	return VirtualFree(address, bytes, type);
-#endif
 }
 
 // The game's HeapAlloc of the process heap: large blocks (file buffers, streams) are watched.

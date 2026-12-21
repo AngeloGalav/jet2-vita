@@ -483,7 +483,8 @@ static bool s_musicSkip;
 static void MusicSkipInput(const pads::State & p) {
 	static bool held;
 	bool front = HostWindowFront() && !HostNetTyping();
-	bool down = front && ((p.connected && (p.buttons & 1 << pads::R3)) || Key('N'));
+	const char * scripted = HostScriptButton();   // (a test's: "press next")
+	bool down = (front && ((p.connected && (p.buttons & 1 << pads::R3)) || Key('N'))) || (scripted && !strcmp(scripted, "next"));
 	if (down && !held) s_musicSkip = true;
 	held = down;
 }
@@ -645,9 +646,7 @@ static_assert(sizeof(XPad) == sizeof(LogPad), "the logged pad is XPad");
 
 // Before a tick reads its pads (src/JSRF/Event/ActMan.cpp): a network session takes this machine's pad and waits for
 // every player's of the tick (host/net.cpp)
-extern "C" void HostRaceStep(void);   // host/online.cpp: a race session of the online world, likewise
 extern "C" void HostNetTick(void) {
-	HostRaceStep();
 	if (!net::Session()) return;
 	pads::Start();
 	XPad pad = LocalPad(0);
@@ -664,8 +663,6 @@ static DWORD PadState(HANDLE device, XPadState * out) {
 	} else {
 		pad = LocalPad(port);
 		InputLogPad((int)port, *(LogPad *)&pad);   // input logging, or the replay's pad (host/inputlog.cpp)
-		void HostRollbackPad(int port, LogPad & pad);   // host/rollback.cpp: JSRF_TEST_ROLLBACK
-		HostRollbackPad((int)port, *(LogPad *)&pad);
 	}
 	// a mouse's turn is not the stick's: the cameras take it (Mouse)
 	s_mouseTurn[port][0] = s_mouseTurn[port][1] = 0;

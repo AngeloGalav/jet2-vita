@@ -17,7 +17,6 @@
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
-#include <algorithm>
 #include <atomic>
 #include <new>
 #include <deque>
@@ -85,7 +84,6 @@ pthread_mutex_t s_lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t s_changed;   // anything that can be waited for changed
 std::vector<Object *> s_handles;   // a handle is 4 * (index + 1)
 std::vector<Thread *> s_ended;     // threads to join, and their stacks to free
-std::vector<Thread *> s_ours;      // every thread of ours not joined yet, its handle closed or not (HostStateStacks)
 std::atomic<DWORD> s_nextThreadId { 1000 };
 thread_local Thread * t_self;
 
@@ -605,17 +603,6 @@ void SetLastError(DWORD error) { Self()->lastError = error; }
 
 // ---- threads -----------------------------------------------------------------------------------------------------------
 
-// For host/rollback.cpp: the stacks of the threads there are, which it leaves as they are. Every one of them, not only
-// those with a handle: a thread whose handle was closed as it was made (the sound's DeviceThread) runs on, and its stack
-// kept from writes was its end (it wrote there with no stack left for the handler)
-extern "C" int HostStateStacks(void ** stacks, int most) {
-	Locked locked;
-	int count = 0;
-	for (Thread * thread : s_ours)
-		if (thread->stack && count < most) stacks[count++] = thread->stack;
-	return count;
-}
-
 // A thread's stack is the arena's (memory.cpp): the game keeps pointers to what is on its stacks.
 HANDLE KernelCreateThread(SECURITY_ATTRIBUTES *, SIZE_T, LPTHREAD_START_ROUTINE routine, void * parameter, DWORD flags, DWORD * id) {
 	Started();
@@ -630,7 +617,6 @@ HANDLE KernelCreateThread(SECURITY_ATTRIBUTES *, SIZE_T, LPTHREAD_START_ROUTINE 
 		KernelVirtualFree(thread->stack, 0, MEM_RELEASE);
 		Locked locked;
 		thread->joined = true;
-		s_ours.erase(std::remove(s_ours.begin(), s_ours.end(), thread), s_ours.end());
 		if (thread->references <= 0) delete thread;
 	}
 	Thread * thread = new Thread;
@@ -648,7 +634,6 @@ HANDLE KernelCreateThread(SECURITY_ATTRIBUTES *, SIZE_T, LPTHREAD_START_ROUTINE 
 	{
 		Locked locked;
 		handle = NewHandle(thread);
-		s_ours.push_back(thread);
 	}
 	if (id) *id = thread->id;
 	if (pthread_create(&thread->thread, &attributes, ThreadMain, thread)) HostFatal("a thread could not be started (%d)", errno);

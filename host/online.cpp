@@ -2,10 +2,15 @@
 //
 // Online on the title connects to the server (jsrf.ini's server=, else the game's own), with the name the player
 // gave, and the game begins as a loaded game does: character select, then the stage with the most players in it, or
-// the Garage. From then on each tick this file sends the server where this player is and how they stand, and is sent
-// the others of the same stage, nearest first; five times a second it sends what changed (graffiti sprayed, lines of
-// chat) and is told what changed in the world, until each side says it has it. A connection lost is made again by
-// itself, and the world carries on as it was.
+// the Garage. From then on each tick this file sends the server where this player is, how fast they go and how they
+// stand, stamped by the server's clock (CLOCK keeps this game's reckoning of it), and is sent the others of the same
+// stage: the nearest four the moment their states come to the server, the rest sixty times a second and less often the
+// further they are. Each other player is shown where they are now (Remote: their last state, gone on for as long as it
+// took to come, and a new one blended into over a tenth of a second), in the world as in a race or a Tagger's Tag.
+// What this player takes, lays, throws or rams goes at once and again until the server has it (DID); five times a
+// second the rest of what changed (graffiti sprayed, lines of chat) and what changed in the world, until each side says
+// it has it. An event begins at a moment of the server's clock, the same on every machine. A connection lost is made
+// again by itself, and the world carries on as it was.
 //
 // Safety: what the server sends is checked as a stranger's would be (host/netwire.h's GetState and GetChoice; a
 // picture is a picture's length to the byte and is only ever copied into a texture). Every packet is sealed with the
@@ -23,7 +28,6 @@
 #include <stdio.h>
 #include <math.h>
 #include <algorithm>
-#include <array>
 #include <deque>
 #include <map>
 #include <set>
@@ -56,9 +60,6 @@ std::wstring HostDataFolder();                               // host/files.cpp
 
 double HostGameSeconds();   // host/device.cpp
 
-void HostPumpMessages();   // host/sdlwindow.cpp
-void HostSetTickRate(int rate);   // host/device.cpp
-void HostKeepAlive();
 namespace {
 
 double Now() { return HostSeconds(); }
@@ -87,6 +88,7 @@ uint8_t s_where[MOST_PLAYERS + 1];   // the mission of the world each slot's pla
 std::deque<std::pair<uint16_t, Item>> s_itemsOut;   // what this player did with a race's things, not yet taken by the server
 std::deque<Item> s_itemsIn;                         // what the others did, for the game to do
 uint32_t s_itemsHave;
+std::set<uint32_t> s_itemsDone;                     // those of the others' that came at once, past s_itemsHave
 uint16_t s_itemNumber;
 Account s_account;          // this player's cash and what they bought, as UPDATE last said
 bool s_accountKnown;
@@ -180,12 +182,95 @@ bool OwnSecret(uint8_t secret[32]) {
 	return true;
 }
 
-// ---- the others: those the server sends, shown a little behind what was last heard (NetGhost.cpp) ----
-// A player sent less often (further away) is shown further behind, so that there are two states either side of the
-// time shown.
-struct Remote { int slot; double heard, every; std::deque<std::pair<double, GhostState>> states; StampClock clock; };
+// ---- the server's clock (netwire.h's CLOCK) ----
+// Where the server's clock is, by this machine's: asked a few times a second (ten in an event), and of the answers of
+// the last half minute the one that came back soonest says it best, being the least held up on its way either way.
+struct ClockSample { double took, offset, at; };
+std::deque<ClockSample> s_clock;
+double s_clockOffset;   // the server's clock less this machine's, in seconds
+bool s_clockSet;
+double s_clockAsked;
+double ServerNow() { return Now() + s_clockOffset; }
+
+void ClockHeard(Reader & r, double now) {
+	uint32_t mine = r.u32();
+	uint64_t theirs = r.u64();
+	if (!r.ok) return;
+	double asked = mine / 1000.0, took = now - asked;
+	if (took < 0 || took > 2) return;   // (an answer of another connection, or of before a clock begun again)
+	s_clock.push_back({ took, theirs / 1e6 - (asked + now) / 2, now });
+	while (!s_clock.empty() && (s_clock.size() > 120 || now - s_clock.front().at > 30)) s_clock.pop_front();
+	const ClockSample * best = &s_clock.back();
+	for (const ClockSample & c : s_clock)
+		if (c.took < best->took) best = &c;
+	if (!s_clockSet) Log("the server's clock is set: an answer takes %.0f ms", best->took * 1000);
+	s_clockOffset = best->offset;
+	s_clockSet = true;
+}
+
+// ---- the others: those the server sends, shown where they are now (NetGhost.cpp) ----
+// A player's state comes late, by the time it took to come here (it is stamped with the server's clock when it was
+// made). Each other player is shown where their state says they are now: where it put them, gone on for as long as it
+// was on its way at the speed it gave, and the way that speed was changing for the first moment of it (Project). A
+// state that comes and puts them elsewhere than they were shown is not a jump: the player goes from where they were
+// shown, as they were going, to where the new one has them over BLEND seconds (Shown). Only one put somewhere (a door,
+// a fall, a start: the state's leap) or found far off is put there at once.
+struct Remote {
+	int slot;
+	double heard, every;          // when a state of theirs last came, and about how often they come
+	bool has;
+	GhostState last, before;      // the newest state, and the one before it (the pose goes from one to the other)
+	double lastCame;              // when the newest came, by this machine's clock
+	float accel[3];               // how their speed was changing, by their last two states
+	float fromAt[3], fromVelocity[3]; int fromAngles[3]; double from;   // where they were shown when the newest came, and when
+	double blend;                 // the seconds they take to go from there to where the newest has them
+};
 Remote s_remotes[28];
-const double BEHIND = 0.1;
+const double AHEAD_MOST = 0.25;   // the seconds a player is taken on past their last state, at the most: they stop there
+const double TURNING = 0.12;      // the seconds of that for which their speed is taken to change as it was changing
+const double BLEND = 0.1;         // the seconds a player takes to go from where they were shown to where a new state has them,
+const double BLEND_MOST = 0.3;    // and at the most, for a long way (a second's way of BLEND_SPEED takes BLEND_MOST)
+const float BLEND_SPEED = 400;
+const float SNAP = 150;           // further than that from where they were shown: put there at once
+
+void Project(const Remote & r, double at, float position[3], float velocity[3]) {
+	double since = std::min(AHEAD_MOST, std::max(0.0, at - r.last.stamp / 1000.0)), turning = std::min(since, TURNING);
+	for (int i = 0; i < 3; i++) {
+		position[i] = r.last.position[i] + r.last.velocity[i] * (float)since + r.accel[i] * (float)(turning * (since - turning / 2));
+		velocity[i] = since < AHEAD_MOST ? r.last.velocity[i] + r.accel[i] * (float)turning : 0.0f;
+	}
+}
+// Where the player is shown at a moment of the server's clock, how fast they go and which way they face
+void Shown(const Remote & r, double at, float position[3], float velocity[3], int angles[3]) {
+	float to[3], toVelocity[3];
+	Project(r, at, to, toVelocity);
+	double part = r.from < 0 ? 1.0 : std::min(1.0, std::max(0.0, (at - r.from) / r.blend));
+	float u = (float)(part * part * (3 - 2 * part));   // (eased at both ends)
+	double since = std::max(0.0, at - r.from);
+	for (int i = 0; i < 3; i++) {
+		float was = r.fromAt[i] + r.fromVelocity[i] * (float)since;
+		position[i] = was + (to[i] - was) * u;
+		velocity[i] = r.fromVelocity[i] + (toVelocity[i] - r.fromVelocity[i]) * u;
+		angles[i] = r.fromAngles[i] + (int)((int16_t)(r.last.angles[i] - r.fromAngles[i]) * u);
+	}
+}
+
+// What the log tells every ten seconds of the others' states (Heard): how many came, how old they were as they came
+// (by the server's clock: the way from their game to the server and here), and how far each was from where its player
+// was shown as it came, which is what the prediction got wrong; a snap is one put there at once
+struct { int states, snaps, leaps; double age, ageMost, off, offMost, since; } s_heardStats;
+void HeardStats(double age, float off, bool snapped, bool leapt, double now) {
+	auto & h = s_heardStats;
+	h.states++, h.snaps += snapped && !leapt, h.leaps += leapt;
+	h.age += age, h.ageMost = std::max(h.ageMost, age);
+	if (!snapped && !leapt) h.off += off, h.offMost = std::max(h.offMost, (double)off);
+	if (now - h.since < 10) return;
+	if (h.states > 0)
+		HostLog("online: %d states of the others in %.0f s, %.0f ms old as they came (%.0f at most), %.2f off where they were shown (%.1f at most), %d snapped, %d put elsewhere",
+			h.states, now - h.since, h.age / h.states * 1000, h.ageMost * 1000, h.states > h.snaps + h.leaps ? h.off / (h.states - h.snaps - h.leaps) : 0.0, h.offMost, h.snaps, h.leaps);
+	h = {};
+	h.since = now;
+}
 
 void Heard(int slot, const GhostState & state, double now) {
 	Remote * found = nullptr, * empty = nullptr;
@@ -196,21 +281,48 @@ void Heard(int slot, const GhostState & state, double now) {
 	if (!found) {
 		if (!empty) return;
 		found = empty;
+		*found = Remote();
 		found->slot = slot;
 		found->every = 1.0 / 30;
-		found->states.clear();
-		found->clock = {};
 	}
-	// where its stamp says, not when it came: the same one again is dropped
-	double at = StampTime(found->clock, state.stamp, now);
-	found->heard = now;
-	if (at == 0) return;
-	if (!found->states.empty()) {
-		at = std::max(at, found->states.back().first + 0.001);
-		found->every = found->every * 0.8 + std::min(1.0, at - found->states.back().first) * 0.2;
+	Remote & r = *found;
+	if (r.has && (int32_t)(state.stamp - r.last.stamp) <= 0) { r.heard = now; return; }   // (the same again, or one older than the newest)
+	double at = ServerNow();
+	float shown[3] = {}, moving[3] = {};
+	int facing[3] = {};
+	if (r.has) Shown(r, at, shown, moving, facing);
+	bool leapt = !r.has || state.place != r.last.place || state.leap != r.last.leap;
+	if (!leapt) {
+		double between = (state.stamp - r.last.stamp) / 1000.0;
+		for (int i = 0; i < 3; i++) {
+			float change = between > 0.004 && between < 0.25 ? (state.velocity[i] - r.last.velocity[i]) / (float)between : 0.0f;
+			change = std::max(-1500.0f, std::min(1500.0f, change));
+			r.accel[i] = r.accel[i] * 0.5f + change * 0.5f;
+		}
+		r.every = r.every * 0.8 + std::min(1.0, now - r.lastCame) * 0.2;
+		r.before = r.last;
+	} else {
+		memset(r.accel, 0, sizeof r.accel);
+		r.before = state;
 	}
-	found->states.push_back({ at, state });
-	while (found->states.size() > 2 && found->states[1].first < now - 2) found->states.pop_front();
+	r.last = state;
+	r.lastCame = now;
+	r.heard = now;
+	r.has = true;
+	float to[3], toVelocity[3];
+	Project(r, at, to, toVelocity);
+	float dx = to[0] - shown[0], dy = to[1] - shown[1], dz = to[2] - shown[2];
+	float off = sqrtf(dx * dx + dy * dy + dz * dz);
+	bool snap = leapt || off > SNAP;
+	if (s_clockSet && r.before.stamp != state.stamp) HeardStats(at - state.stamp / 1000.0, off, snap, leapt, now);
+	r.blend = std::min(BLEND_MOST, BLEND + off / BLEND_SPEED);   // (a long way is gone over for longer, not in a jump)
+	if (snap) {
+		r.from = -1;
+		memcpy(r.fromAt, to, sizeof to), memcpy(r.fromVelocity, toVelocity, sizeof to), memcpy(r.fromAngles, state.angles, sizeof facing);
+	} else {
+		r.from = at;
+		memcpy(r.fromAt, shown, sizeof shown), memcpy(r.fromVelocity, moving, sizeof moving), memcpy(r.fromAngles, facing, sizeof facing);
+	}
 }
 
 // ---- the roster: who is here ----
@@ -288,10 +400,17 @@ Picture * FindPicture(int size, uint64_t hash) {
 }
 
 // ---- the event (netwire.h), as the server says it stands ----
-struct { int phase, id, race, me; double until, heard; std::string by; std::vector<Racer> racers; int kind, mission; uint32_t stake; int bets, laps; } s_event;
+struct { int phase, id, race, me; double until, heard; std::string by; std::vector<Racer> racers; int kind, mission; uint32_t stake; int bets, laps; double go; } s_event;   // go: the moment it is played, on the server's clock (0: not known yet)
 int s_eventWish;                  // what this player asked for, of the event s_eventWishId: 1 in, 2 out
 int s_eventWishId, s_eventLap, s_eventSection;
 uint32_t s_eventTime;
+
+// The event's phase as it is now: played from the moment it is played by the server's clock (EVENT's go), the same
+// moment on every machine, not from when the server's word of it comes, a way's time later
+int PhaseNow() {
+	if (s_event.phase == EVENT_COUNT && s_event.go > 0 && s_clockSet && ServerNow() >= s_event.go) return EVENT_PLAY;
+	return s_event.phase;
+}
 
 void WorldReset() {
 	s_event = {};
@@ -300,7 +419,7 @@ void WorldReset() {
 	memset(s_paint, 0, sizeof s_paint);
 	s_paintRevision = 0;
 	s_sprays.clear();
-	s_itemsOut.clear(), s_itemsIn.clear(), s_itemsHave = 0;
+	s_itemsOut.clear(), s_itemsIn.clear(), s_itemsHave = 0, s_itemsDone.clear();
 	s_account = {}, s_accountKnown = false;
 	s_sprayNumber = s_sprayTaken = 0;
 	s_chosen.clear();
@@ -317,8 +436,60 @@ void WorldReset() {
 }
 
 // ---- packets ----
-void SendRaw(const uint8_t * packet, size_t size) {
+// JSRF_NET_BAD=LAG,JITTER,LOSS (a test): this game as far from the server as a player of the world may be. Each packet
+// either way is held LAG/2 milliseconds and up to JITTER/2 more (so that some come before others sent earlier), and
+// LOSS in a hundred are lost
+struct Held { double due; bool out; std::vector<uint8_t> bytes; sockaddr_in from; };
+std::deque<Held> s_held;
+bool BadNet(double * lag, double * jitter, double * loss) {
+	static const char * bad = getenv("JSRF_NET_BAD");
+	static double l, j, o;
+	static bool read = bad && sscanf(bad, "%lf,%lf,%lf", &l, &j, &o) >= 1;
+	*lag = l / 2000, *jitter = j / 2000, *loss = o / 100;
+	return read;
+}
+// Whether a packet is held (or lost) by JSRF_NET_BAD
+bool Holds(bool out, const uint8_t * packet, size_t size, const sockaddr_in & from) {
+	double lag, jitter, loss;
+	if (!BadNet(&lag, &jitter, &loss)) return false;
+	static std::mt19937 random{ 12345 };
+	if (std::uniform_real_distribution<double>(0, 1)(random) < loss) return true;
+	double due = Now() + lag + std::uniform_real_distribution<double>(0, jitter)(random);
+	Held held{ due, out, std::vector<uint8_t>(packet, packet + size), from };
+	auto at = s_held.end();
+	while (at != s_held.begin() && (at - 1)->due > due) --at;
+	s_held.insert(at, held);
+	return true;
+}
+
+void SendNow(const uint8_t * packet, size_t size) {
 	if (s_socket != INVALID_SOCKET) sendto(s_socket, (const char *)packet, (int)size, 0, (const sockaddr *)&s_server, sizeof s_server);
+}
+void SendRaw(const uint8_t * packet, size_t size) {
+	if (!Holds(true, packet, size, s_server)) SendNow(packet, size);
+}
+// A packet from the socket, or one of those JSRF_NET_BAD held that is due: its size, or -1 when there is none
+int ReceiveRaw(uint8_t * packet, size_t room, sockaddr_in & from) {
+	for (;;) {
+		if (!s_held.empty() && s_held.front().due <= Now()) {
+			Held held = s_held.front();
+			s_held.pop_front();
+			if (held.out) { SendNow(held.bytes.data(), held.bytes.size()); continue; }
+			memcpy(packet, held.bytes.data(), std::min(room, held.bytes.size()));
+			from = held.from;
+			return (int)std::min(room, held.bytes.size());
+		}
+		socklen_t fromSize = sizeof from;
+		int got = s_socket == INVALID_SOCKET ? -1 : recvfrom(s_socket, (char *)packet, (int)room, 0, (sockaddr *)&from, &fromSize);
+		if (got == SOCKET_ERROR) {
+			int error = WSAGetLastError();
+			if (error == WSAECONNRESET || error == WSAEMSGSIZE) continue;
+			return -1;
+		}
+		if (got < 0) return -1;
+		if (Holds(false, packet, (size_t)got, from)) continue;
+		return got;
+	}
 }
 
 void Send(Type type, const Writer & w) {
@@ -372,6 +543,8 @@ void Begin() {
 	s_welcomed = false;
 	s_state = CONNECTING;
 	s_began = Now();
+	s_clock.clear(), s_clockSet = false;   // (the server may have started again, with a clock begun again)
+	s_held.clear();
 	s_sent = 0;
 	{
 		std::lock_guard<std::mutex> guard(s_lookupLock);
@@ -529,18 +702,11 @@ void AskWorld(double now) {
 	}
 }
 
-void RaceTake(Reader & r, double now);   // a race session, below
 void Receive(double now) {
 	for (;;) {
 		uint8_t packet[MAX_PACKET + 64];
 		sockaddr_in from = {};
-		socklen_t fromSize = sizeof from;
-		int got = s_socket == INVALID_SOCKET ? -1 : recvfrom(s_socket, (char *)packet, (int)sizeof packet, 0, (sockaddr *)&from, &fromSize);
-		if (got == SOCKET_ERROR) {
-			int error = WSAGetLastError();
-			if (error == WSAECONNRESET || error == WSAEMSGSIZE) continue;
-			return;
-		}
+		int got = ReceiveRaw(packet, sizeof packet, from);
 		if (got < 0) return;
 		if (from.sin_addr.s_addr != s_server.sin_addr.s_addr || from.sin_port != s_server.sin_port) continue;
 		int type = Kind(packet, (size_t)got);
@@ -624,8 +790,6 @@ void Receive(double now) {
 				s_sprays.pop_front();
 			}
 			while (!s_said.empty() && (int16_t)(s_said.front().first - said) <= 0) s_said.pop_front();
-			uint16_t itemed = r.u16();
-			while (r.ok && !s_itemsOut.empty() && (int16_t)(s_itemsOut.front().first - itemed) <= 0) s_itemsOut.pop_front();
 			Account account;
 			account.cash = r.u32(), account.characters = r.u32();
 			r.bytes(account.tags, sizeof account.tags);
@@ -645,18 +809,28 @@ void Receive(double now) {
 			}
 			break;
 		}
-		case ITEMS:
-			for (int n = r.u8(); n > 0; n--) {
+		case ITEMS: {
+			// Each is sent the moment it came to the server (ITEMS_AT_ONCE), and again with the updates, all this player
+			// has not had in order, for one that was lost: one that came the first way is done then and there, and not
+			// again when it comes the second (s_itemsDone)
+			int head = r.u8();
+			bool once = (head & ITEMS_AT_ONCE) != 0;
+			for (int n = head & ~ITEMS_AT_ONCE; n > 0; n--) {
 				uint32_t number = r.u32();
 				int slot = r.u8();
 				Item item;
 				if (!GetItem(r, item)) break;
 				if (number <= s_itemsHave) continue;
-				s_itemsHave = number;
+				bool done = s_itemsDone.count(number) != 0;
+				if (once) s_itemsDone.insert(number);
+				else s_itemsHave = number;
+				while (!s_itemsDone.empty() && (*s_itemsDone.begin() <= s_itemsHave || s_itemsDone.size() > 256)) s_itemsDone.erase(s_itemsDone.begin());
+				if (done) continue;
 				if ((item.kind == ITEM_ADMIN) != (slot == 0)) continue;   // (an admin's is the server's own, and nothing else is)
 				if (slot != s_slot && s_itemsIn.size() < 64) s_itemsIn.push_back(item);
 			}
 			break;
+		}
 		case PAINT: {
 			uint32_t from = r.u32();
 			int n = r.u8();
@@ -783,6 +957,7 @@ void Receive(double now) {
 				racers.push_back(one);
 			}
 			int laps = r.u8();
+			double go = r.u32() / 1000.0;
 			if (!r.ok || phase > EVENT_RESULTS || race >= (int)(sizeof RACES / sizeof *RACES) || kind > EVENT_TAG || mission > 99) break;
 			// One who is out of a Tagger's Tag is out of the event, a moment after they fell: they go back to the world
 			// (Mission/NetRace.cpp) and do not wait for the others. The server keeps their place in it, and their bet.
@@ -798,16 +973,38 @@ void Receive(double now) {
 			if (phase == s_event.phase && id == s_event.id && phase != EVENT_PLAY) until = std::min(until, s_event.until);
 			if (phase != s_event.phase) Log("the event is in phase %d, this player %s", phase, me < 0 ? "not in it" : "in it");
 			if (id != s_event.id) s_eventLap = s_eventSection = 0, s_eventTime = 0;
-			s_event = { phase, id, race, me, until, now, PlainText(by, NAME_MAX) ? by : "Someone", racers, kind, mission, stake, bets, std::max(1, laps) };
+			s_event = { phase, id, race, me, until, now, PlainText(by, NAME_MAX) ? by : "Someone", racers, kind, mission, stake, bets, std::max(1, laps), go };
 			break;
 		}
 		case PIECEASK: SendPieces(r); break;
 		case PIECES: TakePiece(r); break;
-		case RACEPADS: RaceTake(r, now); break;
+		case CLOCK: ClockHeard(r, now); break;
+		case DID: {   // the server has this player's doings up to that one
+			uint16_t itemed = r.u16();
+			while (r.ok && !s_itemsOut.empty() && (int16_t)(s_itemsOut.front().first - itemed) <= 0) s_itemsOut.pop_front();
+			break;
+		}
 		default: break;
 		}
 	}
 }
+
+// What this player did that the others must know of now (netwire.h's DID): sent the moment it is done, and again
+// every DID_AGAIN seconds until the server says it has it
+double s_didSent;
+void SendDid(double now, bool fresh = false) {
+	if (s_itemsOut.empty() || (!fresh && now - s_didSent < DID_AGAIN) || s_state != CONNECTED) return;
+	s_didSent = now;
+	Writer w;
+	size_t n = std::min(s_itemsOut.size(), (size_t)16);
+	w.u8((uint8_t)n);
+	for (size_t i = 0; i < n; i++) {
+		w.u16(s_itemsOut[i].first);
+		PutItem(w, s_itemsOut[i].second);
+	}
+	Send(DID, w);
+}
+extern "C" int HostNetInEvent(void);
 
 // Each tick of play and each frame of the menu: the packets, and what is due to be sent
 void Leave();
@@ -860,13 +1057,23 @@ void Poll() {
 		Begin();
 		return;
 	}
-	double every = s_mine.place >= 0 ? 1.0 / 30 : 0.5;
+	// this player's state each tick, 120 times a second at the most (the server sends it on to those nearest them
+	// the moment it comes), stamped with the server's clock as it is sent
+	double every = s_mine.place >= 0 ? 1.0 / 120 - 0.0005 : 0.5;
 	if (now - s_stateSent >= every) {
 		s_stateSent = now;
+		s_mine.stamp = (uint32_t)(int64_t)(ServerNow() * 1000);
 		Writer w;
 		PutState(w, s_mine);
 		Send(STATE, w);
 	}
+	if (now - s_clockAsked >= (s_clock.size() < 8 || HostNetInEvent() ? 0.1 : 0.5)) {
+		s_clockAsked = now;
+		Writer w;
+		w.u32((uint32_t)(int64_t)(now * 1000));
+		Send(CLOCK, w);
+	}
+	SendDid(now);
 	if (now - s_statusSent >= 0.2) {
 		s_statusSent = now;
 		Writer w;
@@ -896,12 +1103,6 @@ void Poll() {
 			w.str(s_said[i].second);
 		}
 		w.u32(s_itemsHave);
-		n = std::min(s_itemsOut.size(), (size_t)16);
-		w.u8((uint8_t)n);
-		for (size_t i = 0; i < n; i++) {
-			w.u16(s_itemsOut[i].first);
-			PutItem(w, s_itemsOut[i].second);
-		}
 		Send(STATUS, w);
 	}
 	AskWorld(now);
@@ -924,551 +1125,6 @@ void Leave() {
 
 bool Connected() { return s_state == CONNECTED || (s_state == CONNECTING && s_again); }
 
-// ---- a race session (netwire.h) ----
-// An event of the world, a race or a Tagger's Tag, is one game in every one of its players' machines. The racers are made anew
-// as the count begins, each machine's own among them (src/JSRF/Player/NetGhost.cpp), and from the session's tick 0
-// every one of them is given the same pad in the same tick on every machine: a machine's own, as its game read it
-// RACE_INPUT_DELAY ticks before, and the others' as the server passes them on. The ticks are the server's clock's,
-// RACE_RATE a second, which every machine keeps to (RacePace): the game's update rate is RACE_RATE while the session is
-// on, whatever the player's own is.
-//
-// The game is kept before every tick and put back (host/rollback.cpp), so a session waits for nobody, as a fighting
-// game's rollback: a pad that is not here yet is guessed, the racer's last, and when a pad comes that was not as
-// guessed the game is put back to as it was before that tick and played again to now, undrawn (Rewinding, below). A
-// game waits only when it is RACE_GUESS ticks past the pads another racer has.
-// The others' pads come by way of the server: what one machine guesses of another is the time from the other to the
-// server and from the server to it. A machine far from the server has its own pad later (inputDelay: RaceDelayFor), so
-// that it is not guessed for long by the others, and only it feels that. A machine guesses as far as it can play the
-// ticks again within a part of a frame (guess: RaceStep), at least RACE_GUESS ticks.
-const int RACE_INPUT_DELAY = 2;   // this machine's pad of a tick is read so many ticks before it, at the least
-const int RACE_INPUT_MOST = 5;    // and at the most, far from the server
-const int RACE_GUESS = 8;         // how far a game runs past the others' pads on guesses: at the least
-const int RACE_GUESS_MOST = 20;   // and at the most, on a machine that plays ticks again fast
-const double RACE_GUESS_BUDGET = 0.010;   // the seconds a frame may take to play ticks again
-const int RACE_OWN_MOST = 2 * RACE_RATE;  // how far a game runs past what the server has of its own pads
-const int RACE_DELAY = 3;    // (while the game reads files, when no tick is run on a guess: RaceStep)
-const uint32_t RACE_NONE = 0xFFFFFFFF;
-// A pad as it is played and told: the stick's direction in RACE_DIRECTIONS steps of a turn, how far it is pushed in
-// RACE_PUSHES (none and all the way as they are), the right stick in five. The game turns a player toward the stick
-// a few degrees a tick at most and asks of the push little more than whether it is past a half or all the way, and of
-// the right stick whether it is all the way; and a pad that does not change is guessed right by the others (their
-// guess is its last, below), where a hair's change of a stick was a guess gone wrong and the ticks since played again
-const int RACE_DIRECTIONS = 1024, RACE_PUSHES = 32;
-const int RACE_TURN_AHEAD = 8;   // how many ticks past a racer's last pad a steady turn of their stick is guessed on
-RacePad RaceCoarse(RacePad pad) {
-	const int step = 65536 / RACE_DIRECTIONS;
-	int push = (pad.magnitude * (RACE_PUSHES - 1) + 65535 / 2) / 65535;
-	pad.magnitude = (uint16_t)(push * 65535 / (RACE_PUSHES - 1));
-	pad.angle = push ? (uint16_t)((pad.angle + step / 2) / step * step) : 0;   // (as the game has it of a stick let go)
-	auto right = [](int8_t v) { return (int8_t)(v >= 96 ? 127 : v >= 32 ? 64 : v > -32 ? 0 : v > -96 ? -64 : -127); };
-	pad.rightX = right(pad.rightX), pad.rightY = right(pad.rightY);
-	return pad;
-}
-// A racer's pad of a tick that is not here yet: their last, without its lock-on's press (a press of one tick), and its
-// direction turned on as it turned over the last ticks if it turned the same each of them: a player who carves, or
-// swings the camera, turns their stick's direction in the world steadily, and a guess of the last was wrong every tick
-RacePad RaceGuess(const std::vector<RacePad> & pads, uint32_t tick) {
-	if (pads.empty()) return RacePad{};
-	size_t n = pads.size();
-	if (tick < n) return pads[tick];
-	RacePad pad = pads[n - 1];
-	pad.flags = 0;
-	if (n < 3 || !pad.magnitude) return pad;
-	const RacePad & a = pads[n - 3], & b = pads[n - 2];
-	if (a.magnitude != pad.magnitude || b.magnitude != pad.magnitude || a.buttons != pad.buttons || b.buttons != pad.buttons) return pad;
-	int turned = (int16_t)(uint16_t)(pad.angle - b.angle), before = (int16_t)(uint16_t)(b.angle - a.angle);
-	if (turned == 0 || std::abs(turned - before) > 65536 / RACE_DIRECTIONS || std::abs(turned) > 4096) return pad;
-	int ahead = (int)std::min<uint32_t>(tick - (uint32_t)(n - 1), RACE_TURN_AHEAD);
-	pad.angle = (uint16_t)(pad.angle + turned * ahead);
-	return pad;
-}
-struct RaceSession {
-	bool known;                       // the server said who races and when
-	uint16_t id;
-	int n, mine;
-	int slots[RACE_MOST];
-	int characters[RACE_MOST];        // each racer's, as the server has them
-	uint32_t go;                      // the tick the race begins at
-	std::vector<RacePad> pads[RACE_MOST];   // each racer's, from tick 0
-	uint32_t serverHas;               // how far the server has this machine's own
-	uint32_t sent; unsigned asks;     // how far they were sent to it
-	std::map<uint32_t, RacePad> ahead[RACE_MOST];   // pads that came before those before them
-	double clock, delay;              // the moment the server's tick 0 was, by this machine's clock; the least a question took to be answered
-	bool timed;
-	bool armed, begun;                // the game has its racers to make; tick 0 was run
-	uint32_t tick, serving;           // the tick about to be run; the tick whose pads the game reads
-	double asked;
-	RacePad sample;                   // this machine's pad as its game read it last
-	int ownRate;                      // the player's update rate, to have again after
-	// rewinding: the game is kept before each tick run on a guess (host/rollback.cpp)
-	uint32_t right;                   // every tick below this was run with the pads the racers had
-	bool replaying;
-	uint32_t replayTo;
-	std::deque<std::array<RacePad, RACE_MOST>> ran;   // the pads each tick from ranFrom on was run with
-	uint32_t ranFrom;
-	double rewound;
-	unsigned long rewoundFrame;
-	unsigned long rewinds, replayed, deepest, waits, late, keeps;   // (late: ticks of its own the server filled)
-	unsigned long wrongButtons, wrongLock, wrongPush, wrongDirection, wrongRight;   // what was other than guessed, of each rewind
-	double waited, longest;   // the waits: all of them, and the longest, in seconds
-	double putBack, keeping, spent, since;   // (spent: from a rewind's start to the last tick played again)
-	int inputDelay = RACE_INPUT_DELAY;       // how many ticks before its tick this machine's pad is read
-	int guess = RACE_GUESS;                  // how far this machine runs past the others' pads
-	double tickCost;                         // the seconds a tick played again takes, of late
-	double replayStepAt;                     // when the last tick played again began (0: none is)
-	int logged = -1;
-	std::map<uint32_t, std::string> unsettled;   // JSRF_RACELOG's lines of the ticks run since `right`, as they were run last
-	// what the game told of each tick since `right` (Player/NetGhost.cpp), as it was run last: a back this machine's
-	// racer sprayed (racer), or how far it has come (racer -1)
-	struct Tell { uint32_t tick; int racer; float sprayed, most; int lap, section; unsigned time; };
-	std::vector<Tell> tells;
-	uint8_t owedFlags = 0, owedPresses = 0;   // this machine's presses since its pad was last told
-};
-RaceSession s_race;
-// This machine's pad as it is told: the last read, with every press since it was last told, which a tick that read it
-// and was played again, or one whose pad was told already, would have lost (the left trigger's camera, a tap)
-RacePad RaceOwn() {
-	RacePad pad = s_race.sample;
-	pad.flags |= s_race.owedFlags, pad.buttons |= s_race.owedPresses;
-	s_race.owedFlags = s_race.owedPresses = 0;
-	return pad;
-}
-
-bool RaceEvent() {   // the event that is on is a race this player is in, at its count or run
-	return Connected() && s_event.me >= 0 && s_event.phase >= EVENT_TRAVEL && s_event.phase <= EVENT_RESULTS;
-}
-bool RaceOn() { return RaceEvent() && s_race.known && s_race.id == s_event.id; }
-
-// JSRF_RACE_BAD=lag,jitter,loss (a test): the session's packets are that many milliseconds late each way, give or
-// take the jitter, and so many in a hundred are lost
-struct Late { double due; bool out; std::vector<uint8_t> body; };
-std::deque<Late> s_late;
-int s_bad[3] = { -1 };
-bool Bad() {
-	if (s_bad[0] < 0) {
-		s_bad[0] = 0;
-		const char * bad = getenv("JSRF_RACE_BAD");
-		if (bad) sscanf(bad, "%d,%d,%d", &s_bad[0], &s_bad[1], &s_bad[2]);
-	}
-	return s_bad[0] || s_bad[1] || s_bad[2];
-}
-bool BadKeeps(double now, bool out, const uint8_t * body, size_t size) {   // true: it is kept for later, or lost
-	if (!Bad()) return false;
-	if (rand() % 100 < s_bad[2]) return true;
-	s_late.push_back({ now + (s_bad[0] + (s_bad[1] ? rand() % (2 * s_bad[1] + 1) - s_bad[1] : 0)) / 1000.0, out, std::vector<uint8_t>(body, body + size) });
-	return true;
-}
-
-void RaceAsk(double now) {
-	if (!RaceEvent()) return;   // (from the travel on: who the racers are, before the game goes to the track)
-	s_race.asked = now;
-	bool known = s_race.known && s_race.id == s_event.id;
-	Writer w;
-	w.u16((uint16_t)s_event.id);
-	w.u32((uint32_t)(int64_t)(now * 10000));   // (given back with the answer: how long it took)
-	w.u8((uint8_t)(known ? s_race.n : 0));
-	for (int i = 0; known && i < s_race.n; i++) w.u32(i == s_race.mine ? 0 : (uint32_t)s_race.pads[i].size());
-	w.u32(known ? s_race.serverHas : 0);
-	if (known) {
-		bool whole = s_race.asks++ % RACE_WHOLE == 0;
-		uint32_t from = whole || s_race.sent < s_race.serverHas ? s_race.serverHas : std::max(s_race.serverHas, s_race.sent > (uint32_t)RACE_AGAIN ? s_race.sent - RACE_AGAIN : 0);
-		s_race.sent = std::max(s_race.sent, PutPads(w, s_race.pads[s_race.mine], 0, from, 64));
-	} else w.u32(0), w.u8(0);
-	if (!BadKeeps(now, true, w.data, w.size)) Send(RACEPAD, w);
-}
-
-// The ticks before its tick that this machine's pad is read, for answers of the server's that take so long at the
-// least: RACE_INPUT_DELAY up to a tenth of a second, and a tick more for every 50 ms more, RACE_INPUT_MOST at the most
-int RaceDelayFor(double took) {
-	int more = took <= 0.100 ? 0 : (int)ceil((took - 0.100) / 0.050);
-	return std::min(RACE_INPUT_DELAY + more, RACE_INPUT_MOST);
-}
-void RaceTaken(Reader & r, double now) {
-	int id = r.u16();
-	int32_t tick = (int32_t)r.u32();
-	uint32_t part = r.u32();   // (the part of a tick the server's clock was past it, in 65536ths)
-	uint32_t stamp = r.u32();
-	uint32_t go = r.u32();
-	int n = r.u8();
-	if (!r.ok || !RaceEvent() || id != s_event.id || n < 1 || n > RACE_MOST) return;
-	int slots[RACE_MOST], characters[RACE_MOST], mine = -1;
-	for (int i = 0; i < n; i++) {
-		slots[i] = r.u8();
-		characters[i] = r.u8();   // (each racer's character, the same in every game: the server's, as the racers were fixed)
-		if (slots[i] == s_slot) mine = i;
-	}
-	uint32_t has = r.u32();
-	int fills = r.u8();
-	uint32_t filled[8][2] = {};
-	for (int i = 0; i < fills && i < 8; i++) filled[i][0] = r.u32(), filled[i][1] = r.u32();
-	int streams = r.u8();
-	if (!r.ok || mine < 0 || streams > RACE_MOST || fills > 8) return;
-	if (!s_race.known || s_race.id != id) {
-		int own = s_race.ownRate;
-		s_race = RaceSession();
-		s_race.ownRate = own;
-		s_race.known = true, s_race.id = (uint16_t)id, s_race.n = n, s_race.mine = mine, s_race.go = go;
-		memcpy(s_race.slots, slots, sizeof slots);
-		memcpy(s_race.characters, characters, sizeof characters);
-		Log("a race session: %d racers, this machine's is %d, the race begins at tick %u", n, mine, go);
-	}
-	// (as the racers travel the server says who they are and no more: its clock is set as the count begins)
-	if (go == RACE_NONE) return;
-	if (s_race.go != go) s_race.go = go, Log("the race session's clock is set: the race begins at tick %u", go);
-	// the server's clock: the answer that came soonest after its question says best what it was (half the time
-	// between them ago)
-	double took = (uint32_t)((uint32_t)(int64_t)(now * 10000) - stamp) / 10000.0;
-	if (took < 5 && (!s_race.timed || took < s_race.delay)) {
-		s_race.timed = true;
-		s_race.delay = took;
-		s_race.clock = now - took / 2 - (tick + part / 65536.0) / RACE_RATE;
-	}
-	// ticks of this machine's own that came too late: the server gave them the pad before, as every other game has
-	// them, and so has this one from here (if they were run already they are found wrong and played again: Rewinding)
-	for (int i = 0; i < fills; i++) {
-		uint32_t from = filled[i][0], to = filled[i][1];
-		if (to <= s_race.serverHas || from > s_race.pads[mine].size() || from > to) continue;
-		from = std::max(from, s_race.serverHas);
-		RacePad pad = from ? s_race.pads[mine][from - 1] : RacePad{};
-		if (s_race.pads[mine].size() < to) s_race.pads[mine].resize(to, pad);
-		for (uint32_t t = from; t < to; t++) s_race.pads[mine][t] = pad;
-		s_race.late += to - from;
-		s_race.serverHas = to;
-	}
-	if (has > s_race.serverHas && has <= s_race.pads[mine].size()) s_race.serverHas = has;
-	for (int i = 0; i < streams && r.ok; i++) {
-		int racer = r.u8();
-		if (racer >= n) return;
-		if (!GetPads(r, s_race.pads[racer], 0, racer != mine, s_race.ahead[racer])) return;
-	}
-}
-void RaceTake(Reader & r, double now) {
-	if (BadKeeps(now, false, r.p, r.left)) return;
-	RaceTaken(r, now);
-}
-void RaceLate(double now) {
-	for (size_t i = 0; i < s_late.size();) {
-		if (s_late[i].due > now) { i++; continue; }
-		Late late = std::move(s_late[i]);
-		s_late.erase(s_late.begin() + i);
-		if (late.out) {
-			Writer w;
-			w.bytes(late.body.data(), late.body.size());
-			Send(RACEPAD, w);
-		} else {
-			Reader r;
-			r.p = late.body.data(), r.left = late.body.size();
-			RaceTaken(r, now);
-		}
-	}
-}
-
-double RaceServerTick(double now) { return s_race.timed ? (now - s_race.clock) * RACE_RATE : -1e9; }
-void RaceHear() {
-	Receive(Now());
-	RaceLate(Now());
-	if (Now() - s_race.asked > 1.0 / RACE_RATE) RaceAsk(Now());
-}
-uint32_t RaceHave() {   // every racer's pads of the ticks before this one are here, as the server has them
-	uint32_t have = RACE_NONE;
-	for (int i = 0; i < s_race.n; i++) have = std::min<uint32_t>(have, i == s_race.mine ? s_race.serverHas : (uint32_t)s_race.pads[i].size());
-	return have;
-}
-uint32_t RaceHaveOthers() {   // the other racers' pads of the ticks before this one are here
-	uint32_t have = RACE_NONE;
-	for (int i = 0; i < s_race.n; i++)
-		if (i != s_race.mine) have = std::min<uint32_t>(have, (uint32_t)s_race.pads[i].size());
-	return have;
-}
-// Until the other racers' pads of the ticks before `others` are here, and the server has this machine's before `own`.
-// False: they did not come, and the session is over
-bool RaceWait(uint32_t others, uint32_t own) {
-	double began = Now(), pumped = began;
-	while (RaceHaveOthers() < others || s_race.serverHas < own) {
-		if (!RaceEvent() || Now() - began > 20) {
-			Log("the race session waited too long at tick %u: it is over", s_race.tick);
-			s_race.known = false;
-			return false;
-		}
-		Sleep(1);
-		RaceHear();
-		if (Now() - pumped > 0.05) pumped = Now(), HostPumpMessages(), HostKeepAlive();
-	}
-	return true;
-}
-// The pads a tick is run with: each racer's own where it is here, their last where it is not. (What the game told of
-// that tick and those after, as they were run before, is told anew as they are run again.)
-void RaceServe(uint32_t tick) {
-	while (!s_race.tells.empty() && s_race.tells.back().tick >= tick) s_race.tells.pop_back();
-	if (s_race.ran.empty()) s_race.ranFrom = tick;
-	while (s_race.ranFrom + s_race.ran.size() <= tick) s_race.ran.emplace_back();
-	std::array<RacePad, RACE_MOST> & ran = s_race.ran[tick - s_race.ranFrom];
-	for (int i = 0; i < s_race.n; i++) {
-		const std::vector<RacePad> & pads = s_race.pads[i];
-		ran[i] = RaceGuess(pads, tick);
-	}
-	s_race.serving = tick;
-}
-void RaceForget(uint32_t before) {   // the pads of the ticks before that one are not asked about again
-	while (!s_race.ran.empty() && s_race.ranFrom < before) s_race.ran.pop_front(), s_race.ranFrom++;
-}
-
-bool s_raceSafe;   // the game reads no file: a tick may be run on a guess and played again
-}   // namespace
-void HostStateKeep(uint32_t tick);       // host/rollback.cpp
-bool HostStateBackTo(uint32_t tick);
-void HostStateForgetBefore(uint32_t tick);
-void HostStateEnd();
-void HostStateKeepCosts(double * listing, double * asking, double * wholes, unsigned long * whole);
-extern "C" unsigned long HostSoundNotBegun(void);   // host/sound.cpp: sounds not begun again in ticks played again
-extern "C" unsigned long HostSoundUnstopped(void);  // and stops of them not done
-void HostTicksBack(unsigned long ticks); // host/device.cpp: the count of ticks, which the game's clock is
-void HostStreamsRewound(uint32_t kept);  // host/net.cpp: what the game asked of its streams since
-void HostStreamsKept(uint32_t kept);
-extern "C" unsigned long HostFrameNumber(void);   // host/device.cpp: the frames shown so far
-namespace {
-void RaceKeep(uint32_t tick) {
-	double from = Now();
-	HostStateKeep(tick);
-	s_race.keeping += Now() - from;
-	s_race.keeps++;
-}
-bool RaceSame(uint32_t t) {   // the tick was run with every racer's own pad
-	for (int i = 0; i < s_race.n; i++)
-		if (!SamePad(s_race.ran[t - s_race.ranFrom][i], s_race.pads[i][t])) return false;
-	return true;
-}
-// The first tick since `right` that was run with a pad other than what is here of it now (another's that came, or this
-// machine's own that the server filled), or `tick`: none. Each racer's pads are compared as far as they are here, not
-// as far as every racer's are: a wrong guess is put right as soon as it is known
-uint32_t RaceFirstWrong(uint32_t tick, int * racer) {
-	for (uint32_t t = s_race.right; t < tick && t - s_race.ranFrom < s_race.ran.size(); t++)
-		for (int i = 0; i < s_race.n; i++)
-			if (t < s_race.pads[i].size() && !SamePad(s_race.ran[t - s_race.ranFrom][i], s_race.pads[i][t])) return *racer = i, t;
-	return tick;
-}
-// JSRF_RACELOG's (HostRaceLog): a tick's line is written once it and every tick before it were run with the racers' own
-// pads (the line is made as the tick is run, after the racers before Player/NetGhost.cpp's turn have had their pad)
-FILE * RaceLogFile() {
-	static const char * name = getenv("JSRF_RACELOG");
-	static FILE * file = name ? fopen(name, "w") : nullptr;
-	return file;
-}
-void RaceLogSettled() {
-	FILE * file = RaceLogFile();
-	while (file && !s_race.unsettled.empty() && s_race.unsettled.begin()->first < s_race.right) {
-		auto first = s_race.unsettled.begin();
-		if ((int)first->first > s_race.logged) {
-			s_race.logged = (int)first->first;
-			fprintf(file, "%u %s\n", first->first, first->second.c_str());
-			if (first->first % 120 == 0) fflush(file);
-		}
-		s_race.unsettled.erase(first);
-	}
-}
-// What the game told of a tick (HostRaceTagged, HostNetEventRun), now that it is so in every machine: the server is told
-void RaceTold(const RaceSession::Tell & tell) {
-	if (tell.racer >= 0) {
-		s_itemsOut.push_back({ ++s_itemNumber, Item{ ITEM_TAGGED, 0, 0, (uint8_t)s_race.slots[tell.racer], { tell.sprayed, tell.most, 0 } } });
-		return;
-	}
-	if (tell.time && !s_eventTime) Log("this machine's racer is done, in %u ms", tell.time);
-	if (tell.lap != s_eventLap || tell.section != s_eventSection) Log("tick %u: lap %d, section %d", tell.tick, tell.lap, tell.section);
-	s_eventLap = tell.lap, s_eventSection = tell.section, s_eventTime = tell.time;
-}
-void RaceSettle(uint32_t before) {   // `right` over the ticks before that one that were run with the racers' own pads
-	uint32_t have = std::min(RaceHave(), before);
-	while (s_race.right < have && RaceSame(s_race.right)) s_race.right++;
-	RaceLogSettled();
-	// what the game told of a tick that was run with the racers' own pads is so in every machine: the server is told
-	size_t told = 0;
-	while (told < s_race.tells.size() && s_race.tells[told].tick < s_race.right) RaceTold(s_race.tells[told++]);
-	s_race.tells.erase(s_race.tells.begin(), s_race.tells.begin() + (long)told);
-}
-// A tick of a session. Every tick below `right` was run with the racers' own pads, and the game was kept before each
-// tick since that was run on a guess. A pad that comes and is not what its tick was run with: back to the game as it
-// was kept before that tick, and through the ticks again to now, the host drawing none of it, keeping the game again
-// before each that still has a guess.
-void RaceRewinding() {
-	if (s_race.replaying) {   // a tick played again
-		uint32_t tick = s_race.serving + 1;
-		RaceSettle(tick);
-		if (tick >= RaceHave()) RaceKeep(tick);
-		s_race.replayed++;
-		RaceServe(tick);
-		if (tick == s_race.replayTo) {
-			s_race.replaying = false;
-			s_race.tick = tick + 1;
-			s_race.spent += Now() - s_race.since;
-			s_race.rewound = Now();
-		}
-		return;
-	}
-	uint32_t tick = s_race.tick;
-	// while the game reads files nothing is guessed, and what was is put right first: a file is not read twice
-	bool safe = s_raceSafe;
-	if (!safe && !RaceWait(tick + 1, tick + 1)) return;
-	// no further past the others' pads than this machine guesses (s_race.guess): then it waits for them. Its own pads
-	// are as it made them unless the server filled them (they came too late to it), which the server says within
-	// the time an answer takes: it goes on past what the server has of them by RACE_OWN_MOST ticks
-	uint32_t others = RaceHaveOthers(), guess = (uint32_t)s_race.guess, own = RACE_OWN_MOST;
-	if ((tick > others && tick - others >= guess) || (tick > s_race.serverHas && tick - s_race.serverHas >= own)) {
-		s_race.waits++;
-		double from = Now();
-		if (!RaceWait(tick + 1 > guess ? tick + 1 - guess : 0, tick + 1 > own ? tick + 1 - own : 0)) return;
-		s_race.waited += Now() - from;
-		s_race.longest = std::max(s_race.longest, Now() - from);
-	}
-	RaceSettle(tick);
-	// a tick that was run with a pad its racer did not have: played again from there (not more than once for a frame
-	// that is shown, unless the game reads files: what is put right between two frames is not seen sooner)
-	int racer = -1;
-	uint32_t back = RaceFirstWrong(tick, &racer);
-	bool wrong = back < tick;
-	bool shown = HostFrameNumber() != s_race.rewoundFrame;
-	if (wrong && (!safe || shown)) {
-		double from = Now();
-		if (!HostStateBackTo(back)) {
-			Log("the race session has no game kept before tick %u: it is over", back);
-			s_race.known = false;
-			return;
-		}
-		s_race.putBack += Now() - from;
-		HostTicksBack(tick - back);
-		HostStreamsRewound(back);
-		s_race.rewoundFrame = HostFrameNumber();
-		s_race.rewinds++;
-		{   // (what of the pad was other than guessed)
-			const RacePad & was = s_race.ran[back - s_race.ranFrom][racer], & is = s_race.pads[racer][back];
-			if (was.buttons != is.buttons) s_race.wrongButtons++;
-			else if (was.flags != is.flags) s_race.wrongLock++;
-			else if (was.magnitude != is.magnitude) s_race.wrongPush++;
-			else if (was.angle != is.angle) s_race.wrongDirection++;
-			else s_race.wrongRight++;
-		}
-		s_race.deepest = std::max<unsigned long>(s_race.deepest, tick - back);
-		s_race.replaying = true;
-		s_race.replayTo = tick;
-		s_race.rewound = s_race.since = from;
-		s_race.replayStepAt = Now();
-		RaceServe(back);   // (kept before it already: the newest kept now)
-		static double told;
-		if (Now() - told > 5) {
-			told = Now();
-			double listing, asking, wholes;
-			unsigned long whole;
-			HostStateKeepCosts(&listing, &asking, &wholes, &whole);
-			Log("race rewinds: %lu in %u ticks so far, %.1f ticks played again each (the most %lu), %.2f ms to put the game back, %.2f ms a tick played again; "
-			    "%lu keeps, %.2f ms each; %lu waits (%.0f ms in all, the longest %.1f ms), %lu ticks of its own filled by the server; %.1f ticks ahead of the server; "
-			    "its pad %d ticks before its tick, %d ticks guessed at most",
-			    s_race.rewinds, tick, (double)s_race.replayed / s_race.rewinds, s_race.deepest, s_race.putBack * 1000 / s_race.rewinds, s_race.tickCost * 1000,
-			    s_race.keeps, s_race.keeping * 1000 / std::max(1ul, s_race.keeps), s_race.waits, s_race.waited * 1000, s_race.longest * 1000, s_race.late,
-			    tick - RaceServerTick(Now()), s_race.inputDelay, s_race.guess);
-			Log("race rewinds: guessed wrong %lu buttons, %lu lock-ons, %lu pushes, %lu directions, %lu right sticks; keeps %.3f ms listing the memory, %.3f ms "
-			    "asking the system of its writes, %lu of all of it (%.1f ms each); %lu sounds not begun again in ticks played again, %lu stops of them not done",
-			    s_race.wrongButtons, s_race.wrongLock, s_race.wrongPush, s_race.wrongDirection, s_race.wrongRight, listing * 1000 / std::max(1ul, s_race.keeps),
-			    asking * 1000 / std::max(1ul, s_race.keeps), whole, whole ? wholes * 1000 / whole : 0.0, HostSoundNotBegun(), HostSoundUnstopped());
-		}
-		return;
-	}
-	// what every machine has had is not asked about again
-	HostStateForgetBefore(s_race.right);
-	RaceForget(s_race.right);
-	HostStreamsKept(s_race.right);
-	if (safe && tick >= RaceHave()) RaceKeep(tick);   // a tick run on a guess: the game is kept before it
-	RaceServe(tick);
-	s_race.tick = tick + 1;
-}
-
-// Before a tick of the game (host/input.cpp's HostNetTick): once the game has armed the session it waits here for
-// tick 0, and from then on for every racer's pad of the tick about to be run.
-void RaceStep() {
-	double now = Now();
-	if (!RaceOn() && s_race.keeps) {   // (the session is over, or went wrong: no page is kept from writes any more)
-		HostStateEnd();
-		s_race.keeps = 0;
-	}
-	if (!RaceEvent()) {
-		if (s_race.known) Log("the race session is over at tick %u", s_race.tick);
-		if (s_race.ownRate) HostSetTickRate(s_race.ownRate);
-		if (s_race.known || s_race.ownRate) s_race = RaceSession();
-		return;
-	}
-	if (g_options.logic != RACE_RATE) {   // the session's rate, from the way to the track on
-		if (!s_race.ownRate) s_race.ownRate = g_options.logic;
-		HostSetTickRate(RACE_RATE);
-	}
-	if (s_race.replaying) {
-		// what a tick played again takes here, of late, and so how far this machine can guess: as far as it plays again
-		// within RACE_GUESS_BUDGET (RACE_GUESS at least, on a machine that is slow)
-		if (s_race.replayStepAt > 0) {
-			double took = now - s_race.replayStepAt;
-			s_race.tickCost = s_race.tickCost > 0 ? s_race.tickCost * 0.95 + took * 0.05 : took;
-			int guess = (int)(RACE_GUESS_BUDGET / std::max(s_race.tickCost, 1e-5));
-			s_race.guess = std::max(RACE_GUESS, std::min(RACE_GUESS_MOST, guess));
-		}
-		s_race.replayStepAt = now;
-		static const char * slow = getenv("JSRF_RACE_SLOW");
-		if (slow)
-			for (double until = Now() + atoi(slow) / 1e6; Now() < until;) {}
-		RaceRewinding();
-		if (!s_race.replaying) s_race.replayStepAt = 0;
-		return;
-	}
-	Receive(now);   // (the others' pads that came since the frame began: a guess less)
-	RaceLate(now);
-	if (now - s_race.asked > (s_race.begun ? 0.5 / RACE_RATE : 1.0 / 30)) RaceAsk(now);
-	if (!RaceOn() || !s_race.armed || g_options.logic != RACE_RATE) return;
-	// this machine's pad of a tick is the one read s_race.inputDelay ticks before it (HostRaceSample), the same number
-	// of ticks all the race long (RaceDelayFor the time an answer of the server's takes at best, as the race begins): a
-	// game behind the server's clock has its pads later for the others, who guess them, and never a pad its player
-	// did not have then (it was: a game behind had its last pad told again for the ticks between, and the pads it read
-	// after went unsaid, so that a button was let go a tick or three later than it was, and a jump, whose height is
-	// how long the button is held, came out another)
-	{
-		if (!s_race.begun && s_race.timed) s_race.inputDelay = RaceDelayFor(s_race.delay);
-		double server = s_race.begun ? RaceServerTick(now) : 0;
-		// (while the game reads files nothing is guessed, this machine's pad neither: its pad as its game read it last
-		// is told RACE_DELAY ticks ahead, and the ticks after are run with what was told until the tick comes to them
-		// again)
-		uint32_t to = s_raceSafe ? s_race.tick + s_race.inputDelay
-		                         : std::max(s_race.tick, server > 0 ? (uint32_t)server : 0) + std::max(RACE_DELAY, s_race.inputDelay);
-		if (to > s_race.tick + RACE_RATE) to = s_race.tick + RACE_RATE;
-		while (s_race.pads[s_race.mine].size() < to) s_race.pads[s_race.mine].push_back(RaceOwn());
-	}
-	// JSRF_RACE_SLOW=us (a test): a machine whose every tick takes that much longer
-	{
-		static const char * slow = getenv("JSRF_RACE_SLOW");
-		if (slow && s_race.begun)
-			for (double until = Now() + atoi(slow) / 1e6; Now() < until;) {}
-	}
-	if (!s_race.begun) {   // tick 0 is not run before the server's clock comes to it
-		double began = now, pumped = now;
-		while (RaceServerTick(Now()) < 0) {
-			// (the others may yet be on their way to the track: the server is told this game is there meanwhile)
-			if (Now() - s_stateSent >= 1.0 / 30) {
-				s_stateSent = Now();
-				Writer w;
-				PutState(w, s_mine);
-				Send(STATE, w);
-			}
-			if (!RaceEvent() || Now() - began > 70) {
-				Log("the race session waited too long for its first tick: it is over");
-				s_race.known = false;
-				return;
-			}
-			Sleep(1);
-			RaceHear();
-			if (Now() - pumped > 0.05) pumped = Now(), HostPumpMessages(), HostKeepAlive();
-		}
-		s_race.begun = true;
-		Log("the race session begins: tick 0 (the server's is %.1f, an answer takes %.0f ms; this machine's pad is %d ticks before its tick)", RaceServerTick(Now()), s_race.delay * 1000, s_race.inputDelay);
-	}
-	// well ahead of the server's clock: it waits here (a little ahead or behind is the pace's to put right: RacePace)
-	for (int waited = 0; s_race.tick > RaceServerTick(Now()) + 3 && waited < 50; waited++) Sleep(1), RaceHear();
-	RaceRewinding();
-}
-
 }  // namespace
 
 // For the story's save (host/sync.cpp), which is the same player's on the same server: the secret (false: a second
@@ -1479,74 +1135,6 @@ std::string HostNetServerText() { return ServerText(); }
 std::string HostNetServerKeyText() { return ServerKey(); }
 
 extern "C" {
-
-// ---- a race session, as the game has it (src/JSRF/Player/NetGhost.cpp, Input/CPlayerInput.cpp) ----
-void HostRaceStep(void) { RaceStep(); }
-// 0: none. 1: a race this player goes to, whose track is loaded with no player of the mission's own. 2: the racers
-// are known, and the game makes them
-int HostRaceState(void) { return !RaceEvent() ? 0 : RaceOn() ? 2 : 1; }
-int HostRaceRacers(void) { return RaceOn() ? s_race.n : 0; }
-int HostRaceMine(void) { return RaceOn() ? s_race.mine : -1; }
-// A racer's character: this machine's own, or the one that player was last seen as
-int HostRaceCharacter(int racer) {
-	if (!RaceOn() || racer < 0 || racer >= s_race.n) return -1;
-	return s_race.characters[racer];
-}
-// The other player a racer is, as HostNetGhostName numbers them: -1 for this machine's own, or one not seen
-int HostRaceGhost(int racer) {
-	if (!RaceOn() || racer < 0 || racer >= s_race.n || racer == s_race.mine) return -1;
-	for (int i = 0; i < 28; i++)
-		if (s_remotes[i].slot == s_race.slots[racer]) return i;
-	return -1;
-}
-// The game is in the track with every racer's files read: the session's tick 0 is the next tick it runs
-void HostRaceArm(void) {
-	if (RaceOn() && !s_race.armed) s_race.armed = true, Log("the race session is armed");
-}
-int HostRaceBegun(void) { return RaceOn() && s_race.begun; }
-int HostRaceOn(void) { return RaceOn(); }
-int HostRaceTick(void) { return RaceOn() && s_race.begun ? (int)s_race.serving : -1; }
-int HostRaceRate(void) { return RACE_RATE; }   // the session's ticks a second
-int HostRaceGo(void) { return RaceOn() ? (int)s_race.go : 0; }
-int HostRaceId(void) { return RaceOn() ? (int)s_race.id : -1; }
-void HostRaceSample(const RacePad * read) {
-	if (!RaceOn() || !s_race.begun) return;
-	RacePad coarse = RaceCoarse(*read);
-	const RacePad * pad = &coarse;
-	s_race.owedFlags |= pad->flags;
-	s_race.owedPresses |= pad->buttons & ~s_race.sample.buttons;
-	if (s_race.replaying) return;   // (a tick played again read its pad the first time: a press of now is owed)
-	s_race.sample = *pad;
-	// the pad is the own of the tick inputDelay on, if that one has none yet (RaceStep)
-	std::vector<RacePad> & mine = s_race.pads[s_race.mine];
-	if (mine.size() == s_race.serving + (uint32_t)s_race.inputDelay) {
-		mine.push_back(RaceOwn());
-		RaceAsk(Now());   // (sent as it is read, not with the next tick: the others guess it a tick less)
-	}
-}
-int HostRaceInput(int racer, RacePad * pad) {
-	*pad = RacePad{};
-	if (!RaceOn() || !s_race.begun || racer < 0 || racer >= s_race.n) return 0;
-	if (s_race.serving >= s_race.ranFrom && s_race.serving - s_race.ranFrom < s_race.ran.size()) *pad = s_race.ran[s_race.serving - s_race.ranFrom][racer];
-	return 1;
-}
-// JSRF_RACELOG=file (a test): a line of the game's state as a tick is run, once it is settled, to compare between
-// machines (RaceLogSettled)
-void HostRaceLog(const char * line) {
-	if (!RaceLogFile() || !RaceOn() || !s_race.begun) return;
-	s_race.unsettled[s_race.serving] = line;
-	RaceLogSettled();
-}
-int HostRaceLogs(void) { static const char * name = getenv("JSRF_RACELOG"); return name != nullptr; }
-// How far the game is ahead of the server's clock, in ticks (behind: less than 0), and the pace that puts it right
-double HostRaceAhead(void) { return RaceOn() && s_race.begun ? s_race.tick - RaceServerTick(Now()) : 0; }
-int HostRaceReplaying(void) { return RaceOn() && s_race.replaying; }
-void HostRaceSafe(int safe) { s_raceSafe = safe != 0; }
-int HostRaceJournal(unsigned * serving, unsigned * kept, int * replaying) {
-	if (!RaceOn() || !s_race.begun) return 0;
-	*serving = s_race.serving, *kept = s_race.right, *replaying = s_race.replaying;
-	return 1;
-}
 
 // ---- the title's Online (src/JSRF/Menu/NetLobby.cpp) ----
 // Whether there is a server to connect to
@@ -1689,8 +1277,25 @@ void HostNetGhostSend(const GhostState * mine) {
 		if (Connected()) Log(place < 0 ? "this player is not in play" : "this player is in chapter %d mission %d", place / 1000, place % 1000);
 	}
 	if (Connected() && place >= 0) HostScreen("online:stage mission=%d", place % 1000);   // (a flow waits for the stage a player came to)
-	s_mine = *mine;
-	s_mine.stamp = (uint32_t)(Now() * 1000);
+	// how fast the player goes, by where they were a tick ago (in units a second of the game's clock), and a leap where
+	// they were put somewhere: another place, or further in a tick than anyone skates
+	static GhostState was;
+	static double wasAt = -1;
+	static int leaps;
+	double at = HostGameSeconds();
+	GhostState now = *mine;
+	if (at != wasAt) {
+		float d[3] = { now.position[0] - was.position[0], now.position[1] - was.position[1], now.position[2] - was.position[2] };
+		double step = at - wasAt;
+		bool leapt = wasAt < 0 || step <= 0 || step > 0.2 || now.place != was.place || d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > 3000.0 * 3000.0 * step * step;
+		if (leapt) leaps++;
+		for (int i = 0; i < 3; i++) now.velocity[i] = leapt ? 0.0f : (float)(d[i] / step);
+		was = now, wasAt = at;
+	} else {
+		memcpy(now.velocity, s_mine.velocity, sizeof now.velocity);   // (the same tick told again)
+	}
+	now.leap = leaps & 0xFF;
+	s_mine = now;
 	if (Connected()) TestSay();
 	// (a test's script steps on the lines of chat that are up: host/script.cpp)
 	for (const ChatLine & line : s_chat)
@@ -1699,27 +1304,17 @@ void HostNetGhostSend(const GhostState * mine) {
 	Poll();
 }
 
-// Another player as of now: 0 when nobody is that one
+// Another player as of now: 0 when nobody is that one. Where they are and which way they face as they are shown now
+// (Shown); their pose goes from the state before the newest to the newest over the time between two of them, so that
+// it moves as evenly as they did however the states came
 int HostNetGhostGet(int index, GhostState * theirs) {
-	if (index < 0 || index >= 28 || !s_remotes[index].slot || s_remotes[index].states.empty()) return 0;
-	Remote & remote = s_remotes[index];
-	auto & states = remote.states;
-	double at = Now() - std::max(BEHIND, std::min(0.5, remote.every * 1.5 + 0.03));
-	size_t next = 0;
-	while (next < states.size() && states[next].first <= at) next++;
-	if (next == 0) { *theirs = states.front().second; return 1; }
-	if (next == states.size()) { *theirs = states.back().second; return 1; }
-	const GhostState & a = states[next - 1].second, & b = states[next].second;
-	*theirs = b;
-	// between the two, unless the player was put somewhere else (another place, a jump of a restart)
-	float t = (float)((at - states[next - 1].first) / (states[next].first - states[next - 1].first));
-	float dx = b.position[0] - a.position[0], dy = b.position[1] - a.position[1], dz = b.position[2] - a.position[2];
-	if (a.place != b.place || dx * dx + dy * dy + dz * dz > 100.0f * 100.0f) return 1;
-	for (int i = 0; i < 3; i++) {
-		theirs->position[i] = a.position[i] + (b.position[i] - a.position[i]) * t;
-		theirs->angles[i] = a.angles[i] + (int)((int16_t)(b.angles[i] - a.angles[i]) * t);
-		theirs->root[i] = a.root[i] + (b.root[i] - a.root[i]) * t;
-	}
+	if (index < 0 || index >= 28 || !s_remotes[index].slot || !s_remotes[index].has) return 0;
+	const Remote & r = s_remotes[index];
+	*theirs = r.last;
+	Shown(r, ServerNow(), theirs->position, theirs->velocity, theirs->angles);
+	const GhostState & a = r.before, & b = r.last;
+	float t = (float)std::min(1.0, std::max(0.0, (Now() - r.lastCame) / std::max(0.008, r.every)));
+	for (int i = 0; i < 3; i++) theirs->root[i] = a.root[i] + (b.root[i] - a.root[i]) * t;
 	for (int bone = 0; bone < b.bones && bone < a.bones; bone++)
 		for (int i = 0; i < 3; i++)
 			theirs->rotation[bone][i] = (short)(a.rotation[bone][i] + (int)((int16_t)(b.rotation[bone][i] - a.rotation[bone][i]) * t));
@@ -1740,6 +1335,7 @@ int HostNetGhostName(int index, char * text, int size) {
 extern "C" void HostNetItemTaken(int list, int item) {
 	if (!Connected() || list < 0 || list > 255 || item < 0 || item > 255) return;
 	s_itemsOut.push_back({ ++s_itemNumber, Item{ ITEM_TAKEN, (uint8_t)list, (uint8_t)item, 0, { 0, 0, 0 } } });
+	SendDid(Now(), true);
 }
 
 // A bomb or a mine of this player's went off (ghost: the other player it went off at, or -1), or a mine was laid
@@ -1748,6 +1344,7 @@ extern "C" void HostNetItemAt(int kind, const float at[3], int ghost) {
 	int victim = ghost >= 0 && ghost < 28 ? s_remotes[ghost].slot : 0;
 	s_itemsOut.push_back({ ++s_itemNumber, Item{ (uint8_t)kind, 0, 0, (uint8_t)victim, { at[0], at[1], at[2] } } });
 	while (s_itemsOut.size() > 64) s_itemsOut.pop_front();
+	SendDid(Now(), true);
 }
 
 // The next thing another player did, 0 when there is none: its kind, a pickup's list and number, the place, and whether
@@ -1962,13 +1559,47 @@ int HostNetCode(char * text, int size) {
 // ---- the event (src/JSRF/Mission/NetRace.cpp) ----
 // How it stands: its phase (netwire.h's EventPhase), the arena's mission, the seconds its phase has left, how many are in
 // it and which of them this player is (as they stand; -1: not in it)
+// (once the moment it is played has come by the server's clock, it is played here, before the server's word of it
+// has come: PhaseNow)
 int HostNetEvent(int * mission, float * left, int * racers, int * me) {
 	if (!Connected()) return 0;
 	*mission = s_event.mission;
 	*left = (float)std::max(0.0, s_event.until - Now());
 	*racers = (int)s_event.racers.size();
 	*me = s_event.me;
-	return s_event.phase;
+	return PhaseNow();
+}
+
+// This player's place in the race, 1 the first: those who are done before those who are not, by their times; and of
+// the rest, those who have come further, by each one's state (the laps, the gate next and how far it is), which comes
+// sixty times a second and more, not the server's count of five
+int HostNetEventRank(int lap, int section, float gate) {
+	if (!Connected() || s_event.me < 0) return 1;
+	int rank = 1;
+	for (size_t i = 0; i < s_event.racers.size(); i++) {
+		if ((int)i == s_event.me) continue;
+		const Racer & other = s_event.racers[i];
+		if (s_eventTime || (other.flags & RACER_DONE)) {
+			rank += (other.flags & RACER_DONE) && (!s_eventTime || other.time < s_eventTime);
+			continue;
+		}
+		int theirLap = other.lap, theirSection = other.section;
+		float theirGate = -1;
+		for (const Remote & r : s_remotes)
+			if (r.slot == other.slot && r.has && r.last.place == s_mine.place) theirLap = r.last.lap, theirSection = r.last.section, theirGate = r.last.gate;
+		if (theirLap != lap) rank += theirLap > lap;
+		else if (theirSection != section) rank += theirSection > section;
+		else rank += theirGate >= 0 && theirGate < gate;
+	}
+	return rank;
+}
+
+// The seconds since the event began to be played (before then, less than 0), by the server's clock, the same moment on
+// every machine whatever the way from the server takes: 0 when that moment is not known yet
+int HostNetEventClock(double * since) {
+	if (!Connected() || s_event.phase < EVENT_COUNT || s_event.go <= 0) return 0;
+	*since = ServerNow() - s_event.go;
+	return 1;
 }
 
 // Where this player starts: how many of the racers came online before them
@@ -2003,6 +1634,7 @@ int HostNetTagPrice(int tag) { return TagPrice(tag); }
 void HostNetBuy(int kind, int which) {
 	if (!Connected() || which < 0 || which > 255) return;
 	s_itemsOut.push_back({ ++s_itemNumber, Item{ ITEM_BUY, (uint8_t)kind, (uint8_t)which, 0, { 0, 0, 0 } } });
+	SendDid(Now(), true);
 	Log("this player buys %s %d", kind == BUY_CHARACTER ? "character" : "graffiti", which);
 }
 
@@ -2015,11 +1647,30 @@ int HostNetTagHolds(void) { return Connected() && s_event.kind == EVENT_TAG && s
 // Whether this player is in an event that is on: from the way there to its results
 int HostNetInEvent(void) { return Connected() && s_event.me >= 0 && s_event.phase >= EVENT_TRAVEL; }
 
-// This machine's racer sprayed that racer's back (Player/NetGhost.cpp): so many frames of paint, of the so many it takes.
-// Told the server when the tick it was sprayed in was run with every racer's own pad (RaceSettle)
-void HostRaceTagged(int racer, float sprayed, float most) {
-	if (!RaceOn() || !s_race.begun || racer < 0 || racer >= s_race.n || racer == s_race.mine) return;
-	s_race.tells.push_back({ s_race.serving, racer, sprayed, most, 0, 0, 0 });
+// Whether another player (as HostNetGhostGet numbers them) is in the Tagger's Tag this player is in: 0 not; 1 their back
+// is this player's to spray now; 2 not now (before it is played, after, or one of the two is out)
+int HostNetTagTarget(int ghost) {
+	if (!Connected() || s_event.kind != EVENT_TAG || s_event.phase < EVENT_COUNT || s_event.phase > EVENT_PLAY || s_event.me < 0) return 0;
+	if (ghost < 0 || ghost >= 28 || !s_remotes[ghost].slot) return 0;
+	for (const Racer & racer : s_event.racers)
+		if (racer.slot == s_remotes[ghost].slot)
+			return PhaseNow() == EVENT_PLAY && !((racer.flags | s_event.racers[s_event.me].flags) & RACER_OUT) ? 1 : 2;
+	return 0;
+}
+
+// What that player's back has left, in thousandths, as the server has it; -1: they are in no game of it with this one
+int HostNetTagLeft(int ghost) {
+	if (HostNetTagTarget(ghost) == 0) return -1;
+	for (const Racer & racer : s_event.racers)
+		if (racer.slot == s_remotes[ghost].slot) return racer.flags & RACER_OUT ? 0 : racer.section;
+	return -1;
+}
+
+// This player sprayed that one's back: so many frames of paint, of the so many it takes. Sent at once (DID)
+void HostNetTagged(int ghost, float sprayed, float most) {
+	if (HostNetTagTarget(ghost) != 1) return;
+	s_itemsOut.push_back({ ++s_itemNumber, Item{ ITEM_TAGGED, 0, 0, (uint8_t)s_remotes[ghost].slot, { sprayed, most, 0 } } });
+	SendDid(Now(), true);
 }
 
 
@@ -2085,7 +1736,7 @@ extern "C" int HostNetSpectating(void) {
 extern "C" int HostNetWatch(int next) {
 	auto remote = [](int slot) {
 		for (int i = 0; i < 28; i++)
-			if (s_remotes[i].slot == slot && !s_remotes[i].states.empty()) return i;
+			if (s_remotes[i].slot == slot && s_remotes[i].has) return i;
 		return -1;
 	};
 	int count = (int)s_event.racers.size(), at = -1;
@@ -2152,10 +1803,10 @@ int HostNetTeleport(void) {
 	return to;
 }
 
-// How far this machine's racer has come, and its time: told the server when the tick is run with every racer's own pad
-// (RaceSettle)
+// How far this player has come in the race, and their time once they are done (by their own game's clock, from the
+// moment the race was played on every machine: HostNetEventClock): told the server with the status
 void HostNetEventRun(int lap, int section, unsigned time) {
-	if (RaceOn() && s_race.begun) s_race.tells.push_back({ s_race.serving, -1, 0, 0, lap < 0 ? 0 : lap, section < 0 ? 0 : section, time });
+	s_eventLap = lap < 0 ? 0 : lap, s_eventSection = section < 0 ? 0 : section, s_eventTime = time;
 }
 
 // JSRF_NET_SAY="20:/race" (a test): said at that time of the game's clock
@@ -2342,8 +1993,8 @@ void HostNetJoinStep(void) {
 		return;
 	}
 	for (const Remote & remote : s_remotes) {
-		if (remote.slot != slot || remote.states.empty() || remote.states.back().second.place != s_mine.place) continue;
-		const float * at = remote.states.back().second.position;
+		if (remote.slot != slot || !remote.has || remote.last.place != s_mine.place) continue;
+		const float * at = remote.last.position;
 		s_itemsIn.push_back(Item{ ITEM_ADMIN, ADMIN_MOVE, 0, (uint8_t)s_slot, { at[0], at[1], at[2] } });
 		return end("You are with " + name + ".");
 	}

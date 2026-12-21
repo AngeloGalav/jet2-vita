@@ -1708,8 +1708,6 @@ int CPlayer::FlyingContactAnimation(ColliderResult * contact) {
 	return result;
 }
 
-BOOL NetSessionPlayer(const CPlayer * player);   // port: Player/NetGhost.cpp, a race session's racer
-
 // Address: 0x0008AE00
 // Status: matching
 // Draws the item of a vs. pickup: weights by the player's level (rank,
@@ -1724,9 +1722,7 @@ int CPlayer::rollVsItem() {
 		level = 3;
 	}
 	FillPauseSummary(&weights);
-	// port: a race session's racer (Player/NetGhost.cpp) has a camera in its own machine's game and none in the
-	// others', and is the same player in each: the weights of a player with one
-	UINT * table = this->cameraActID < 0 && !NetSessionPlayer(this) ? weights.itemWeightsWithoutCamera[level] : weights.itemWeightsWithCamera[level];
+	UINT * table = this->cameraActID < 0 ? weights.itemWeightsWithoutCamera[level] : weights.itemWeightsWithCamera[level];
 	UINT total = table[0] + table[1] + table[2] + table[3] + table[4] + table[5] + table[6] + table[7];
 	if (total != 0) {
 		UINT roll = this->playerRNG(total);
@@ -1752,49 +1748,7 @@ void CPlayer::QueueLockOn() {
 	CPlayerInput * state = (CPlayerInput *)this->getParentAction();
 	if (state->cutsceneActive_MAYBE == 0) {
 		PlayerCamera * camera = (PlayerCamera *)g_lpActMan->GetAction(this->cameraActID);
-		// port: a race session's racer (Player/NetGhost.cpp) locks on the same in every machine's game, its own with
-		// its camera and the others' without: from above the player along the way they face, as a player with no
-		// camera, to what a player with one may lock on to (the players only with the cans of a boost, or a bomb)
-		if (NetSessionPlayer(this)) {
-			this->lockOnQuery.position = this->position;
-			this->lockOnQuery.segmentStart = this->position;
-			this->lockOnQuery.position.y += 12.0f;
-			dir.x = 0.0f;
-			dir.y = 0.0f;
-			dir.z = 1.0f;
-			PushIdentityMatrix();
-			RotateY(this->angleY);
-			TransformNormal(&this->lockOnQuery.direction.x, &dir.x);
-			TransformNormal(&this->lockOnQuery.segmentEnd.x, &dir.x);
-			PopMatrix();
-			this->lockOnQuery.maxDistance[1] = this->lockOnQuery.maxDistance[0] = 350.0f;
-			this->lockOnQuery.heightBelow = this->lockOnQuery.heightAbove = 80.0f;
-			this->lockOnQuery.chained_MAYBE = this->lockedOn_MAYBE;
-			this->lockOnQuery.angle = 0x3555;
-			this->lockOnQuery.minDistance = 0;
-			this->lockOnQuery.value = this->cameraActID;
-			this->lockOnQuery.excludeOwner = this->m_ActID;
-			this->lockOnQuery.queryTeam = this->team;
-			this->lockOnQuery.typeMask = 6;
-			this->lockOnQuery.teamMode_MAYBE = 0;
-			switch (this->heldItem) {
-			case ITEM_BOMB1:
-			case ITEM_BOMB2:
-			case ITEM_BOMB3:
-				this->lockOnQuery.typeMask = 7;
-				break;
-			case ITEM_BALL:
-				this->lockOnQuery.teamMode_MAYBE = 1;
-				this->lockOnQuery.typeMask = 7;
-				break;
-			default:
-				if (this->cansGreaterOrEqual(this->stats->cansToBoost)) {
-					this->lockOnQuery.typeMask |= 1;
-				}
-				break;
-			}
-			g_pointRegistry.AddQuery(&this->lockOnQuery);
-		} else if (camera != NULL) {
+		if (camera != NULL) {
 			this->lockOnQuery.position = camera->trackingCameraPos;
 			dir.x = camera->fpCameraPos.x - camera->trackingCameraPos.x;
 			dir.y = camera->fpCameraPos.y - camera->trackingCameraPos.y;
@@ -1889,8 +1843,7 @@ void CPlayer::TakeLockOn() {
 	if (state->cutsceneActive_MAYBE != 0) {
 		return;
 	}
-	// port: a race session's racer (Player/NetGhost.cpp) as a player with a camera in every machine's game
-	if (g_lpActMan->GetAction(this->cameraActID) != NULL || NetSessionPlayer(this)) {
+	if (g_lpActMan->GetAction(this->cameraActID) != NULL) {
 		this->lockOnPointId = this->lockOnQuery.result;
 		if (this->lockOnPointId != -1) {
 			point = g_pointRegistry.FindPoint(this->lockOnPointId);
@@ -1915,9 +1868,7 @@ void CPlayer::TakeLockOn() {
 				this->lockedOn_MAYBE = 1;
 				this->cameraBehind_MAYBE = 0;
 				this->cameraMode = CAMMODE_LOCKON;
-				if (g_lpActMan->GetAction(this->cameraActID) != NULL) {   // port: (heard by the one whose it is)
-					this->PlayLockOn();
-				}
+				this->PlayLockOn();
 			}
 		} else if (this->lockedOn_MAYBE && this->lockOnPointId == -1) {
 			this->lockedOn_MAYBE = 0;

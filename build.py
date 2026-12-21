@@ -427,9 +427,6 @@ CLANG_FLAGS = [
 #           tools/bounds.py). On the Xbox such a read met whatever Jet2's table was followed by; here that is
 #           wherever the linker put it, another place in every build
 VARIANT = ''
-# Every build has the game's data and code in sections of their own, apart from the host's (host/state.h), for
-# host/rollback.cpp, which keeps the whole game and puts it back: an event of the online world rewinds
-STATE_FLAGS = ['-include', str(HOST / 'state.h')]
 VARIANT_FLAGS = {'': [], '-cover': ['-fprofile-instr-generate', '-fcoverage-mapping'],
                  '-bounds': ['-fsanitize=array-bounds', '-fno-sanitize-trap=all']}
 OUT = BUILD / 'wide'   # the objects, the host's and what the link leaves
@@ -491,7 +488,7 @@ def posix_command(target, suffix, flags):
             '-fms-extensions', '-fms-compatibility', '-fms-compatibility-version=19.40', '-fdeclspec', '-fshort-wchar',
             '-Xclang', '-fno-wchar', '-mms-bitfields', *CLANG_FLAGS, '-ferror-limit=30', *own, *os.environ.get('GAME_CFLAGS', '').split(),
             '-include', 'posix.h', '-include', 'ptr32.h', *arm64_includes(target), f'-I{X64_FUNCS / "posix"}', f'-I{X64_FUNCS / "include"}',
-            *(android_includes() if target == ANDROID else []), '-idirafter', str(XDK64), *STATE_FLAGS, *VARIANT_FLAGS[VARIANT]]
+            *(android_includes() if target == ANDROID else []), '-idirafter', str(XDK64), *VARIANT_FLAGS[VARIANT]]
 
 
 def android_includes():
@@ -554,18 +551,10 @@ def compile_game(env, target=None):
         # libraries are packed the same: their structures hold pointers, and the game's units and theirs share them
         flags += COMPILER['flags_game'].split()
         flags += ['/FIptr32.h']
-        # on Windows: the unit's data and code in sections of the game's own (host/state.h), but CRI's
-        if not target and not rel.startswith('CRI/'):
-            flags += [f'/FI{HOST / "state.h"}']
         files = closure(unit.resolve(), set())
         command = posix_command(target, unit.suffix, flags) if target else None
-        # CRI's library plays its streams on a thread of its own and is no part of what is saved and put back
-        if command and rel.startswith('CRI/'):
-            at = command.index(str(HOST / 'state.h'))
-            command = command[:at - 1] + command[at + 1:]
         digest = hashlib.sha256(json.dumps([CL, *flags, *(command or [*X64_CL, *CLANG_FLAGS])]).encode())
         digest.update(own_headers)
-        digest.update((HOST / 'state.h').read_bytes())
         for f in sorted(files):
             digest.update(str(f.relative_to(SHADOW.resolve())).encode()); digest.update(f.read_bytes())
         obj = out / (rel.replace('/', '__') + ('.o' if target else '.obj'))
@@ -674,7 +663,7 @@ def link_posix(env, target, objs):
     out.mkdir(parents=True, exist_ok=True)
     clang = [compiler(target, 'clang++'), *target_flags(target), '-stdlib=libc++']
     common = [*clang, '-c', '-g', '-O2', '-fPIC', '-std=c++20', '-fms-extensions', '-fdeclspec', '-ffp-contract=off', '-w',
-              '-ferror-limit=40', '-DJET2_STATE', *([f'-DJET2_{VARIANT[1:].upper()}'] if VARIANT else []), '-DNOMINMAX', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"',
+              '-ferror-limit=40', *([f'-DJET2_{VARIANT[1:].upper()}'] if VARIANT else []), '-DNOMINMAX', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"',
               *online_defines('-D'), *arm64_includes(target), f'-I{HOST / "posix"}', f'-I{HOST}',
               *([f'-I{sdl3.macos() / "include"}', f'-I{fetch.spirv_cross() / "include"}'] if target == DARWIN else []),
               *([f'-I{ANDROID_WORK / "sdl/include"}'] if target == ANDROID else [])]
@@ -1010,7 +999,6 @@ def main():
                      f'/DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *online_defines()]
     host_out = OUT
     host_out.mkdir(parents=True, exist_ok=True)
-    host_includes.append('/DJET2_STATE')
 
     def host_unit(src):
         obj = host_out / (src.stem + '.obj')

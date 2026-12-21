@@ -18,14 +18,5 @@ void Checkpoint(unsigned long tick, unsigned hash);   // the game's state after 
 double Pace();                           // the factor of a tick's time that keeps the machines together
 void End(const char * why);              // leaves the session: the game starts again without it
 bool MainThread();                       // the caller is the game's thread (its file reads are waited for)
-// A session that rewinds (JSRF_NET_ROLLBACK). The tick about
-// to be run is one played again after a rewind, which the game draws and the host does not; and whether every pad
-// of the ticks before it was a player's own, not a guess: only then is its state one to compare between machines.
-bool Replayed();
-unsigned Serving();                      // the session's tick whose pads the game has now
-bool Settled();
-// In a session that rewinds (this one's, or a race session of the online world: host/online.cpp), the tick being run
-// and whether it is one played again; false in none
-bool Ticking(unsigned & serving, bool & replaying);
 
 }

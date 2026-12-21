@@ -46,7 +46,6 @@ static unsigned HashWords(unsigned hash, const void * data, unsigned bytes) {
 	for (unsigned i = 0; i < bytes; i++) hash = (hash ^ p[i]) * 16777619u;
 	return hash;
 }
-extern "C" int HostRaceBegun(void);   // host/online.cpp
 extern "C" unsigned HostStateHash(unsigned * parts) {
 	parts[0] = parts[1] = parts[2] = parts[3] = 0;
 	if (!g_lpActMan) return 0;
@@ -224,8 +223,7 @@ void PickupList::Exec0Default() {
 		return;
 	}
 	for (UINT i = 0; i < this->count; i++) {
-		// (in a race session a pickup is there whether this machine's camera drew it or not: host/online.cpp)
-		if (this->allocatedPickups[i].visible && (this->allocatedPickups[i].drawn || HostRaceBegun())) {
+		if (this->allocatedPickups[i].visible && this->allocatedPickups[i].drawn) {
 			g_collisionManager.addColliderSphereQuery(&this->allocatedPickups[i].query);
 		}
 	}
@@ -266,7 +264,7 @@ void PickupList::Exec1Default() {
 					break;
 			}
 
-			if (g_frame && (this->allocatedPickups[i].drawn || HostRaceBegun()) && this->allocatedPickups[i].query.results != NULL) {
+			if (g_frame && this->allocatedPickups[i].drawn && this->allocatedPickups[i].query.results != NULL) {
 				NetItemTaken(this, i);   // PC port: the others in an online race lose it too (Mission/NetItems.cpp)
 				switch (this->allocatedPickups[i].type) {
 					case 5:

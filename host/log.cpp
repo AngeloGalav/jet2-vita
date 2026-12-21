@@ -618,14 +618,8 @@ static DWORD WINAPI ReportThread(void * argument) {
 // handlers above may be unable to run, or the process be ended by a handler beside ours); another fatal code is
 // logged as seen (a line each, 16 at most: a driver may handle one itself and go on), which is what is left of a crash
 // that no unhandled filter is given (a filter replaced by a driver, a thread that ended in the middle of it).
-bool HostStateWritten(void * address);   // rollback.cpp
-
 static LONG CALLBACK Vectored(EXCEPTION_POINTERS * info) {
 	DWORD code = info->ExceptionRecord->ExceptionCode;
-	// a write to a page that a race session's keep keeps from writes (rollback.cpp): it is let be written, and noted
-	if (code == EXCEPTION_ACCESS_VIOLATION && info->ExceptionRecord->NumberParameters >= 2 && info->ExceptionRecord->ExceptionInformation[0] == 1
-	    && HostStateWritten((void *)info->ExceptionRecord->ExceptionInformation[1]))
-		return EXCEPTION_CONTINUE_EXECUTION;
 	if (!Fatal(code))
 		return EXCEPTION_CONTINUE_SEARCH;
 	if (code == EXCEPTION_STACK_OVERFLOW) {
@@ -735,11 +729,7 @@ extern "C" char * g_image;   // posix/memory.cpp
 // A fault: the signal, the address it was at, and the frames as offsets into the program's image, which is loaded
 // somewhere else each run (the program's symbols give the function of an offset). Then the system's own handling,
 // which ends the program.
-bool HostStateWritten(void * address);   // rollback.cpp
-
 static void Crash(int signal, siginfo_t * info, void * context) {
-	// a write to a page that a race session's keep keeps from writes (rollback.cpp): it is let be written, and noted
-	if ((signal == SIGSEGV || signal == SIGBUS) && HostStateWritten(info->si_addr)) return;
 	static volatile LONG once;
 	if (!InterlockedExchange(&once, 1)) {
 		HostLog("CRASH signal %d, access %p; image %p", signal, info->si_addr, g_image);

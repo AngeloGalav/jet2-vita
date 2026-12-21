@@ -16,7 +16,7 @@
 namespace wire {
 
 const uint32_t MAGIC = 0x3153324A;   // "J2S1"
-const int PROTOCOL = 12;
+const int PROTOCOL = 13;
 const int DEFAULT_PORT = 52277;
 const size_t HEADER = 12, SEALED = 8 + 16, MAX_PACKET = 1200, MAX_BODY = MAX_PACKET - HEADER - SEALED;
 const size_t HELLO_SIZE = 160;       // a HELLO is padded to this, so that no answer is longer than what was asked
@@ -29,7 +29,7 @@ enum Type : uint8_t {
 	STATE, STATES, STATUS, UPDATE, PAINT, CHATS, ROSTER, CHOICEASK, CHOICES, PIECEASK, PIECES, NOTICE, EVENT,
 	ITEMS,
 	LINK, SAVE,                                            // (0.9.16: a server before it drops them unread)
-	RACEPAD, RACEPADS,                                     // (a race session, below: likewise)
+	CLOCK, DID,                                            // the server's clock, and what a player did that the others must know now (below)
 	TYPES
 };
 inline bool Sealed(int type) { return type >= JOIN && type < TYPES; }
@@ -59,26 +59,6 @@ inline std::string LinkCode(const std::string & typed) {
 		if (c >= '0' && c <= '9') code += c;
 	return code;
 }
-
-// ---- a race session ----
-// A race whose racers are the same in every racer's game: each game has all of them as players of its own, every one
-// given the same input in the same tick, so that what one does to another (a ram, a bomb, a pickup taken first) is
-// what happened in every game, not what one game says of it. The server names the racers in an order (their slots)
-// and the tick it is, at RACE_RATE a second from a moment early in the count (tick 0, where every game begins the
-// race anew) to the tick the race begins at; it keeps what every racer did in each tick and gives each game what it
-// has not got. A game tells its own racer's (RACEPAD: the event, its tick, how far it has each racer's, and its own
-// from where the server has them) and is answered at once (RACEPADS: the event, the server's tick, the tick the race
-// begins at, the racers, how far the server has that game's own, then of each racer a run of ticks from where the
-// game has them). A run is ticks of the same RacePad as one entry, as host/net.cpp's.
-//
-// A RacePad is what a player's pad comes to once their own camera has been reckoned with: the way the stick points
-// in the world and how far, the buttons as the game's players have them, the lock-on's press, the right stick.
-const int RACE_RATE = 60, RACE_MOST = 4, RACE_ZERO_MS = 1500;   // (RACE_MOST: the players of an event)
-const int RACE_LATE = RACE_RATE / 4;   // the ticks after its own a pad may come to the server in: later, the server has filled it
-// (a quarter of a second: a pad is told RACE_DELAY ticks before its tick, so a game whose packets take longer than
-// that and a little to reach the server is the one that is late)
-struct RacePad { uint16_t angle, magnitude; uint8_t buttons, flags; int8_t rightX, rightY; };
-inline bool SamePad(const RacePad & a, const RacePad & b) { return !memcmp(&a, &b, sizeof a); }
 
 // ---- reading and writing a body ----
 struct Writer {
@@ -121,55 +101,20 @@ struct Reader {
 	}
 };
 
-// A racer's pads from a tick on (a race session, above): up to `most` runs of them, as many as the body has room for.
-// The tick after the last that was put
-template <class Pads> inline uint32_t PutPads(Writer & w, const Pads & pads, uint32_t first, uint32_t from, int most) {
-	w.u32(from);
-	size_t runsAt = w.size;
-	w.u8(0);
-	int runs = 0;
-	uint32_t to = first + (uint32_t)pads.size(), t = from < first ? first : from;
-	while (t < to && runs < most && w.room() >= 1 + sizeof(RacePad) + 16) {
-		const RacePad & pad = pads[t - first];
-		uint32_t n = 1;
-		while (t + n < to && n < 255 && SamePad(pads[t + n - first], pad)) n++;
-		w.u8((uint8_t)n);
-		w.bytes(&pad, sizeof pad);
-		runs++;
-		t += n;
-	}
-	if (runsAt < w.size) w.data[runsAt] = (uint8_t)runs;
-	return t;
-}
-// And taken: those that follow what is there are added (first + size is the next tick wanted), and those further on
-// are kept (`ahead`: packets come out of order) until what is between has come. False if it was cut short
-template <class Pads, class Ahead> inline bool GetPads(Reader & r, Pads & pads, uint32_t first, bool wanted, Ahead & ahead) {
-	uint32_t from = r.u32();
-	int runs = r.u8();
-	for (int j = 0; j < runs && r.ok; j++) {
-		int n = r.u8();
-		RacePad pad;
-		r.bytes(&pad, sizeof pad);
-		if (!r.ok) return false;
-		for (int k = 0; k < n; k++, from++) {
-			if (!wanted) continue;
-			uint32_t next = first + (uint32_t)pads.size();
-			if (from == next) pads.push_back(pad);
-			else if (from > next && from - next < 1024 && ahead.size() < 4096) ahead[from] = pad;
-		}
-	}
-	for (;;) {
-		auto it = ahead.find(first + (uint32_t)pads.size());
-		if (it == ahead.end()) break;
-		pads.push_back(it->second);
-		ahead.erase(it);
-	}
-	while (!ahead.empty() && ahead.begin()->first < first + (uint32_t)pads.size()) ahead.erase(ahead.begin());
-	return r.ok;
-}
-// A packet has the pads the other side was not sent yet and RACE_AGAIN ticks before them again, for those that were
-// lost; every RACE_WHOLE-th has them from where the other side says it has them, for what is still missing then
-const int RACE_AGAIN = 3, RACE_WHOLE = 12;
+// ---- the server's clock ----
+// Every game keeps the server's clock, so that it knows how long ago another game made what it hears of. A game asks
+// (CLOCK: its own clock, in milliseconds) and the server answers at once with what it was given and its own clock then,
+// in microseconds since it started. Of the answers, the one that took the least time there and back says best where
+// the server's clock is: halfway through that time (host/online.cpp's ClockHeard). A player's state is stamped with
+// the server's clock as their game reckons it.
+//
+// ---- what a player does to the others ----
+// What a player does that the others have to know of at once (a back sprayed, a ram, a bomb, a pickup taken: Item,
+// below) is sent by itself the moment it is done (DID: how many, then each with its number), and again every
+// DID_AGAIN seconds until the server says it has it (DID back: the number of the last it took). The server tells the
+// others of the place then and there (ITEMS), and again with its updates for those that were lost.
+const double DID_AGAIN = 0.05;
+const int ITEMS_AT_ONCE = 0x80;   // of ITEMS' count: these are sent the moment they came, not with the updates
 
 // ---- text: names and lines of chat ----
 // Printable ASCII only ('$' begins a code of the game's own text), no space at either end, of the length allowed
@@ -189,6 +134,7 @@ inline bool PlainText(const std::string & text, size_t most, bool dollars = fals
 // many laps it is (/race 5, /race chuo 5): LAPS_USUAL where it is not said, LAPS_MOST at the most, and one on a track
 // that does not come round.
 const int LAPS_USUAL = 2, LAPS_MOST = 5;
+const int RACE_MOST = 4;   // the players of an event
 
 // What a player did with the things of a race, which the others in the place have to know of. Each game has its own
 // pickups and its own bombs: one tells what became of its own, the server tells the others of the place, and each of
@@ -222,19 +168,6 @@ inline bool GetItem(Reader & r, Item & e) {
 	return r.ok && e.kind >= ITEM_TAKEN && e.kind <= ITEM_ADMIN && e.victim <= MOST_PLAYERS;
 }
 
-// When a state was made, on the clock of the game that hears it: its stamp and the least that any of its player's took
-// to come (which creeps up, for clocks that drift apart). 0: the same state again
-struct StampClock { bool set; uint32_t last; double offset; };
-inline double StampTime(StampClock & clock, uint32_t stamp, double now) {
-	if (clock.set && stamp == clock.last) return 0;
-	double sent = stamp / 1000.0, offset = now - sent;
-	if (!clock.set || offset < clock.offset - 1 || offset > clock.offset + 1) clock.offset = offset;   // (a new player, or a clock begun again)
-	else clock.offset = offset < clock.offset + 0.0002 ? offset : clock.offset + 0.0002;
-	clock.set = true;
-	clock.last = stamp;
-	return sent + clock.offset;
-}
-
 struct GhostState {
 	int   place;       // chapter * 1000 + mission; -1: not in play
 	int   character;
@@ -245,12 +178,16 @@ struct GhostState {
 	short rotation[48][3];
 	float move[3];              // the body's move of a 60 Hz frame
 	int   contact;              // 0: no body to meet; else 1 + the body's kind (1 down, 2 invincible, 3 boosting)
-	// When its game made it, in milliseconds of that game's clock. The states come as the net and the server's own
-	// ticks let them, late by this much and that, and one may come twice: a game puts each where its stamp says, and
-	// a player moves as evenly as they did where they are. (Not in a file of states: stamped false.)
+	float velocity[3];          // how fast the player goes, in units a second, as their game had them last
+	int   leap;                 // a count of the times the player was put somewhere (a door, a fall, a start): not skated there
+	int   lap, section;         // in a race: the laps done and the gate of the track's path next,
+	float gate;                 // and how far that gate is
+	// When it was made, in milliseconds of the server's clock as its game reckons it (CLOCK). The states come as the
+	// net lets them, late by this much and that, and one may come twice: a game puts each where its stamp says, and
+	// shows the player where they are now, gone on from there as they were going. (Not in a file of states: stamped false.)
 	uint32_t stamp;
 };
-const size_t STATE_MOST = 4 + 4 + 1 + 12 + 6 + 12 + 1 + 48 * 6 + 12 + 1;
+const size_t STATE_MOST = 4 + 4 + 1 + 12 + 6 + 12 + 1 + 48 * 6 + 12 + 1 + 12 + 1 + 1 + 2 + 4;
 
 inline void PutState(Writer & w, const GhostState & s, bool stamped = true) {
 	if (stamped) w.u32(s.stamp);
@@ -263,10 +200,15 @@ inline void PutState(Writer & w, const GhostState & s, bool stamped = true) {
 	w.bytes(s.rotation, (size_t)s.bones * 6);
 	w.bytes(s.move, sizeof s.move);
 	w.u8((uint8_t)s.contact);
+	w.bytes(s.velocity, sizeof s.velocity);
+	w.u8((uint8_t)s.leap);
+	w.u8((uint8_t)s.lap);
+	w.u16((uint16_t)s.section);
+	w.bytes(&s.gate, sizeof s.gate);
 }
 
 // Only numbers the game can take are let through. The game looks nothing up by them but the character, which is one
-// of its 24; the rest are places and angles, and any angle is one.
+// of its 24; the rest are places, angles and speeds, and any angle is one.
 inline bool GetState(Reader & r, GhostState & s, bool stamped = true) {
 	memset(&s, 0, sizeof s);
 	if (stamped) s.stamp = r.u32();
@@ -280,6 +222,11 @@ inline bool GetState(Reader & r, GhostState & s, bool stamped = true) {
 	r.bytes(s.rotation, (size_t)s.bones * 6);
 	r.bytes(s.move, sizeof s.move);
 	s.contact = r.u8();
+	r.bytes(s.velocity, sizeof s.velocity);
+	s.leap = r.u8();
+	s.lap = r.u8();
+	s.section = r.u16();
+	r.bytes(&s.gate, sizeof s.gate);
 	if (!r.ok || s.contact > 4) return false;
 	for (float v : s.position)
 		if (!(v > -1e6f && v < 1e6f)) return false;
@@ -287,6 +234,9 @@ inline bool GetState(Reader & r, GhostState & s, bool stamped = true) {
 		if (!(v > -1e3f && v < 1e3f)) return false;
 	for (float v : s.move)
 		if (!(v > -100.0f && v < 100.0f)) return false;
+	for (float & v : s.velocity)
+		if (!(v > -5000.0f && v < 5000.0f)) v = 0;
+	if (!(s.gate >= 0 && s.gate < 1e6f)) s.gate = 0;
 	if (s.character > 23 || s.place < -1 || s.place > 99999) s.place = -1;
 	return true;
 }
