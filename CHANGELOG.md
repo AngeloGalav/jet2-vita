@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.9.21 (2026-12-21)
+
+- **Character mods online:** everyone online now sees your mod's own model, not just its repaints. Up to 12 different models show at once.
+- **Fixed:** some character mods could crash the game, and so could the graffiti loading at startup.
+- 0.9.20 players can still play with you. They see your normal character.
+
 ## v0.9.20 (2026-12-21)
 
 - **New online netcode, the same in the world, races and Tagger's Tag.** Your game runs your skater, and everyone else is shown where they are right now, smoothly, from how they were moving. No more waiting on the slowest player, freezing or rewinding.
