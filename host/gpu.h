@@ -133,7 +133,7 @@ public:
 	virtual void Resize(UINT width, UINT height) = 0;   // of the window's buffers
 };
 
-Device * CreateVulkan(SDL_Window * window, UINT width, UINT height);   // null when Vulkan 1.3 or the HLSL compiler is missing
+Device * CreateVulkan(SDL_Window * window, UINT width, UINT height);   // null when Vulkan 1.1 or the HLSL compiler is missing
 Device * CreateMetal(SDL_Window * window, UINT width, UINT height);    // macOS: Metal 4 (gpu_metal.mm); null without it
 
 // Whether the display the window is on shows HDR now (Windows' "Use HDR" is on), and the brightest it shows, in nits.
