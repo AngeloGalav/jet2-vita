@@ -573,10 +573,7 @@ static void WaitUntil(double time) {
 	}
 }
 
-// The blanks stop while the app is in the background (Android: the device asleep, another app in front), as the game
-// and its sound do there: SDL holds the game's thread and pauses the sound device. CRI's player is run by them
-// (src/CRI/adx_mwin.c's AdxmVsyncProc), and a stream it plays that does not move for 5 s of them it stops for good
-// (adx_tsvr.c's ADXT_ExecErrChk): the music, after a sleep. host/sdlwindow.cpp says when.
+// Vblanks pause while the app is in the background (Android), or CRI's stall check stops the music after 5 s.
 static HANDLE FrontEvent() {
 	static HANDLE front = CreateEventA(nullptr, TRUE, TRUE, nullptr);
 	return front;

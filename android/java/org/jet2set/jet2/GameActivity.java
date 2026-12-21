@@ -35,8 +35,7 @@ public class GameActivity extends Jet2Activity {
         return super.dispatchKeyEvent(event);
     }
 
-    // A stick, the D-pad or a trigger of a gamepad pushed over halfway is the gamepad used, as a button is (TouchPad's padUsed):
-    // the touch controls go. The game has the motion all the same.
+    // A stick, D-pad or trigger pushed past halfway hides the touch controls, like a button press.
     private static final int[] AXES = { MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ,
         MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y, MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_RTRIGGER };
 

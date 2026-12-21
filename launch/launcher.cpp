@@ -68,11 +68,8 @@ extern char ** environ;
 static SDL_Window * s_window;
 static bool s_closed;    // the window is done with: the loop ends
 
-// The names of files and the launcher's words are wide, SDL's are UTF-8. The text goes without its terminating zero,
-// which SDL_iconv_string puts after what it makes: Android's iconv turns a UTF-8 zero into wide zeros without moving
-// past it, until the output is full, and SDL_iconv_string makes the output larger and goes on for as long as there is
-// memory (the launcher of an app with the game in it, as it told of a newer release, filled the phone's memory and
-// was ended, before it drew anything).
+// The names of files and the launcher's words are wide, SDL's are UTF-8. Don't pass the terminating zero: Android's
+// iconv loops on it until memory runs out (SDL_iconv_string adds its own).
 static std::string Utf8(const std::wstring & text) {
 	char * out = SDL_iconv_string("UTF-8", "WCHAR_T", (const char *)text.c_str(), text.size() * sizeof(wchar_t));
 	std::string copy = out ? out : "";

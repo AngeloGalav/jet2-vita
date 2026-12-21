@@ -113,7 +113,7 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
         invalidate();
     }
 
-    // A gamepad's button or stick (GameActivity): the controls a touch brought up go again, and let go of what they held.
+    // The gamepad was used (GameActivity): hide the controls again.
     void padUsed() {
         if (!shown) return;
         shown = false;

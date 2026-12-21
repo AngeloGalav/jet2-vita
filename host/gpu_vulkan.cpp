@@ -1,7 +1,6 @@
-// The graphics API on Vulkan 1.1 and later (gpu.h): dynamic rendering, push descriptors, and the shaders device.cpp
-// writes in HLSL compiled to SPIR-V by Microsoft's DirectX Shader Compiler (dxc.cpp). A driver without dynamic
-// rendering (Vulkan 1.3's, or VK_KHR_dynamic_rendering), as many phones' are, draws in render passes of one subpass
-// instead (RenderPassFor, FramebufferFor), which load and store what they draw to and leave it in the one layout.
+// The graphics API on Vulkan 1.1+ (gpu.h): dynamic rendering, push descriptors, and the shaders device.cpp
+// writes in HLSL compiled to SPIR-V by Microsoft's DirectX Shader Compiler (dxc.cpp). Drivers without dynamic
+// rendering (many phones) use single-subpass render passes instead.
 // The window is SDL's, which loads the system's Vulkan and makes the surface.
 //
 // One command buffer records a frame; the textures made during it are uploaded by a second one, submitted before it.
@@ -377,7 +376,7 @@ class Vulkan : public Device {
 		vkGetPhysicalDeviceFeatures(physical, &available);
 		// dynamic rendering: Vulkan 1.3's, else VK_KHR_dynamic_rendering's, else render passes (a test of them: JSRF_NODYNAMIC)
 		static const bool passes = getenv("JSRF_NODYNAMIC") && atoi(getenv("JSRF_NODYNAMIC"));
-		bool core13 = properties.apiVersion >= VK_API_VERSION_1_3;
+		bool core13 = properties.apiVersion >= VK_API_VERSION_1_3 && version >= VK_API_VERSION_1_3;
 		bool dynamicExtension = !core13 && HasExtension(physical, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
 		VkPhysicalDeviceVulkan13Features available13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
 		VkPhysicalDeviceDynamicRenderingFeaturesKHR availableDynamic = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR };
@@ -794,9 +793,8 @@ class Vulkan : public Device {
 		written = false;
 	}
 
-	// The targets' format is a PipelineKey's targets: 1 with a depth buffer, the samples from bit 8, the colour's format
-	// from bit 16. Its render pass loads and stores each, in VK_IMAGE_LAYOUT_GENERAL from start to end, as dynamic
-	// rendering does here; its dependencies are the barrier over all memory that goes before and after (Outside).
+	// targets is a PipelineKey's targets (bit 0 depth, samples at bit 8, colour format at bit 16). Load/store
+	// everything in GENERAL layout, like the dynamic rendering path.
 	VkRenderPass RenderPassFor(uint32_t targets) {
 		VkRenderPass & pass = renderPasses[targets];
 		if (pass) return pass;
