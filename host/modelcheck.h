@@ -36,7 +36,7 @@ public:
 		if (at % 4) return Fail("section not aligned", at);
 		uint32_t n = U32(at + 4);
 		if (count) *count = n;
-		if (n > most) return Fail("too many entries", at);
+		if (n > most || n > within.size / 0x10) return Fail("too many entries", at);   // (whole ones don't overlap)
 		std::vector<Region> used = { { at, 0x10 } };   // headers and data, which mustn't overlap
 		size_t entry = at + 0x10;
 		for (uint32_t i = 0; i < n; i++) {
