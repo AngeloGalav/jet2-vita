@@ -872,7 +872,7 @@ def build_posix_launcher(target, out, clang):
     flags = [*clang, '-c', '-g', '-O2', '-fPIC', '-std=c++20', '-fms-extensions', '-fdeclspec', '-w', '-DNOMINMAX', '-DUNICODE',
              f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *online_defines('-D'), *arm64_includes(target), f'-I{HOST / "posix"}',
              f'-I{HOST}', *([f'-I{sdl3.MACOS / "include"}'] if mac else []),
-             *([f'-I{ANDROID_WORK / "sdl/include"}'] if target == ANDROID else [])]
+             *([f'-I{ANDROID_WORK / "sdl/include"}', f'-I{ANDROID_WORK / "archive/include"}'] if target == ANDROID else [])]
     objs = []
     for src in [PORT / 'launch/launcher.cpp', HOST / 'posix/kernel.cpp', HOST / 'pads.cpp', HOST / 'png.cpp', HOST / 'monocypher.cpp']:   # (monocypher: the Link page's talk with the server, host/vault.h)
         obj = out / f'launcher_{src.stem}.o'
@@ -887,7 +887,7 @@ def build_posix_launcher(target, out, clang):
     elif target == ANDROID:
         link = [*clang, '-shared', '-fuse-ld=lld', '-static-libstdc++', '-o', str(out / 'liblauncher.so'), '-Wl,-soname,liblauncher.so', '-Wl,-z,defs',
                 '-Wl,-Bsymbolic', '-Wl,-z,max-page-size=16384', *objs, f'-Wl,--version-script={out / "exports.txt"}',
-                f'-L{ANDROID_WORK / "sdl-build"}', '-lSDL3', '-llog', '-landroid', '-lm']
+                f'-L{ANDROID_WORK / "sdl-build"}', '-lSDL3', f'-L{ANDROID_WORK / "archive/lib"}', '-larchive', '-llzma', '-lz', '-llog', '-landroid', '-lm']
     else:
         link = [*clang, '-fuse-ld=lld', '-static-libstdc++', '-o', str(PORT / 'launcher'), *objs, "-Wl,-rpath,$ORIGIN", '-lSDL3', '-lpthread']
     r = subprocess.run(link, capture_output=True, text=True, errors='replace')

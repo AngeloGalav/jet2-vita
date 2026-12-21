@@ -26,9 +26,7 @@
 #include <atomic>
 #include "../host/native.h"
 #include "../host/png.h"
-#ifndef __ANDROID__
 #include "apk.h"
-#endif
 #include <bcrypt.h>
 #include "../host/vault.h"
 #include "../host/sdlkeys.h"
@@ -60,6 +58,8 @@ namespace fs = std::filesystem;
 #endif
 #ifdef __ANDROID__
 #include <jni.h>
+#include <archive.h>
+#include <archive_entry.h>
 #endif
 extern char ** environ;
 #define _wcsicmp wcscasecmp
@@ -99,7 +99,7 @@ static void Say(const std::wstring & text, SDL_MessageBoxFlags kind, const char 
 // What the threads tell the window, which Posted does on its own thread
 // (progress in tenths of a percent, and how it ended: an error's words or none)
 enum Message { POST_CLOSE, POST_DISC_CHOSEN, POST_UNPACK_PROGRESS, POST_UNPACK_DONE, POST_MUSIC_PROGRESS, POST_MUSIC_DONE,
-               POST_APP_PROGRESS, POST_APP_DONE, POST_LINK_DONE };
+               POST_APP_PROGRESS, POST_APP_DONE, POST_LINK_DONE, POST_MODS_PICKED, POST_MODS_ADDED };
 static Uint32 s_posted;  // SDL's event type of them
 static void Post(Message message, intptr_t a = 0, const void * b = nullptr) {
 	SDL_Event event = {};
@@ -625,7 +625,7 @@ static const wchar_t * PackApp(const std::wstring & out) {
 	wchar_t data[MAX_PATH];
 	int shown = -1;
 	return apk::Make(PathOf(s_folder + L"android.apk"), PathOf(GetEnvironmentVariableW(L"JSRF_DATA", data, MAX_PATH) ? std::wstring(data) : s_folder + L"game"),
-	                 PathOf(out), secret, s_stopPacking, [&](int now) {
+	                 keyFile, PathOf(out), secret, s_stopPacking, [&](int now) {
 		if (now != shown) Post(POST_APP_PROGRESS, shown = now);
 	});
 }
@@ -768,6 +768,19 @@ static bool AskUpdate(const std::string & tag) {
 	return SDL_ShowMessageBox(&box, &pressed) && pressed == 1;
 }
 
+static std::string Sha256Of(const fs::path & path) {
+	FILE * f = apk::Open(path, "rb");
+	if (!f) return {};
+	Sha256 sum;
+	std::vector<char> buffer(1 << 16);
+	for (size_t n; (n = fread(buffer.data(), 1, buffer.size(), f)); ) sum.Add(buffer.data(), n);
+	fclose(f);
+	std::string text;
+	char two[3];
+	for (uint8_t byte : sum.End()) snprintf(two, sizeof two, "%02x", byte), text += two;
+	return text;
+}
+
 #ifndef __ANDROID__
 #ifdef _WIN32
 #define PROGRAM(name) name ".exe"
@@ -827,19 +840,6 @@ static bool Download(const std::string & url, const std::string & path, int seco
 	int code = RunTool({ "curl", "-fsSL", "--connect-timeout", "8", "--max-time", std::to_string(seconds), "-A", agent, "-o", path, url }, waiting);
 	if (code == 127) code = RunTool({ "wget", "-q", "-T", "8", "-t", "1", "-U", agent, "-O", path, url }, waiting);
 	return code == 0;
-}
-
-static std::string Sha256Of(const fs::path & path) {
-	FILE * f = apk::Open(path, "rb");
-	if (!f) return {};
-	Sha256 sum;
-	std::vector<char> buffer(1 << 16);
-	for (size_t n; (n = fread(buffer.data(), 1, buffer.size(), f)); ) sum.Add(buffer.data(), n);
-	fclose(f);
-	std::string text;
-	char two[3];
-	for (uint8_t byte : sum.End()) snprintf(two, sizeof two, "%02x", byte), text += two;
-	return text;
 }
 
 // A small window that says an update is on its way, with how much of it is here
@@ -1000,18 +1000,24 @@ static bool Update() {
 #else
 // Android: the release is the app itself (Jet2-vV-android.apk), which the launcher's activity fetches and hands to the
 // system to install over this one (LauncherActivity.java's update); the system asks the player, and the app ends as it
-// is replaced. An app the desktop launcher made, with the player's game in it, is signed with the player's own key
-// (launch/apk.h), which no release is: it is made again there, and here the player is only told.
+// is replaced. An app the desktop launcher made, with the player's game in it, is signed with the player's own key,
+// so the release is made into another such app first (UpdatePacked).
 static jvalue CallActivity(const char * method, const char * signature, const std::string * word = nullptr, const std::string * second = nullptr, jlong number = 0) {
 	JNIEnv * env = (JNIEnv *)SDL_GetAndroidJNIEnv();
 	jobject activity = (jobject)SDL_GetAndroidActivity();
 	jclass type = env->GetObjectClass(activity);
 	jmethodID id = env->GetMethodID(type, method, signature);
 	jstring a = word ? env->NewStringUTF(word->c_str()) : nullptr, b = second ? env->NewStringUTF(second->c_str()) : nullptr;
-	jvalue result = {};
-	char returns = strrchr(signature, ')')[1];
-	if (returns == 'Z') result.z = second ? env->CallBooleanMethod(activity, id, a, b, number) : env->CallBooleanMethod(activity, id);
-	else result.l = env->CallObjectMethod(activity, id, a);
+	jvalue result = {}, args[3] = {};
+	if (a) args[0].l = a;
+	if (b) args[1].l = b;
+	args[!!a + !!b].j = number;
+	switch (strrchr(signature, ')')[1]) {
+	case 'V': env->CallVoidMethodA(activity, id, args); break;
+	case 'Z': result.z = env->CallBooleanMethodA(activity, id, args); break;
+	case 'I': result.i = env->CallIntMethodA(activity, id, args); break;
+	default: result.l = env->CallObjectMethodA(activity, id, args);
+	}
 	if (env->ExceptionCheck()) env->ExceptionClear(), result = {};
 	if (a) env->DeleteLocalRef(a);
 	if (b) env->DeleteLocalRef(b);
@@ -1020,8 +1026,46 @@ static jvalue CallActivity(const char * method, const char * signature, const st
 	return result;
 }
 
+// The release with this app's game and key in it, signed with that key and handed to the system. What went wrong, or none.
+static const wchar_t * UpdatePacked(const Asset & asset, const std::string & tag, const std::vector<apk::File> & files) {
+	apk::Bytes key, app;
+	apk::Hash secret;
+	uint64_t total = asset.size;
+	for (const apk::File & file : files) {
+		total += file.size;
+		if (file.name == apk::KEY) apk::Read(file, key);
+	}
+	if (key.size() != secret.size()) return NOT_UPDATED;
+	std::copy(key.begin(), key.end(), secret.begin());
+	fs::path release = PathOf(s_folder + L"update.apk");
+	std::error_code error;
+	if (auto space = fs::space(release.parent_path(), error); !error && space.available < total + asset.size + (200 << 20))
+		return L"There is not enough free space for the update. It needs as much as the app takes, until it is installed.";
+	std::string path = TextOf(release);
+	CallActivity("showNote", "(Ljava/lang/String;)V", &tag);
+	bool ok = CallActivity("download", "(Ljava/lang/String;Ljava/lang/String;J)Z", &asset.url, &path, (jlong)asset.size).z &&
+	          !asset.digest.empty() && Sha256Of(release) == asset.digest.substr(7) && apk::ReadAll(release, app);
+	fs::remove(release, error);
+	if (ok) {
+		// written straight into the system's installer, as there may not be room for it twice
+		int pipe = CallActivity("openInstall", "(J)I", nullptr, nullptr, (jlong)total).i;
+		FILE * f = pipe > 0 ? fdopen(pipe, "wb") : nullptr;
+		std::atomic<bool> stop = false;
+		int shown = -1;
+		ok = f && !apk::Write(app, files, f, secret, stop, [&](int now) {
+			if (now != shown) CallActivity("progress", "(J)V", nullptr, nullptr, shown = now);
+		});
+		if (f) ok = !fclose(f) && ok;
+		ok = CallActivity("closeInstall", "(J)Z", nullptr, nullptr, ok).z;
+	}
+	if (!ok) CallActivity("hideNote", "()V");
+	return ok ? nullptr : NOT_UPDATED;
+}
+
 // (never true: the launcher goes on as the system asks the player, and ends when the app is replaced)
 static bool Update() {
+	std::error_code error;
+	fs::remove(PathOf(s_folder + L"update.apk"), error);   // (of one that was cut short)
 	std::string address = LATEST, text;
 	if (jstring answer = (jstring)CallActivity("fetch", "(Ljava/lang/String;)Ljava/lang/String;", &address).l) {
 		JNIEnv * env = (JNIEnv *)SDL_GetAndroidJNIEnv();
@@ -1032,12 +1076,19 @@ static bool Update() {
 	std::string tag = NewerTag(text);
 	Asset asset = FindAsset(text, "-android.apk");
 	if (tag.empty() || asset.url.empty()) return false;
-	if (CallActivity("packedGame", "()Z").z) {
+	const char * installed = getenv("JET2_APK");
+	std::vector<apk::File> files = apk::Added(installed ? installed : "");
+	bool key = std::any_of(files.begin(), files.end(), [](const apk::File & file) { return file.name == apk::KEY; });
+	if (!files.empty() && !key) {   // (made by a launcher that did not put the key in)
 		Say(Wide(("Jet2 " + tag + " is out (you have v" JET2_VERSION ").\n\nThis app was made with your game in it: update Jet2 on your "
-		            "computer, press Make Android App there and install the app it makes.").c_str()), SDL_MESSAGEBOX_INFORMATION, "New update!");
+		            "computer, press Make Android App there and install the app it makes. It updates itself from then on.").c_str()), SDL_MESSAGEBOX_INFORMATION, "New update!");
 		return false;
 	}
 	if (!AskUpdate(tag)) return false;
+	if (key) {
+		if (const wchar_t * wrong = UpdatePacked(asset, tag, files)) Say(wrong, SDL_MESSAGEBOX_WARNING, "Jet2");
+		return false;
+	}
 	if (!CallActivity("update", "(Ljava/lang/String;Ljava/lang/String;J)Z", &asset.url, &tag, (jlong)asset.size).z)
 		Say(NOT_UPDATED, SDL_MESSAGEBOX_WARNING, "Jet2");
 	return false;
@@ -1079,14 +1130,9 @@ static const int SAMPLES = (int)std::size(s_samples) - 1;
 static const int SAMPLES = (int)std::size(s_samples);
 #endif
 
-#ifdef __ANDROID__   // no Mods page on Android
-enum { PAGE_GAME, PAGE_GRAPHICS, PAGE_CONTROLS, PAGE_LINK, PAGES };
-static const wchar_t * s_pageNames[PAGES] = { L"Game", L"Display", L"Controls", L"Link" };
-#else
 enum { PAGE_GAME, PAGE_GRAPHICS, PAGE_CONTROLS, PAGE_MODS, PAGE_LINK, PAGES };
 static const wchar_t * s_pageNames[PAGES] = { L"Game", L"Display", L"Controls", L"Mods", L"Link" };
-#endif
-enum { IT_START = 1, IT_CHARACTER, IT_MSAA, IT_RESET, IT_LOOK, IT_SENS, IT_SKINS, IT_CUSTOM, IT_GRAFFITI, IT_MUSIC };
+enum { IT_START = 1, IT_CHARACTER, IT_MSAA, IT_RESET, IT_LOOK, IT_SENS, IT_SKINS, IT_CUSTOM, IT_GRAFFITI, IT_MUSIC, IT_ALL };
 // A row: a value of a list of them, or (no value) something to press. gap: space above it, between groups.
 struct Item {
 	const wchar_t * name; int * value; int count; std::wstring (*text)(int); int id; float gap;
@@ -1101,6 +1147,7 @@ static uint16_t s_padBefore = 0xFFFF;
 
 static float s_scale = 1;
 static bool s_dirty = true;    // drawn again before the next frame is shown
+static int s_again;            // and for this many frames after it: Android shows the first one after a return as black
 static float s_density = 1;    // pixels of the window to SDL's unit
 static uint32_t * s_pixels;    // the window's picture
 static int s_width, s_height;
@@ -1110,6 +1157,7 @@ static float s_dropWidth, s_trackY, s_trackH;
 static bool s_dragging;
 static float s_rowY[16];       // where each row was last drawn: where its list opens
 static bool s_haveGame, s_forceSetup, s_unpacking, s_playWhenUnpacked;
+static bool s_adding;          // mods picked on Android are being copied
 static int s_progress;         // of the unpacking, in tenths of a percent
 static bool s_encoding, s_playWhenEncoded;   // the custom music is being encoded; Play was pressed meanwhile
 static int s_musicProgress;                  // its progress, in tenths of a percent
@@ -1132,7 +1180,12 @@ static std::wstring OnOff(int i) { return i ? L"On" : L"Off"; }
 // The touch controls while a gamepad is connected: back at a touch of the screen, or not at all
 [[maybe_unused]] static std::wstring TouchText(int i) { return i ? L"On" : L"Off With A Gamepad"; }
 static std::wstring CustomMusicText(int i) { return i == 2 ? L"Only" : i == 1 ? L"Mixed" : L"Off"; }
-[[maybe_unused]] static std::wstring OpenText(int) { return L"Open Folder"; }
+static std::wstring OpenText(int) { return L"Open Folder"; }
+#ifdef __ANDROID__
+static std::wstring AddText(int) { return s_adding ? L"Adding..." : L"Add Files"; }
+#else
+#define AddText OpenText
+#endif
 // What the sound is made for, as host/sound.cpp's Output has them: whatever the system's device is, headphones,
 // two speakers, or the speakers of a 5.1 or a 7.1 system.
 static const struct { const char * word; const wchar_t * name; } s_outputs[] = {
@@ -1215,14 +1268,15 @@ static void BuildPages() {
 	s_pages[PAGE_CONTROLS] = {
 		{ L"Reset Controls", nullptr, 0, nullptr, IT_RESET },
 	};
-#ifndef __ANDROID__
-	s_pages[PAGE_MODS] = {   // each opens its folder
+	s_pages[PAGE_MODS] = {
 		{ L"Skins", nullptr, 0, OpenText, IT_SKINS, 12 },
-		{ L"Custom Characters", nullptr, 0, OpenText, IT_CUSTOM },
-		{ L"Graffiti", nullptr, 0, OpenText, IT_GRAFFITI, 12 },
-		{ L"Music", nullptr, 0, OpenText, IT_MUSIC },
-	};
+		{ L"Custom Characters", nullptr, 0, AddText, IT_CUSTOM },
+		{ L"Graffiti", nullptr, 0, AddText, IT_GRAFFITI, 12 },
+		{ L"Music", nullptr, 0, AddText, IT_MUSIC },
+#ifdef __ANDROID__
+		{ L"All Mods", nullptr, 0, OpenText, IT_ALL, 12 },
 #endif
+	};
 }
 
 static std::vector<Item> & Items() { return s_pages[s_page]; }
@@ -1752,6 +1806,7 @@ static const struct { const wchar_t * name, * help; } s_helps[] = {
 	{ L"Custom Characters", L"Character mods, zipped or not. Everyone online sees them." },
 	{ L"Graffiti", L"Your graffiti: ss, s, m, l and xl.png." },
 	{ L"Music", L"Your songs: .mp3, .flac or .wav." },
+	{ L"All Mods", L"Everything you added. Delete a mod here to remove it." },
 };
 static const wchar_t * Help() {
 	int row = Chosen();
@@ -1763,7 +1818,7 @@ static const wchar_t * Help() {
 
 // The black bar at the bottom: Play
 static void DrawPlay() {
-	bool busy = s_unpacking || s_playWhenEncoded;
+	bool busy = s_unpacking || s_playWhenEncoded || s_adding;
 #ifndef __ANDROID__
 	busy = busy || s_packing;
 #endif
@@ -1897,9 +1952,9 @@ static void Play();
 static bool s_played;   // the game was started
 #ifndef __ANDROID__
 static void StartPacking();
+#endif
 static void OpenMods(int id);
 static void UnpackMods();
-#endif
 static void StartUnpack(const std::wstring & disc, bool play);
 
 // A click, Space or the pad's A on a row: its list, or for one of two values the other
@@ -1909,9 +1964,7 @@ static void Activate(int index) {
 	Item & item = items[index];
 	s_focus = index;
 	if (item.id == IT_RESET && !Locked(item)) DefaultControls();
-#ifndef __ANDROID__
-	else if (item.id >= IT_SKINS && item.id <= IT_MUSIC) OpenMods(item.id);
-#endif
+	else if (item.id >= IT_SKINS && item.id <= IT_ALL) OpenMods(item.id);
 	else if (item.id == IT_SENS) {
 		if (!Locked(item)) s_typeRow = index, s_typed.clear();
 	} else if (item.count == 2) Set(item, !Shown(item));
@@ -2226,7 +2279,7 @@ static DWORD WINAPI MusicThread(void * parameter) {
 // Starts the encoding of the songs the cache lacks; false when it has them all (and is tidied), or it is already going
 static bool StartMusic() {
 	if (s_encoding) return true;
-	fs::path folder = musiccache::Folder(fs::path(s_folder));
+	fs::path folder = musiccache::Folder(PathOf(s_folder));
 	bool listed;
 	std::vector<musiccache::SongFile> songs = musiccache::List(folder, &listed), missing;
 	for (auto & song : songs)
@@ -2259,9 +2312,14 @@ static void StartPacking() {
 	else s_packing = false;
 	Redraw();
 }
+#endif
 
 // A folder in the system's files
 static void OpenFolder(const std::wstring & path) {
+#ifdef __ANDROID__   // (only mods and what is in it: ModsProvider.java)
+	std::string folder = HostNativePath(path.c_str());
+	if (!CallActivity("openFolder", "(Ljava/lang/String;)Z", &folder).z) Say(L"This device has no Files app to open the folder with.", SDL_MESSAGEBOX_WARNING);
+#else
 	std::string folder = HostNativePath(path.c_str());
 #ifndef _WIN32   // (which takes the folder's name as it is)
 	std::string url = "file://";
@@ -2273,10 +2331,8 @@ static void OpenFolder(const std::wstring & path) {
 	folder = url;
 #endif
 	SDL_OpenURL(folder.c_str());
+#endif
 }
-
-// The folder the app is in
-static void ShowFolder() { OpenFolder(s_folder); }
 
 // ---- the Mods page ----
 // Skins exports every character's textures to mods/skins to paint over (host/skins.cpp). Custom characters are files
@@ -2306,16 +2362,25 @@ static void ModFiles(const fs::path & folder, std::vector<fs::path> & out) {
 	}
 }
 
-static fs::path CharacterFile(int character) {
-	return PathOf(DataFolder() + L"Media\\Player\\" + Wide(skin::FILE_NAME[character]) + L".dat");
+// (_wfopen: on Android the game may be inside the app)
+static bool ReadCharacter(int character, std::vector<uint8_t> & out) {
+	FILE * f = _wfopen((DataFolder() + L"Media\\Player\\" + Wide(skin::FILE_NAME[character]) + L".dat").c_str(), L"rb");
+	if (!f) return false;
+	fseek(f, 0, SEEK_END);
+	long size = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	out.resize(size > 0 ? size : 0);
+	bool ok = !out.empty() && fread(out.data(), 1, out.size(), f) == out.size();
+	fclose(f);
+	return ok;
 }
 
 // Write mods/skins/<Name>/1.png, 2.png... for files that aren't there yet
 static void PutSkins() {
 	std::wstring skins = ModsFolder(L"skins");
 	for (int c = 0; c < skin::CHARACTERS; c++) {
-		apk::Bytes dat;
-		if (!apk::ReadAll(CharacterFile(c), dat)) continue;
+		std::vector<uint8_t> dat;
+		if (!ReadCharacter(c, dat)) continue;
 		std::vector<skin::Picture> pictures = skin::Pictures(dat.data(), dat.size());
 		if (pictures.empty()) continue;
 		std::wstring folder = skins + L"\\" + Wide(skin::NAME[c]);
@@ -2329,43 +2394,142 @@ static void PutSkins() {
 	}
 }
 
-// Unpack new archives in mods into a folder of the same name (tar handles zip on Windows and macOS; unzip on Linux)
+static std::string Extension(const fs::path & path) {
+	std::string extension = TextOf(path.extension());
+	for (char & c : extension) c = (char)tolower((unsigned char)c);
+	return extension;
+}
+static bool IsArchive(const fs::path & path) {
+	std::string extension = Extension(path);
+	return extension == ".zip" || extension == ".7z" || extension == ".rar";
+}
+
+static bool Extract(const fs::path & archive, const fs::path & into) {
+#ifdef __ANDROID__   // (it has no program for these: libarchive, tools/fetch.py)
+	struct archive * in = archive_read_new();
+	archive_read_support_format_zip(in);
+	archive_read_support_format_7zip(in);
+	archive_read_support_format_rar(in);
+	archive_read_support_format_rar5(in);
+	bool ok = archive_read_open_filename(in, archive.c_str(), 1 << 16) == ARCHIVE_OK;
+	int files = 0;
+	std::vector<char> buffer(1 << 16);
+	for (archive_entry * entry; ok;) {
+		int next = archive_read_next_header(in, &entry);
+		if (next == ARCHIVE_EOF) break;
+		const char * path = next >= ARCHIVE_WARN ? archive_entry_pathname(entry) : nullptr;
+		if (!path) { ok = false; break; }
+		if (archive_entry_filetype(entry) != AE_IFREG) continue;
+		std::string name = path;
+		for (char & c : name) c = c == '\\' ? '/' : strchr(":*?\"<>|", c) ? '_' : c;   // (the shared storage takes none of these)
+		fs::path inside = fs::path(name).lexically_normal();
+		if (inside.is_absolute() || *inside.begin() == "..") { ok = false; break; }
+		std::error_code error;
+		fs::create_directories((into / inside).parent_path(), error);
+		FILE * out = fopen((into / inside).c_str(), "wb");
+		if (!out) { ok = false; break; }
+		la_ssize_t got;
+		while ((got = archive_read_data(in, buffer.data(), buffer.size())) > 0 && ok) ok = fwrite(buffer.data(), 1, got, out) == (size_t)got;
+		ok = !fclose(out) && ok && got == 0;
+		files++;
+	}
+	archive_read_free(in);
+	return ok && files;
+#else
+	// Windows' and macOS' tar read all three; Linux's GNU tar reads none, so try what it may have
+	std::string extension = Extension(archive), from = TextOf(archive), to = TextOf(into);
+	return RunTool({ "tar", "-xf", from, "-C", to }) == 0 || RunTool({ "bsdtar", "-xf", from, "-C", to }) == 0 ||
+	       RunTool({ "7z", "x", "-y", "-o" + to, from }) == 0 || RunTool({ "7zz", "x", "-y", "-o" + to, from }) == 0 ||
+	       (extension == ".zip" && RunTool({ "unzip", "-q", "-o", from, "-d", to }) == 0) ||
+	       (extension == ".rar" && RunTool({ "unrar", "x", "-o+", from, to + "/" }) == 0);
+#endif
+}
+
+// Unpack new archives in mods into a folder of the same name
 static void UnpackMods() {
 	std::vector<fs::path> files;
 	ModFiles(PathOf(s_folder + L"mods"), files);
 	for (const fs::path & archive : files) {
-		std::string extension = TextOf(archive.extension());
-		for (char & c : extension) c = (char)tolower((unsigned char)c);
-		if (extension != ".zip" && extension != ".7z" && extension != ".rar") continue;
+		if (!IsArchive(archive)) continue;
 		std::error_code error;
 		fs::path into = archive.parent_path() / archive.stem();
 		if (fs::exists(into, error)) continue;
 		fs::create_directories(into, error);
-		// Windows' and macOS' tar read all three; Linux's GNU tar reads none, so try what it may have
-		std::string from = TextOf(archive), to = TextOf(into);
-		bool done = RunTool({ "tar", "-xf", from, "-C", to }) == 0 || RunTool({ "bsdtar", "-xf", from, "-C", to }) == 0 ||
-		            RunTool({ "7z", "x", "-y", "-o" + to, from }) == 0 || RunTool({ "7zz", "x", "-y", "-o" + to, from }) == 0 ||
-		            (extension == ".zip" && RunTool({ "unzip", "-q", "-o", from, "-d", to }) == 0) ||
-		            (extension == ".rar" && RunTool({ "unrar", "x", "-o+", from, to + "/" }) == 0);
-		if (!done) {
+		if (!Extract(archive, into)) {
 			fs::remove_all(into, error);
 			Say(L"Could not unpack " + Wide(TextOf(archive.filename())) + L". Unpack it into mods/characters yourself.", SDL_MESSAGEBOX_WARNING);
 		}
 	}
 }
 
+#ifdef __ANDROID__
+// Android shows no app's folder to the player, so the files are picked and copied in
+struct Picked { int id; std::vector<std::string> files; };
+
+static void PickMods(int id) {
+	static const SDL_DialogFileFilter all = { "All files", "*" };
+	if (s_adding) return;
+	SDL_ShowOpenFileDialog([](void * id, const char * const * files, int) {
+		Picked * picked = new Picked{ (int)(intptr_t)id };
+		for (; files && *files; files++) picked->files.push_back(*files);
+		Post(POST_MODS_PICKED, 0, picked);
+	}, (void *)(intptr_t)id, s_window, &all, 1, nullptr, true);
+}
+
+// A file that was picked, into its folder of mods; an archive as a folder of its name, in place of one that is there.
+// What is wrong with it, or nothing.
+static std::wstring AddMod(int id, const fs::path & file) {
+	std::string name = TextOf(file.filename()), extension = Extension(file);
+	fs::path from = file, to = PathOf(ModsFolder(id == IT_CUSTOM ? L"characters" : id == IT_GRAFFITI ? L"graffiti" : L"music"));
+	std::error_code error;
+	if (id == IT_GRAFFITI) {
+		for (char & c : name) c = (char)tolower((unsigned char)c);
+		if (name != "ss.png" && name != "s.png" && name != "m.png" && name != "l.png" && name != "xl.png")
+			return L"Graffiti pictures have to be named ss.png, s.png, m.png, l.png or xl.png.";
+	} else if (IsArchive(file)) {
+		name = TextOf(file.stem());
+		from = file.parent_path() / "unpacked";
+		fs::create_directories(from, error);
+		if (!Extract(file, from)) return L"Could not unpack " + Wide(TextOf(file.filename())) + L".";
+		fs::remove_all(to / name, error);
+	} else if (id == IT_MUSIC && extension != ".mp3" && extension != ".flac" && extension != ".wav")
+		return L"Songs have to be .mp3, .flac or .wav.";
+	fs::rename(from, to / name, error);
+	return error ? L"Could not add " + Wide(name) + L"." : L"";
+}
+
+static void AddMods(Picked * picked) {
+	fs::path work = PathOf(s_folder + L"adding");
+	std::error_code error;
+	std::wstring * failed = new std::wstring;
+	for (const std::string & address : picked->files) {
+		fs::remove_all(work, error);
+		fs::create_directories(work, error);
+		std::string folder = TextOf(work);
+		std::wstring wrong = L"Could not read the file.";
+		if (CallActivity("copyPicked", "(Ljava/lang/String;Ljava/lang/String;)Z", &address, &folder).z)
+			if (fs::directory_iterator copied(work, error); !error && copied != fs::directory_iterator()) wrong = AddMod(picked->id, copied->path());
+		if (failed->empty()) *failed = wrong;
+	}
+	fs::remove_all(work, error);
+	delete picked;
+	Post(POST_MODS_ADDED, 0, failed);
+}
+#else
+static void PickMods(int id) { OpenFolder(ModsFolder(id == IT_CUSTOM ? L"characters" : id == IT_GRAFFITI ? L"graffiti" : L"music")); }
+#endif
+
 static void OpenMods(int id) {
 	switch (id) {
 	case IT_SKINS: PutSkins(); OpenFolder(ModsFolder(L"skins")); break;
-	case IT_CUSTOM: OpenFolder(ModsFolder(L"characters")); UnpackMods(); break;
-	case IT_GRAFFITI: OpenFolder(ModsFolder(L"graffiti")); break;
-	case IT_MUSIC: OpenFolder(ModsFolder(L"music")); break;
+	case IT_CUSTOM: PickMods(id); UnpackMods(); break;
+	case IT_GRAFFITI: case IT_MUSIC: PickMods(id); break;
+	case IT_ALL: OpenFolder(s_folder + L"mods"); break;
 	}
 }
-#endif
 
 static void Play() {
-	if (s_unpacking || s_playWhenEncoded) return;
+	if (s_unpacking || s_playWhenEncoded || s_adding) return;
 #ifndef __ANDROID__
 	if (s_packing) return;
 #endif
@@ -2381,9 +2545,7 @@ static void Play() {
 		Say(L"Could not write jsrf.ini.", SDL_MESSAGEBOX_ERROR);
 		return;
 	}
-#ifndef __ANDROID__
 	UnpackMods();
-#endif
 	if (start >= START_STAGES) {
 		wchar_t value[32];
 		if (start >= STARTS) swprintf(value, 32, L"%d,%d,%d", o.missionChapter, o.missionNumber, o.character);
@@ -2459,7 +2621,25 @@ static void Posted(int message, intptr_t a, void * b) {
 		}
 		break;
 	}
-#ifndef __ANDROID__
+#ifdef __ANDROID__
+	case POST_MODS_PICKED: {
+		Picked * picked = (Picked *)b;
+		if (picked->files.empty()) { delete picked; break; }
+		s_adding = true;
+		std::thread(AddMods, picked).detach();
+		Redraw();
+		break;
+	}
+	case POST_MODS_ADDED: {
+		std::unique_ptr<std::wstring> failed((std::wstring *)b);
+		s_adding = false;
+		StartMusic();
+		Redraw();
+		if (failed->empty()) SDL_ShowAndroidToast("Added. Press Play.", 0, -1, 0, 0);
+		else Say(*failed, SDL_MESSAGEBOX_WARNING);
+		break;
+	}
+#else
 	case POST_APP_PROGRESS:
 		s_packProgress = (int)a;
 		Redraw();
@@ -2472,7 +2652,7 @@ static void Posted(int message, intptr_t a, void * b) {
 		}
 		Say(L"Your Android app is ready: Jet2-android.apk, in this folder.\n\nCopy it to your phone and open it there to install it. "
 		            L"The game is inside, so your phone needs nothing else.\n\nIt holds your own copy of the game. Keep it to yourself.", SDL_MESSAGEBOX_INFORMATION);
-		ShowFolder();
+		OpenFolder(s_folder);
 		break;
 #endif
 	case POST_UNPACK_PROGRESS:
@@ -2652,9 +2832,7 @@ int main(int, char **) {
 #endif
 	bool shooting = GetEnvironmentVariableW(L"JSRF_LAUNCHER_SHOT", nullptr, 0) != 0;
 	if (!shooting && Update()) return 0;
-#ifndef __ANDROID__
 	if (!shooting) UnpackMods();
-#endif
 	if (!LoadFont()) {
 		Say(L"The hd folder is not beside the launcher. Unpack the whole release again.", SDL_MESSAGEBOX_ERROR);
 		return 1;
@@ -2748,6 +2926,7 @@ int main(int, char **) {
 			padNext = now + 33;
 		}
 		Frame(renderer, texture);
+		if (s_again) s_again--, s_dirty = true;
 		if (!SDL_WaitEventTimeout(&event, (Sint32)(padNext > now ? padNext - now : 1))) continue;
 		do {
 #ifdef __ANDROID__
@@ -2764,6 +2943,9 @@ int main(int, char **) {
 			case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
 				if (Closing()) s_closed = true;
 				break;
+			case SDL_EVENT_WINDOW_RESTORED:   // (an Android app back in front)
+				s_again = 3;
+				[[fallthrough]];
 			case SDL_EVENT_WINDOW_EXPOSED:
 			case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
 				s_dirty = true;

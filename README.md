@@ -36,7 +36,7 @@ https://github.com/user-attachments/assets/05224739-4bc6-4676-8ae0-cd2356d2ade7
 **Steam Deck:** run the launcher in Desktop Mode.
 
 **Android:** press **Make Android App** in the launcher on your computer and install the `Jet2-android.apk` it makes on your phone.
-Or install the release's `android.apk` and pick an ISO that is on the phone. Keep `android.key`: updates need it.
+Or install the release's `android.apk` and pick an ISO that is on the phone. Both update themselves. Keep `android.key`: you need it to make the app again.
 
 
 ## Custom music
@@ -52,6 +52,8 @@ Put `.mp3`, `.flac` or `.wav` files in `mods/music`. **N** or a click of the rig
 ## Character mods
 
 Put character mods (from GameBanana or anywhere, zipped or not) in `mods/characters`: **Mods → Custom Characters** opens it. Everyone online sees them.
+
+**Android:** **Mods → Custom Characters** picks the mod's file.
 
 The [modding guide](https://github.com/2Jet2Set/Jet2/blob/main/docs/MODDING.md) covers skins, character mods, graffiti and what shows online.
 

@@ -11,7 +11,7 @@ It needs Google's SDK in ~/Library/Android/sdk (or ANDROID_HOME): an ndk, build-
 "ndk;29.0.14206865" "platforms;android-36" "build-tools;36.0.0"), and nothing else: the rest
 (a JDK, cmake, ninja, the headers) is tools/fetch.py's.
 
-The first time it fetches SDL3 and DirectXShaderCompiler's source and builds them in .local/android, the second with
+The first time it fetches SDL3, DirectXShaderCompiler's source and libarchive and builds them in .local/android, the second with
 the Mac's own build of it (its llvm-tblgen runs in the cross build). build.py --target makes the game and
 the launcher, libraries here; android/ has the activities that load them, which are SDL's, and the manifest. No Gradle.
 The key that signs the app is .local/android/jet2.keystore, made the first time: Android updates an installed app only
@@ -48,7 +48,7 @@ def newest(folder):
 
 
 def libraries():
-    """SDL3 and the HLSL compiler for Android."""
+    """SDL3, the HLSL compiler and libarchive for Android."""
     sdl = ANDROID_WORK / 'sdl'
     if not sdl3.current(sdl):
         shutil.rmtree(sdl, ignore_errors=True)
@@ -57,6 +57,7 @@ def libraries():
         sdl3.done(sdl)
     cross = [f'-DCMAKE_TOOLCHAIN_FILE={NDK.parents[3] / "build/cmake/android.toolchain.cmake"}', '-DANDROID_ABI=arm64-v8a',
              '-DANDROID_PLATFORM=android-33']
+    fetch.libarchive(cross)
     if not (ANDROID_WORK / 'sdl-build/libSDL3.so').exists():
         fetch.build(sdl, ANDROID_WORK / 'sdl-build', *cross, '-DSDL_SHARED=ON', '-DSDL_STATIC=OFF', '-DSDL_TESTS=OFF', '-DSDL_EXAMPLES=OFF')
     if not (ANDROID_WORK / 'dxc-build/lib/libdxcompiler.so').exists():

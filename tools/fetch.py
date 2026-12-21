@@ -10,6 +10,7 @@ newer. The programs are their projects' own builds; the libraries are made here 
   headers()        .local/headers       sse2neon's and Vulkan's
   spirv_cross()    .local/spirv-cross   the static libraries gpu_metal.mm makes Metal's shaders with
   dxc()            .local/dxc-src       libdxcompiler.dylib, in build/lib; Android's is made of the same source
+  libarchive()     .local/android/archive   unpacks .zip, .7z and .rar mods in Android's launcher
 
 To move one to another version: its version and SHA-256 here (a commit, for what is fetched with git).
 """
@@ -41,6 +42,10 @@ SSE2NEON = ('https://github.com/DLTcollab/sse2neon', '92f6de174717aef09033ad2156
 VULKAN_HEADERS = ('https://github.com/KhronosGroup/Vulkan-Headers', '6802bb4733b63ed5efd3adb308a6c885ef180ea1')   # 1.4.363
 SPIRV_CROSS = ('https://github.com/KhronosGroup/SPIRV-Cross', 'f11ba9f0b21ba8fc15153d50a2a1ae31ab1cf8f7')   # 1.4.363
 DXC = ('https://github.com/microsoft/DirectXShaderCompiler', 'b106a961d09221b3c5bdb37be45b679257da08b8')
+LIBARCHIVE = '3.8.11'
+LIBARCHIVE_SHA256 = 'a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2'
+XZ = '5.8.5'
+XZ_SHA256 = '753b33d20371fc0765e202763ef7771000b255fcb0b73951cf8c2baa86be47d2'
 DXC_SOURCE = LOCAL / 'dxc-src'
 HEADERS = LOCAL / 'headers/include'
 
@@ -168,6 +173,24 @@ def spirv_cross():
         build(work, work / 'build', *for_mac(), f'-DCMAKE_INSTALL_PREFIX={folder}', '-DSPIRV_CROSS_CLI=OFF', '-DSPIRV_CROSS_ENABLE_TESTS=OFF',
               '-DSPIRV_CROSS_SHARED=OFF', targets=('install',))
     return kept(LOCAL / 'spirv-cross', f'{SPIRV_CROSS[1]} {DEPLOYMENT}', make)
+
+
+def libarchive(cross):
+    """libarchive and the liblzma it reads .7z with, static, by cmake's words for the system."""
+    def make(folder):
+        work = WORK / 'libarchive'
+        shutil.rmtree(work, ignore_errors=True)
+        for name, url, digest in (('xz', f'https://github.com/tukaani-project/xz/releases/download/v{XZ}/xz-{XZ}.tar.xz', XZ_SHA256),
+                                  ('libarchive', f'https://github.com/libarchive/libarchive/releases/download/v{LIBARCHIVE}/libarchive-{LIBARCHIVE}.tar.xz', LIBARCHIVE_SHA256)):
+            (work / name).mkdir(parents=True)
+            unpack(archive(url, digest), work / name)
+        static = [*cross, '-DBUILD_SHARED_LIBS=OFF', f'-DCMAKE_INSTALL_PREFIX={folder}']
+        build(work / 'xz', work / 'xz-build', *static, '-DBUILD_TESTING=OFF', '-DXZ_NLS=OFF', targets=('install',))
+        off = ('TEST', 'TAR', 'CPIO', 'CAT', 'UNZIP', 'OPENSSL', 'MBEDTLS', 'NETTLE', 'LIBB2', 'LZ4', 'LZO', 'ZSTD', 'BZip2', 'LIBXML2', 'EXPAT',
+               'PCREPOSIX', 'PCRE2POSIX', 'ICONV', 'ACL', 'XATTR', 'WERROR')
+        build(work / 'libarchive', work / 'libarchive-build', *static, *[f'-DENABLE_{name}=OFF' for name in off],
+              f'-DLIBLZMA_INCLUDE_DIR={folder / "include"}', f'-DLIBLZMA_LIBRARY={folder / "lib/liblzma.a"}', targets=('install',))
+    return kept(LOCAL / 'android/archive', f'{LIBARCHIVE} {XZ}', make)
 
 
 def dxc_source():

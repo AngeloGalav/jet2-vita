@@ -3,22 +3,29 @@ package org.jet2set.jet2;
 import android.app.AlertDialog;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageInstaller;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
+import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
 import android.util.Log;
 import android.widget.ProgressBar;
 import android.widget.Toast;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CompletableFuture;
 
 // The launcher (launch/launcher.cpp, liblauncher.so), which calls the functions below.
 public class LauncherActivity extends Jet2Activity {
@@ -56,6 +63,49 @@ public class LauncherActivity extends Jet2Activity {
         }
     }
 
+    // A mod that was picked, copied into a folder under its own name
+    public boolean copyPicked(String address, String folder) {
+        Uri uri = Uri.parse(address);
+        String name = null;
+        try (Cursor found = getContentResolver().query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (found != null && found.moveToFirst()) name = found.getString(0);
+        } catch (Exception e) {
+            Log.w(TAG, "the picked file's name", e);
+        }
+        if (name == null) name = uri.getLastPathSegment();
+        if (name == null) return false;
+        name = name.substring(name.lastIndexOf('/') + 1).replaceAll("[\\\\:*?\"<>|]", "_");
+        try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(new File(folder, name))) {
+            in.transferTo(out);
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "the picked file", e);
+            return false;
+        }
+    }
+
+    // A folder of mods in the system's Files app (ModsProvider)
+    public boolean openFolder(String folder) {
+        ComponentName files = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).resolveActivity(getPackageManager());
+        String id = ModsProvider.idOf(this, new File(folder));
+        Intent[] ways = {
+            new Intent(Intent.ACTION_VIEW).setDataAndType(DocumentsContract.buildDocumentUri(ModsProvider.AUTHORITY, id), DocumentsContract.Document.MIME_TYPE_DIR),
+            new Intent(Intent.ACTION_VIEW).setDataAndType(DocumentsContract.buildRootUri(ModsProvider.AUTHORITY, ModsProvider.ROOT), DocumentsContract.Root.MIME_TYPE_ITEM),
+        };
+        for (Intent way : ways) {
+            if (files != null) way.setPackage(files.getPackageName());
+            // (a Files window that is open already would stay where it was)
+            way.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            try {
+                startActivity(way);
+                return true;
+            } catch (Exception e) {
+                Log.w(TAG, "the Files app", e);
+            }
+        }
+        return false;
+    }
+
     // An update (launch/launcher.cpp's Update, on SDL's thread): GitHub's answer of the latest release, or null
     public String fetch(String address) {
         try {
@@ -77,23 +127,12 @@ public class LauncherActivity extends Jet2Activity {
         return from;
     }
 
-    // whether the player's game is in the app (launch/apk.h): such an app is signed with the player's key, not a release's
-    public boolean packedGame() {
-        try {
-            String[] inside = getAssets().list("game");
-            return inside != null && inside.length > 0;
-        } catch (IOException e) {
-            return false;
-        }
-    }
-
     private static final String INSTALLED = "org.jet2set.jet2.INSTALLED";
     private AlertDialog note;
     private ProgressBar bar;
+    private int shown;
 
-    // The release's app, fetched into a session of the system's installer and handed to it: true once it has it all.
-    // The system then asks the player (not at all, after the first time), and the app ends as it is replaced.
-    public boolean update(String address, String tag, long size) {
+    public void showNote(String tag) {
         runOnUiThread(() -> {
             bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
             bar.setMax(1000);
@@ -101,9 +140,64 @@ public class LauncherActivity extends Jet2Activity {
             note = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("Updating Jet2 to " + tag + "...")
                 .setView(bar).setCancelable(false).show();
         });
+    }
+
+    public void hideNote() {
+        runOnUiThread(() -> {
+            if (note != null) note.dismiss();
+            note = null;
+            bar = null;
+        });
+    }
+
+    public void progress(long tenths) {   // of a percent
+        if (tenths == shown) return;
+        shown = (int) tenths;
+        runOnUiThread(() -> { if (bar != null) bar.setProgress((int) tenths); });
+    }
+
+    // A file of the release, whole; size is GitHub's
+    private void copy(String address, long size, OutputStream out) throws IOException {
+        HttpURLConnection from = open(address, 20000);
+        long length = from.getContentLengthLong(), done = 0;
+        if (length <= 0) length = size;
+        try (InputStream in = from.getInputStream()) {
+            byte[] buffer = new byte[1 << 16];
+            for (int n; (n = in.read(buffer)) > 0; ) {
+                out.write(buffer, 0, n);
+                done += n;
+                if (length > 0) progress(done * 1000 / length);
+            }
+        }
+        if (length > 0 && done != length) throw new IOException("the app came short: " + done + " of " + length);
+    }
+
+    public boolean download(String address, String file, long size) {
+        try (OutputStream out = new FileOutputStream(file)) {
+            copy(address, size, out);
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "the update", e);
+            return false;
+        }
+    }
+
+    // The release's app, fetched into a session of the system's installer and handed to it: true once it has it all.
+    // The system then asks the player (not at all, after the first time), and the app ends as it is replaced.
+    public boolean update(String address, String tag, long size) {
+        showNote(tag);
+        boolean handed = install(size, out -> copy(address, size, out));
+        if (!handed) hideNote();
+        return handed;
+    }
+
+    private interface Writer {
+        void write(OutputStream out) throws Exception;
+    }
+
+    private boolean install(long size, Writer app) {
         PackageInstaller installer = getPackageManager().getPackageInstaller();
         int id = -1;
-        boolean handed = false;
         try {
             PackageInstaller.SessionParams how = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
             how.setAppPackageName(getPackageName());
@@ -111,28 +205,15 @@ public class LauncherActivity extends Jet2Activity {
             if (size > 0) how.setSize(size);
             id = installer.createSession(how);
             try (PackageInstaller.Session session = installer.openSession(id)) {
-                HttpURLConnection from = open(address, 20000);
-                long length = from.getContentLengthLong(), done = 0;
-                if (length <= 0) length = size;
-                try (InputStream in = from.getInputStream(); OutputStream out = session.openWrite("jet2.apk", 0, length > 0 ? length : -1)) {
-                    byte[] buffer = new byte[1 << 16];
-                    int shown = -1;
-                    for (int n; (n = in.read(buffer)) > 0; ) {
-                        out.write(buffer, 0, n);
-                        done += n;
-                        int now = length > 0 ? (int) (done * 1000 / length) : 0;
-                        if (now != shown) {
-                            shown = now;
-                            runOnUiThread(() -> { if (bar != null) bar.setProgress(now); });
-                        }
-                    }
+                try (OutputStream out = session.openWrite("jet2.apk", 0, -1)) {
+                    app.write(out);
                     session.fsync(out);
                 }
-                if (length > 0 && done != length) throw new IOException("the app came short: " + done + " of " + length);
                 // what the installer says comes to the receiver below: it asks the player first, the first time
                 registerReceiver(new BroadcastReceiver() {
                     @Override
                     public void onReceive(Context context, Intent said) {
+                        hideNote();
                         int status = said.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
                         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                             Intent ask = said.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
@@ -147,22 +228,50 @@ public class LauncherActivity extends Jet2Activity {
                 PendingIntent result = PendingIntent.getBroadcast(this, id, new Intent(INSTALLED).setPackage(getPackageName()),
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
                 session.commit(result.getIntentSender());
-                handed = true;
+                return true;
             }
         } catch (Exception e) {
             Log.e(TAG, "the update", e);
-            if (id >= 0 && !handed) {
+            if (id >= 0) {
                 try {
                     installer.abandonSession(id);
                 } catch (Exception gone) {
                 }
             }
+            return false;
         }
-        runOnUiThread(() -> {
-            if (note != null) note.dismiss();
-            note = null;
-            bar = null;
-        });
-        return handed;
+    }
+
+    // An app the launcher makes itself (UpdatePacked): what it writes to the pipe goes into the installer, and is
+    // installed if closeInstall says all of it was written
+    private CompletableFuture<Boolean> whole, installed;
+
+    public int openInstall(long size) {
+        whole = new CompletableFuture<>();
+        installed = new CompletableFuture<>();
+        try {
+            ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+            new Thread(() -> {
+                try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(pipe[0])) {
+                    boolean handed = install(size, out -> {
+                        in.transferTo(out);
+                        if (!whole.get()) throw new IOException("the app was not written whole");
+                    });
+                    if (!handed) in.transferTo(OutputStream.nullOutputStream());   // (the writer would wait on a full pipe)
+                    installed.complete(handed);
+                } catch (Exception e) {
+                    installed.complete(false);
+                }
+            }).start();
+            return pipe[1].detachFd();
+        } catch (IOException e) {
+            installed.complete(false);
+            return -1;
+        }
+    }
+
+    public boolean closeInstall(long written) {
+        whole.complete(written != 0);
+        return installed.join();
     }
 }

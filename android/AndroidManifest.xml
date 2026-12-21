@@ -26,5 +26,17 @@
         <!-- a process of its own: the game takes its memory and its signals for itself -->
         <activity android:name=".GameActivity" android:exported="false" android:process=":game" android:launchMode="singleTask" android:screenOrientation="sensorLandscape"
             android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|density|keyboard|keyboardHidden|navigation" />
+        <!-- the mods folder in the system's Files app; a process of its own, as the launcher's ends with it -->
+        <provider android:name=".ModsProvider" android:authorities="org.jet2set.jet2.mods" android:exported="true" android:process=":files"
+            android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
     </application>
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT_TREE" />
+        </intent>
+    </queries>
 </manifest>

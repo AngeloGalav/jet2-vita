@@ -1,6 +1,8 @@
 # Modding Jet2
 
-Everything goes in the `mods` folder beside the launcher. The launcher's **Mods** page opens each folder. The Android app has no Mods page, but it still shows other players' skins, graffiti and models online.
+Everything goes in the `mods` folder beside the launcher. The launcher's **Mods** page opens each folder.
+
+**Android:** on the **Mods** page, **Add Files** puts a mod, graffiti or songs in, and **All Mods** opens the folder in the phone's Files app, where you can delete them.
 
 | Folder | What goes in it | Format | Online |
 |---|---|---|---|

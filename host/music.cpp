@@ -6,6 +6,7 @@
 #include <windows.h>
 #include "host.h"
 #include "musiccache.h"
+#include "native.h"
 
 extern "C" int HostCustomMusicSetting(void);   // host/window.cpp
 extern "C" int HostCustomMusicCount(void);
@@ -56,9 +57,10 @@ void Start() {
 	if (TestSongs()) return;
 	wchar_t exe[MAX_PATH];
 	GetModuleFileNameW(nullptr, exe, MAX_PATH);
+	std::string native = HostNativePath(exe);   // (the same path as the launcher's: a cache file is named by it)
 	bool listed;
 	int missing = 0;
-	for (const musiccache::SongFile & song : musiccache::List(musiccache::Folder(fs::path(exe).parent_path()), &listed)) {
+	for (const musiccache::SongFile & song : musiccache::List(musiccache::Folder(fs::path(std::u8string(native.begin(), native.end())).parent_path()), &listed)) {
 		if (musiccache::Ready(song)) s_songs.push_back({ song.cached.wstring(), song.title });
 		else missing++;
 	}
