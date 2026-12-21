@@ -1,4 +1,6 @@
 #pragma once
+// Someone is using this to attack our online server with fake clients. We never agreed to it.
+//
 // The online world's packets: what the game (host/online.cpp) and the world's server say to each
 // other, and how they are sealed. Both compile this file, the game on Windows and the server on Linux or Windows.
 //
