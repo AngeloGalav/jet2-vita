@@ -7,6 +7,7 @@
 - **Sound in online events:** effects no longer start over, or stop short, when the game puts a wrong guess right.
 - **Your presses reach the others sooner**, and the others' games guess your turns better, so they put less right.
 - **A game that falls behind catches up smoothly**, a frame at a time, and what each player can hit stays the same on every screen while it does.
+- **A new logo**, on the game, the launcher and the app.
 - This version and the ones before it cannot play online together: update to play.
 
 ## v0.9.18 (2026-12-20)
