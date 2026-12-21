@@ -17,7 +17,8 @@ import org.libsdl.app.SDLActivity;
 // (the left stick's click, which a thumb on the stick could not hold) and the camera's centre. The right half's free
 // space is the right stick, moved by as much as the finger moves. What play seldom asks for is along the top: the D-pad
 // (the menus', and down joins a race), the free camera, the HUD, the next song, Back, the chat and Start. They are shown
-// while no gamepad is plugged in. Their state goes to the game as a pad's (host/posix/pads.cpp).
+// while no gamepad is plugged in, or since the screen was last touched, until the gamepad is used again (padUsed). Their
+// state goes to the game as a pad's (host/posix/pads.cpp).
 public class TouchPad extends View implements InputManager.InputDeviceListener {
     // host/pads.h's numbers of the buttons
     private static final int A = 0, B = 1, X = 2, Y = 3, LB = 4, RB = 5, LT = 6, RT = 7, BACK = 8, START = 9, L3 = 10, R3 = 11,
@@ -108,6 +109,14 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
             pad |= device != null && !device.isVirtual() && device.isExternal() && (device.getSources() & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD;
         }
         shown = !pad;
+        release();
+        invalidate();
+    }
+
+    // A gamepad's button or stick (GameActivity): the controls a touch brought up go again, and let go of what they held.
+    void padUsed() {
+        if (!shown) return;
+        shown = false;
         release();
         invalidate();
     }
