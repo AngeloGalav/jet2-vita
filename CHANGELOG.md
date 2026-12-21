@@ -8,6 +8,8 @@
 - **Races start at the same moment on every screen**, and your place is worked out as you race.
 - **Tagger's Tag:** a spray counts from as far behind a back as it does in the versus game.
 - **Music:** songs no longer change by themselves every few seconds in races and Tagger's Tag, custom songs play to the end, Next song works on any song, and shuffle plays every custom song once before any repeats. New Game and Load Game start with your custom music.
+- **Skins:** **Mods → Skins** in the launcher lets you paint over your character's pictures. Everyone online sees your skin.
+- **Character mods:** put them in `mods/characters`, zipped or not. Everyone online sees repaints; new models only you see.
 - This version and the ones before it cannot play online together: update to play.
 
 ## v0.9.19 (2026-12-21)
