@@ -289,6 +289,8 @@ def online_defines(prefix='/D'):
         print('no .local/online.txt (server= and serverkey=): Online shows only when jsrf.ini names a server')
     lines = dict(l.strip().split('=', 1) for l in (path.read_text().splitlines() if path.exists() else []) if '=' in l)
     # (and discord=, the game's Application ID in Discord, for host/discord.cpp: without one a build has no presence there)
+    if path.exists() and not lines.get('discord'):
+        sys.exit('.local/online.txt has no discord= line: the game would have no Discord presence')
     return [f'{prefix}MOTHER_SERVER="{lines.get("server", "")}"', f'{prefix}MOTHER_KEY="{lines.get("serverkey", "")}"',
             f'{prefix}DISCORD_APP="{lines.get("discord", "")}"']
 

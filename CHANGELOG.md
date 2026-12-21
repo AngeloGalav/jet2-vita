@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.9.23 (2026-12-21)
+
+- **Fixed:** Discord did not show the game on Windows and Linux.
+- **Online:** everyone has all three gangs from the start, each with its own cash and characters.
+- 0.9.21 and 0.9.22 players can still play with you.
+
 ## v0.9.22 (2026-12-21)
 
 - **Smoother online:** other players' tricks, grinds and movement no longer stall, skip or jump about.
