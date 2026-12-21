@@ -35,6 +35,7 @@ bool HostMouseLook();
 
 #ifdef __ANDROID__
 extern std::atomic<bool> g_surfaceNew;   // host/gpu_vulkan.cpp
+void HostInFront(bool front);            // host/device.cpp
 #endif
 
 // SDL's video, started by whichever asks for the monitor or the window first
@@ -49,7 +50,12 @@ static void Start() {
 	SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");   // Back is Esc (KeyDown), not the app's end
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");         // a finger is the touch controls' (Jet2's GameActivity)
 	SDL_AddEventWatch([](void *, SDL_Event * event) {
-		if (event->type == SDL_EVENT_DID_ENTER_FOREGROUND) g_surfaceNew = true;
+		// (before SDL pauses the sound device, and after it resumes it)
+		if (event->type == SDL_EVENT_WILL_ENTER_BACKGROUND) HostInFront(false);
+		if (event->type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+			g_surfaceNew = true;
+			HostInFront(true);
+		}
 		return true;
 	}, nullptr);
 #else
