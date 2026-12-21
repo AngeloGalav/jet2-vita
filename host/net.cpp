@@ -8,7 +8,7 @@
 // save, the same settings where they touch the game's logic, file reads that are waited for and no frame left out. The
 // state is hashed twice a second and compared, so a game that goes its own way is noticed and ended.
 //
-// A session is begun by its environment (JSRF_NET, below), as tools/nettest.py begins one: the online world of the
+// A session is begun by its environment (JSRF_NET, below): the online world of the
 // title's Online is host/online.cpp's, and has nothing of this.
 //
 // Safety: nothing but pads and a few checked numbers is ever read from the network. No file, save, name or text of
@@ -170,15 +170,16 @@ struct Packet {
 	int size;
 };
 
-// JSRF_NET_BAD="lag,jitter,loss" (tools/nettest.py): every packet received is late by lag milliseconds and up to jitter
-// more, and loss percent of them never arrive: a worse network than the loopback address, to test with.
+// A worse network than there is, to test with: every packet received is late by lag milliseconds and up to jitter
+// more, and loss percent of them never arrive.
 struct Held { double at; int size; sockaddr_in from; uint8_t data[MAX_PACKET + 64]; };
 std::deque<Held> s_held;
 double s_badLag, s_badJitter, s_badLoss;
-bool s_bad = [] {
-	const char * bad = getenv("JSRF_NET_BAD");
-	return bad && sscanf(bad, "%lf,%lf,%lf", &s_badLag, &s_badJitter, &s_badLoss) >= 1;
-}();
+#ifdef JET2_TESTS
+#include "badlan.inc"
+#else
+bool s_bad = false;
+#endif
 
 bool FromSocket(Packet & p) {
 	for (;;) {

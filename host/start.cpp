@@ -96,7 +96,7 @@ extern "C" int HostNetOneCharacter(void);
 extern "C" void HostStartOnline(int mission) {
 	s_startOnline = 1;
 	s_startMission = mission;
-	// JSRF_NET_MISSION (tools/nettest.py --roam): the game begins in this mission, wherever the others are, so that a
+	// JSRF_NET_MISSION (a test): the game begins in this mission, wherever the others are, so that a
 	// test has its players in a stage without playing the way there
 	if (const char * test = getenv("JSRF_NET_MISSION")) s_startMission = atoi(test);
 }
@@ -220,7 +220,7 @@ void HostSkipToMission() {
 	CActBase * sequence = g_lpActMan->GetAction((eACTID)0);
 	if (!sequence) return;
 	int & method = *HostSequenceMethod(sequence);
-	// JSRF_START=step:N (tools/tour.py): the logos become step N of the main sequence (SEQUENCE_STEPS below), so a test
+	// JSRF_START=step:N (a test): the logos become step N of the main sequence (SEQUENCE_STEPS below), so a test
 	// starts in the ending, the stinger, the tutorial or a menu the title leads to
 	if (!strncmp(value, "step:", 5)) {
 		if (method == SEQUENCE_LOADLOGOS) {
@@ -458,7 +458,7 @@ extern "C" float HostSkipPrompt(float * fill) {
 
 // JSRF_AUTO=1, for tests: the event scenes end as they begin and the text boxes move on by themselves, where the game
 // waits for a press (the hooks are x64/edits.py's and src/JSRF/Mission/CMission.cpp's). JSRF_AUTO=2: the text boxes
-// the same, the scenes played to their end (tools/tour.py, which wants the scenes' own code run).
+// the same, the scenes played to their end (for a test of the scenes' own code).
 extern "C" int HostAutoSkip(void) {
 	static const bool on = getenv("JSRF_AUTO") && atoi(getenv("JSRF_AUTO"));
 	return on;

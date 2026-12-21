@@ -295,71 +295,12 @@ static void Down(XPad & pad, const char * name) {
 }
 
 const char * HostScriptButton();   // host/script.cpp: the button a script (JSRF_SCRIPT) holds now
-static void Scripted(XPad & pad) {
-	if (const char * held = HostScriptButton()) Down(pad, held);
-	static const char * script = getenv("JSRF_INPUT");
-	if (!script) return;
-	double now = HostGameSeconds();
-	for (const char * p = script; p && *p; p = strchr(p, ','), p = p ? p + 1 : p) {
-		char name[16], time[16];
-		double held = 0.1;
-		if (sscanf(p, "%15[a-z]@%15[pm0-9.]+%lf", name, time, &held) < 2) continue;
-		double at = HostTestTime(time);
-		// down from at until at + held, not at it, so that a press is as long at every update rate (the clock's steps are
-		// sums of 1/60 or 1/240: within a millionth)
-		if (now + 1e-6 < at || now + 1e-6 >= at + held) continue;
-		Down(pad, name);
-	}
-}
-
-// JSRF_MONKEY="seed,kind": random presses for a test that tries what a player might (tools/tour.py), the same for the
-// same seed at the same tick rate. Every so often (a tenth of a second to a second and a half of the game's clock) the
-// pad takes a new state, drawn by kind: "play" (the default) skates, with the stick mostly held and the buttons and
-// triggers of play, never start or back; "menu" moves through menus, the pad's cross with A, B, X and Y, now and then
-// start; "all" is anything, start and back included.
-static void Monkey(XPad & pad) {
-	static const char * value = getenv("JSRF_MONKEY");
-	if (!value) return;
-	static unsigned seed = (unsigned)atoi(value) * 2654435761u + 1;
-	static const char * kind = strchr(value, ',') ? strchr(value, ',') + 1 : "play";
-	static XPad state;
-	static double until = -1;
-	auto next = [] { seed = seed * 1103515245u + 12345u; return (seed >> 8) & 0xFFFF; };
-	auto chance = [&](int percent) { return (int)(next() % 100) < percent; };
-	double now = HostGameSeconds();
-	if (now >= until) {
-		state = XPad();
-		bool menu = !strcmp(kind, "menu"), all = !strcmp(kind, "all");
-		until = now + (menu ? 0.1 + (next() % 30) / 100.0 : 0.1 + (next() % 140) / 100.0);
-		if (menu) {
-			static const WORD cross[] = { 1, 2, 4, 8 };
-			if (chance(70)) state.buttons |= cross[next() % 4];
-			if (chance(25)) state.analog[0] = 255;
-			if (chance(12)) state.analog[1] = 255;
-			if (chance(6)) state.analog[2 + next() % 2] = 255;
-			if (chance(3)) state.buttons |= 0x10;
-		} else {
-			if (chance(85)) {   // the left stick: a direction, mostly ahead, at a random tilt
-				double angle = chance(60) ? (next() % 90 - 45) * 3.14159265 / 180 : next() % 360 * 3.14159265 / 180;
-				double tilt = chance(70) ? 1.0 : (next() % 100) / 100.0;
-				state.lx = (SHORT)(sin(angle) * tilt * 32767);
-				state.ly = (SHORT)(cos(angle) * tilt * 32767);
-			}
-			if (chance(25)) state.rx = (SHORT)((int)(next() % 65535) - 32767);
-			if (chance(10)) state.ry = (SHORT)((int)(next() % 65535) - 32767);
-			for (int i = 0; i < 8; i++)
-				if (chance(i == 0 ? 30 : i >= 6 ? 20 : 12)) state.analog[i] = i >= 6 && chance(50) ? (BYTE)(next() % 256) : 255;
-			if (chance(4)) state.buttons |= (WORD)(1 << (next() % 4));
-			if (chance(3)) state.buttons |= 0x40 << (next() % 2);
-			if (all && chance(4)) state.buttons |= 0x10;
-			if (all && chance(2)) state.buttons |= 0x20;
-		}
-	}
-	pad.buttons |= state.buttons;
-	for (int i = 0; i < 8; i++) pad.analog[i] |= state.analog[i];
-	if (state.lx || state.ly) pad.lx = state.lx, pad.ly = state.ly;
-	if (state.rx || state.ry) pad.rx = state.rx, pad.ry = state.ry;
-}
+#ifdef JET2_TESTS
+#include "input.inc"
+#else
+static void Scripted(XPad &) {}
+static void Monkey(XPad &) {}
+#endif
 
 extern "C" {
 
@@ -420,61 +361,12 @@ static void Record(const XPad & pad) {
 	}
 }
 
-// JSRF_PADREC=file: the first pad's whole state (buttons, the analog buttons and triggers, the sticks' exact values)
-// each time it changes after play begins, a line "seconds-since-play buttons a0..a7 lx ly rx ry". JSRF_PADPLAY=file
-// replays one: at each read the pad is the last state recorded at or before that time of play, so a run at any update
-// rate gets the same input as the one recorded (tools/capture.py).
-static double PlaySeconds() {
-	double start = HostTestTime("p0");
-	return start > 1e29 ? -1 : HostGameSeconds() - start;
-}
-
-static void PadRecord(const XPad & pad) {
-	static const char * path = getenv("JSRF_PADREC");
-	static FILE * file = path ? fopen(path, "w") : nullptr;
-	static XPad last;
-	static bool any;
-	double t = PlaySeconds();
-	if (!file || t < 0 || (any && !memcmp(&pad, &last, sizeof pad))) return;
-	any = true;
-	last = pad;
-	fprintf(file, "%.6f %u", t, pad.buttons);
-	for (int i = 0; i < 8; i++) fprintf(file, " %u", pad.analog[i]);
-	fprintf(file, " %d %d %d %d\n", pad.lx, pad.ly, pad.rx, pad.ry);
-	fflush(file);
-}
-
-static void PadPlay(XPad & pad) {
-	struct Entry { double t; XPad pad; };
-	static const char * path = getenv("JSRF_PADPLAY");
-	static Entry * entries;
-	static size_t count, at;
-	static bool loaded;
-	if (!path) return;
-	if (!loaded) {
-		loaded = true;
-		if (FILE * file = fopen(path, "r")) {
-			size_t room = 0;
-			Entry e = {};
-			unsigned b, a[8];
-			int lx, ly, rx, ry;
-			while (fscanf(file, "%lf %u %u %u %u %u %u %u %u %u %d %d %d %d", &e.t, &b, &a[0], &a[1], &a[2], &a[3], &a[4],
-			              &a[5], &a[6], &a[7], &lx, &ly, &rx, &ry) == 14) {
-				e.pad.buttons = (WORD)b;
-				for (int i = 0; i < 8; i++) e.pad.analog[i] = (BYTE)a[i];
-				e.pad.lx = (SHORT)lx, e.pad.ly = (SHORT)ly, e.pad.rx = (SHORT)rx, e.pad.ry = (SHORT)ry;
-				if (count == room) entries = (Entry *)realloc(entries, (room = room ? room * 2 : 1024) * sizeof *entries);
-				entries[count++] = e;
-			}
-			fclose(file);
-			HostLog("padplay: %u states from %s", (unsigned)count, path);
-		}
-	}
-	double t = PlaySeconds();
-	if (t < 0 || !count || t + 1e-6 < entries[0].t) return;
-	while (at + 1 < count && entries[at + 1].t <= t + 1e-6) at++;
-	pad = entries[at].pad;
-}
+#ifdef JET2_TESTS
+#include "pads.inc"
+#else
+static void PadRecord(const XPad &) {}
+static void PadPlay(XPad &) {}
+#endif
 
 // Next song: N on the keyboard or the first pad's right stick click (whatever the controls also give that button). A
 // press counts once, and the stream manager takes it at its next update (HostMusicSkip,

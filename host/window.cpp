@@ -46,7 +46,7 @@ void HostMouseMoved(int x, int y) {
 	InterlockedExchangeAdd(&s_mouseY, y);
 }
 
-// The background mode, for tests (JSRF_BACKGROUND=1, set by tools/test.py and the other tools that run the game): the
+// The background mode, for tests (JSRF_BACKGROUND=1): the
 // window opens behind the others, never over the whole screen whatever the settings say, and is never made the active
 // one, not even by a click on it, so a test never takes the keyboard, the mouse or a pad from the person at the machine, and never hides or holds their pointer. The game
 // plays only the test's own presses (JSRF_INPUT and the like).
@@ -54,7 +54,7 @@ bool HostBackground() {
 	static const bool on = getenv("JSRF_BACKGROUND") && atoi(getenv("JSRF_BACKGROUND"));
 	return on;
 }
-// jsrf.ini beside the executable, or the file JSRF_INI names (a test's own settings, tools/test.py).
+// jsrf.ini beside the executable, or the file JSRF_INI names (a test's own settings).
 const char * HostIniPath();
 static const char * IniPath() { return HostIniPath(); }
 const char * HostIniPath() {

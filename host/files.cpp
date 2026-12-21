@@ -67,7 +67,7 @@ static std::string ItalianFile(const char * rest) {
 	return rest;
 }
 
-// The save folder: JSRF_SAVE, a test's own (tools/test.py, tools/flow.py), else save beside the executable.
+// The save folder: JSRF_SAVE, a test's own, else save beside the executable.
 static const std::wstring & SaveFolder() {
 	static std::wstring folder = [] {
 		const char * own = getenv("JSRF_SAVE");

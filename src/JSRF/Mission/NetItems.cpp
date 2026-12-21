@@ -7,7 +7,7 @@ tells the server what became of its own (host/netwire.h's Item), and does to its
 - a mine this player laid is laid in the others' games too, where it goes off under their own player as any mine;
 - a bomb or a mine of this player's that went off at another player goes off at that player in their game, wherever
   they are by then, and the game's own rules say what it does to them (nothing to one who is down or invincible). A
-  bot (tools/netbots.cpp) has no body to hit: a bomb goes off when it is close one, and the bot is told.
+  bot has no body to hit: a bomb goes off when it is close one, and the bot is told.
 
 And what an admin of the world does to the players of a stage, any stage (netwire.h's ITEM_ADMIN, the server's own to
 send): pickups thrown out from a place as an enemy's are, a bomb at a player, a mine, a knock down, the versus items'
@@ -89,24 +89,11 @@ void NetItemGone(CProjectile * projectile) {
 		if (one == projectile) one = NULL;
 }
 
-// JSRF_TEST_ITEMS=n (a test): the player joins any race, and in it lays a mine and throws a bomb ahead by turns, every n ticks
-extern "C" int  HostNetEvent(int * mission, float * left, int * racers, int * me);
-extern "C" void HostNetEventJoin(void);
-void ThrowProjectile(D3DVECTOR * position, D3DVECTOR * direction, int target, int kind);
-static void Test(CPlayer * me) {
-	static const char * every = getenv("JSRF_TEST_ITEMS");
-	static int tick, turn;
-	if (every == NULL) return;
-	int mission, racers, in;
-	float left;
-	int phase = HostNetEvent(&mission, &left, &racers, &in);
-	if (phase == 1 && in < 0) HostNetEventJoin();
-	if (phase != 4 || !NetDoorsOnTrack() || ++tick % atoi(every) != 0) return;
-	float angle = me->angleY * 3.14159265f / 32768.0f;
-	D3DVECTOR from = { me->position.x, me->position.y + 8.0f, me->position.z }, ahead = { sinf(angle), 0.0f, cosf(angle) };
-	HostLog("items: the test %s at %.0f %.0f %.0f", turn & 1 ? "throws a bomb" : "lays a mine", from.x, from.y, from.z);
-	ThrowProjectile(&from, &ahead, -1, turn++ & 1 ? 2 : 0);
-}
+#ifdef JET2_TESTS
+#include "items.inc"
+#else
+static void Test(CPlayer *) {}
+#endif
 
 // Another player's game said its boost dash hit this game's player. The player's own search for what touched them
 // (CPlayer::FindPriorityContact) is told so once, and answers as it does for a boosting player met in a versus game:

@@ -178,67 +178,14 @@ static void LastMinute(BOOL on, float left) {
 	shown = on;
 }
 
-// JSRF_TEST_RACE=n (a test): the player is put past the next section of the track every n ticks, so that the laps go by
-static void TestRun(CPlayer * me) {
-	static const char * every = getenv("JSRF_TEST_RACE");
-	static int tick;
-	RacePath * path = g_RacePathManager.paths;
-	if (every == NULL || path == NULL || ++tick % atoi(every) != 0) return;
-	int count = (int)path->lapLength_MAYBE, next = me->racePathMember->section;
-	// through the middle of the next section's gate (the four corners the mission's file has for it: a section's own
-	// position is at the gate's foot, which may be far under the floor), from just before it to just past it on the way
-	// to the gate after
-	CMission * running = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
-	if (running == NULL || running->layout->racePathLists.count == 0) return;
-	RacePathSource * source = (RacePathSource *)running->layout->racePathLists.offset.p;
-	if ((int)source->count != count) return;
-	D3DVECTOR a, b;
-	for (int i = 0; i < 2; i++) {
-		const RaceSectionSource & gate = source->sections[(next + i) % count];
-		D3DVECTOR & middle = i ? b : a;
-		middle.x = (gate.p0.x + gate.p1.x + gate.p2.x + gate.p3.x) * 0.25f;
-		middle.y = (gate.p0.y + gate.p1.y + gate.p2.y + gate.p3.y) * 0.25f;
-		middle.z = (gate.p0.z + gate.p1.z + gate.p2.z + gate.p3.z) * 0.25f;
-	}
-	float dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, length = sqrtf(dx * dx + dy * dy + dz * dz);
-	if (length < 1.0f) return;
-	float step = 8.0f / length;
-	float at[3] = { a.x + dx * step, a.y + dy * step, a.z + dz * step };
-	D3DVECTOR was = { a.x - dx * step, a.y - dy * step, a.z - dz * step };
-	HostLog("race: the test goes through section %d of %d (lap %d), from %.0f %.0f %.0f where the player was at %.0f %.0f %.0f", next, count,
-	        me->racePathMember->lap, was.x, was.y, was.z, me->position.x, me->position.y, me->position.z);
-	HostPlayerPlace(at, (int)me->angleY);
-	me->lastPosition = was;
-}
-
-// JSRF_TEST_RACER=1 (a test): the player is the game's own racer, the one the versus race over this track puts beside too
-// few players, on the route its mission has for it. With JSRF_NET_RACE=file (host/online.cpp) that makes the runs that the
-// bots of the online world race (tools/races.py)
-static void TestRacer(CMission * running, CPlayerInput * input, CPlayer * me) {
-	static const char * on = getenv("JSRF_TEST_RACER");
-	if (on == NULL || input == NULL || running->layout->playerPaths.count == 0) return;
-	// One who has gone nowhere for two seconds is stuck (the racer of the Bottom point of Sewage Facility misses a jump
-	// and skates at the stairs after it for ever): a hop up and towards the track's next gate
-	static D3DVECTOR held;
-	static int still;
-	float mx = me->position.x - held.x, my = me->position.y - held.y, mz = me->position.z - held.z;
-	if (mx * mx + my * my + mz * mz > 15.0f * 15.0f) held = me->position, still = 0;
-	else if (++still >= 120 && running->layout->racePathLists.count > 0) {
-		still = 0;
-		RacePathSource * source = (RacePathSource *)running->layout->racePathLists.offset.p;
-		const RaceSectionSource & gate = source->sections[me->racePathMember->section % source->count];
-		float dx = (gate.p0.x + gate.p1.x + gate.p2.x + gate.p3.x) * 0.25f - me->position.x, dz = (gate.p0.z + gate.p1.z + gate.p2.z + gate.p3.z) * 0.25f - me->position.z;
-		float length = sqrtf(dx * dx + dz * dz), step = length > 1.0f ? 12.0f / length : 0.0f;
-		float at[3] = { me->position.x + dx * step, me->position.y + 14.0f, me->position.z + dz * step };
-		HostLog("race: the racer is stuck at %.0f %.0f %.0f: a hop", me->position.x, me->position.y, me->position.z);
-		HostPlayerPlace(at, (int)me->angleY);
-	}
-	if (input->state == 4) return;
-	input->playerMember->path = running->layout->playerPaths.offset.p;
-	input->state = 4;
-	input->StartMemberState(input->playerMember);
-	HostLog("race: the game's own racer skates");
-}
+#ifdef JET2_TESTS
+#include "race.inc"
+#else
+static void TestRun(CPlayer *) {}
+static void TestRacer(CMission *, CPlayerInput *, CPlayer *) {}
+static BOOL TestLine(CPlayer *, int) { return FALSE; }
+static void TestJoin(int, int) {}
+#endif
 
 // A Tagger's Tag, each tick of it in its stage: nobody is held; everyone begins with no cans, and one who was tagged
 // is told so by the count the server keeps (the game's own of a hit: the voice, the flash, and no harm)
@@ -269,12 +216,7 @@ static void TagTick(CPlayer * me, int phase, float left, UINT mission, int at, i
 		if (phase < COUNT) spread = FALSE;
 		if (arrived || (phase == COUNT && !spread)) {
 			if (phase == COUNT) spread = TRUE;
-			// JSRF_TEST_TAG_LINE=d (a test, to every game of it alike): in a line from the door, each d behind the next one's back
-			static const char * line = getenv("JSRF_TEST_TAG_LINE");
-			if (arrived && line != NULL) {
-				float to[3] = { me->position.x, me->position.y + 2.0f, me->position.z + (float)atof(line) * (float)index };
-				HostPlayerPlace(to, 0);
-				HostLog("tag: this player stands %d in the line", index);
+			if (arrived && TestLine(me, index)) {
 			} else if (arrived || NetGhostNear(&me->position, 6.0f, FALSE) >= 0) {
 				int turn = index * 65536 / (racers > 2 ? racers : 2);
 				float radius = 5.0f + 1.5f * (float)racers, angle = (float)turn * 3.14159265f / 32768.0f;
@@ -333,10 +275,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 	static BOOL held;
 	BOOL down = input != NULL && (g_inputs[0].heldButtonMask & 0x2000) != 0;
 	if (down && !held && phase == GATHER) HostNetEventJoin();
-	// JSRF_TEST_JOIN=1 (a test): this player joins every event as it gathers
-	static const char * joins = getenv("JSRF_TEST_JOIN");
-	static double joined;
-	if (joins != NULL && phase == GATHER && mine < 0 && HostGameSeconds() - joined > 1.0) joined = HostGameSeconds(), HostNetEventJoin();
+	TestJoin(phase, mine);
 	held = down;
 
 	if (s_back.placing && mission == s_back.mission) {
@@ -562,9 +501,6 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 			}
 		}
 		me->rank = HostNetEventRank(path->lap, path->section, gate);
-		// JSRF_TEST_PLACE=n (a test): the place the HUD shows
-		static const char * place = getenv("JSRF_TEST_PLACE");
-		if (place != NULL) me->rank = atoi(place);
 		me->lap = path->lap < HostNetEventLaps() ? (path->lap < 0 ? 0 : path->lap) : HostNetEventLaps() - 1;
 	}
 	return -1;

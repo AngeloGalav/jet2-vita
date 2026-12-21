@@ -1,7 +1,7 @@
-// Line coverage, for tests (tools/tour.py): which lines of the game's own source a run carried out.
+// Line coverage, for tests: which lines of the game's own source a run carried out.
 //
 // JSRF_COVER=file names the points: the address of the first instruction of every line of the game's units, as the
-// executable's line records give them (tools/tour.py reads them from the .pdb). As the process starts, each point's
+// executable's line records give them. As the process starts, each point's
 // first byte becomes a breakpoint (int3). The first time the game reaches one, the trap lands in the handler below,
 // which puts the instruction's byte back, marks the point and lets the game go on, as if nothing had stopped it; the
 // point never traps again. A run so pays one trap per line it reaches, once, whatever it does after: a few seconds over
@@ -132,7 +132,7 @@ static struct CoverStarter { CoverStarter() { Start(); } } s_starter;
 #include <stdlib.h>
 #include <string.h>
 // On a Mac the game is built for it instead (build.py --cover, clang's -fprofile-instr-generate, jsrf_cover): its
-// counters go to LLVM_PROFILE_FILE, which tools/tour.py names in continuous mode (%c), so a run that crashes keeps
+// counters go to LLVM_PROFILE_FILE, which a test names in continuous mode (%c), so a run that crashes keeps
 // them too, and there is nothing to write; otherwise they are written as the game ends.
 extern "C" int __llvm_profile_write_file(void);
 void HostCoverWrite() {

@@ -9466,7 +9466,7 @@ void CMission::RunCmds() {
 	runListenerCmds((Cmd *)layout->listenerCmds.offset.p, layout->listenerCmds.count);
 	runNonblockingCmdsWithWait();
 	// port: a test's JSRF_BLOCKING=N starts the mission's blocking command N the first time the mission is free to,
-	// whatever its conditions: a mission's ending or its scenes without playing to them (tools/test.py --env). The
+	// whatever its conditions: a mission's ending or its scenes without playing to them (a test). The
 	// mission's blocking commands are logged then, to choose from.
 	static int s_forcedBlocking = getenv("JSRF_BLOCKING") ? atoi(getenv("JSRF_BLOCKING")) : -1;
 	static bool s_listed;

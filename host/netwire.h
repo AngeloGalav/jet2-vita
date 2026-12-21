@@ -1,5 +1,5 @@
 #pragma once
-// The online world's packets: what the game (host/online.cpp) and the world's server (server/server.cpp) say to each
+// The online world's packets: what the game (host/online.cpp) and the world's server say to each
 // other, and how they are sealed. Both compile this file, the game on Windows and the server on Linux or Windows.
 //
 // Every packet is a header and a body. The header is the packet's kind, the protocol's number and the session it

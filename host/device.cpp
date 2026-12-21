@@ -671,11 +671,11 @@ static void ReportFrameEnd(gpu::Texture * texture) {
 	        g_options.logic);
 	fprintf(s_report, "in play (the HUD keeps to the edges): %s\n", s_menu ? "no, 2D stays 4:3" : "yes");
 	{
-		// where the first player is: tools/test.py --at puts a test there
+		// where the first player is
 		float f[5];
 		int i[5];
 		if (HostPlayerState(f, i))
-			fprintf(s_report, "player %.2f %.2f %.2f angle %d (tools/test.py --at %.2f,%.2f,%.2f,%d)\n", f[0], f[1], f[2], i[1],
+			fprintf(s_report, "player %.2f %.2f %.2f angle %d (at %.2f,%.2f,%.2f,%d)\n", f[0], f[1], f[2], i[1],
 			        f[0], f[1], f[2], i[1]);
 	}
 	fprintf(s_report, "\n-- the last lines logged\n");
@@ -691,7 +691,7 @@ double HostTestTime(const char * text);
 
 // JSRF_CAPTURE="p1,p4": every frame drawn from the first time of the game's clock to the second (as JSRF_EXIT's) goes
 // to capture.bin: the width and height (two 32-bit words), then each frame's BGRA pixels, top row first. With
-// JSRF_FAST every tick is drawn, so a capture at 240 Hz has 240 frames a second (tools/capture.py makes a video).
+// a fast run every tick is drawn, so a capture at 240 Hz has 240 frames a second.
 static void Capture(gpu::Texture * texture) {
 	static const char * range = getenv("JSRF_CAPTURE");
 	static FILE * file;
@@ -828,19 +828,20 @@ static UINT OutputHeight() { UINT w, h; OutputSize(w, h); return h; }
 // The window's buffers to the output size, after the resolution or fullscreen changed.
 static void ResizeSwapBuffers() { g_gpu->Resize(OutputWidth(), OutputHeight()); }
 
-// ---- testing (tools/test.py) ----------------------------------------------------------------------------------------
+// ---- testing ----------------------------------------------------------------------------------------
 // The game's clock: its ticks so far over the tick rate. Scripted input, screenshots and the exit go by it, so a test
 // does the same at any speed, and a load the game waits through does not move its presses.
-// JSRF_FAST=1: no frame waits for its time, and the game runs as fast as the machine does.
 // JSRF_EXIT=s: the game exits at s seconds of its clock (or s after play begins, as "p5"; "m5": after the Load Game
 // menu came up).
 static unsigned long s_ticks;
 static bool s_ticked;   // HostSkipDraw counted this frame's tick (the port's ActMan); without it Present does
 static double s_playStart = -1;   // the game's clock when play first began (HostPlaying), -1 before
-static bool s_fast = getenv("JSRF_FAST") && atoi(getenv("JSRF_FAST"));
-// JSRF_FAST=N above 1: N times the real speed, the frames paced as at the real one (tools/tour.py runs many games at once,
-// and as fast as each can go they fight over the graphics card: eight did a frame a second between them)
-static const int s_fastTimes = getenv("JSRF_FAST") ? atoi(getenv("JSRF_FAST")) : 0;
+#ifdef JET2_TESTS
+#include "speed.inc"
+#else
+static bool s_fast;
+static const int s_fastTimes = 0;
+#endif
 
 double HostGameSeconds() { return s_ticks / (double)g_options.logic; }
 unsigned long HostTicks() { return s_ticks; }   // the ticks of the game's logic so far (host/inputlog.cpp)
@@ -924,24 +925,12 @@ extern "C" int HostPlayerPlace(const float * at, int angleY);
 extern "C" void HostGraphicsChange(int item, int direction);   // host/window.cpp
 void HostCrashTest(const char * how);
 static void TestFrame() {
-	// JSRF_CANS=n: the first player starts play with n cans, once (kept topped up, the HUD's can popped up at each refill)
-	static const int cans = getenv("JSRF_CANS") ? atoi(getenv("JSRF_CANS")) : 0;
-	static bool cansGiven;
-	if (cans && !cansGiven && !s_menu) cansGiven = HostPlayerCans(cans) != 0;
 	// JSRF_CRASH=how: the game crashes as that once play begins (host/log.cpp HostCrashTest)
 	static const char * crashHow = getenv("JSRF_CRASH");
 	if (crashHow && s_playStart >= 0 && HostGameSeconds() > s_playStart + 1) HostCrashTest(crashHow);
-	// JSRF_AT=x,y,z,angle: the first player put there once play begins (a report's "player" line, tools/test.py --at)
-	static const char * at = getenv("JSRF_AT");
-	static bool placed;
-	// "@time" after it (a test): not when play first begins but at that time of the game's clock (as JSRF_INPUT's), for
-	// a game begun after another in the same run
-	if (at && !placed && s_playStart >= 0 && (!strchr(at, '@') || HostGameSeconds() >= HostTestTime(strchr(at, '@') + 1))) {
-		float f[3] = {};
-		int angle = 0;
-		sscanf(at, "%f,%f,%f,%d", &f[0], &f[1], &f[2], &angle);
-		placed = HostPlayerPlace(f, angle) != 0;
-	}
+#ifdef JET2_TESTS
+#include "frame.inc"
+#endif
 	if (s_playStart < 0 && !s_menu) {
 		// at the end of a 60 Hz frame, so that a test's times are on the same ticks at every update rate
 		unsigned long per = g_options.logic / 60;

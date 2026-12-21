@@ -104,7 +104,7 @@ def checkout(source, folder):
 def llvm():
     def make(folder):
         top = f'LLVM-{LLVM}-macOS-ARM64'
-        # (what the build and tools/tour.py run, of some 10 GB. Not its libc++ headers: the SDK's say which macOS has what)
+        # (what the build runs, of some 10 GB. Not its libc++ headers: the SDK's say which macOS has what)
         programs = ['clang', 'clang++', f'clang-{LLVM.split(".")[0]}', 'lld', 'ld64.lld', 'llvm-objcopy', 'llvm-nm', 'llvm-cxxfilt',
                     'llvm-undname', 'llvm-profdata', 'llvm-cov']
         path = archive(f'https://github.com/llvm/llvm-project/releases/download/llvmorg-{LLVM}/{top}.tar.xz', LLVM_SHA256)

@@ -1599,7 +1599,7 @@ unsigned __stdcall MixerThread(void *) {
 		if (set) set("Pro Audio", &task);
 	}
 #endif
-	// JSRF_MUTE=1 (tools/test.py): no device, as without one; the mixer still runs at its pace, for the output asked for
+	// JSRF_MUTE=1 (a test): no device, as without one; the mixer still runs at its pace, for the output asked for
 	bool muted = getenv("JSRF_MUTE") && atoi(getenv("JSRF_MUTE"));
 	if (!muted && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
 		HostLog("sound: no device (%s)", SDL_GetError());

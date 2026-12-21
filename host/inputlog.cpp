@@ -11,12 +11,7 @@
 // not): a segment, numbered from boot, and the ticks since it began. A load ends in such a change, so whatever it took,
 // the presses after it land on the same ticks of the game's logic.
 //
-// JSRF_REPLAY=file plays one back (tools/replay.py sets it up): the pads and their plugging come from the file, the
-// real pads and keyboard are ignored; each segment's flow state and each checkpoint are checked against the game's own,
-// and the first that differs is logged ("replay: diverged ...").
-// JSRF_REPLAY_HANDOVER=tick: at that tick of the game the replay ends and the real pads and keyboard play on, at the
-// real pace if it ran fast: a player put back where they were, with all that had happened in the mission (tools/replay.py
-// --handover).
+// A test's build plays one back: the pads and their plugging come from the file, the real pads and keyboard are ignored.
 //
 // Format, a line each, text:
 //   JET2 INPUT LOG 2 ("JET2PC INPUT LOG" before 0.5.2)
@@ -156,63 +151,11 @@ static std::vector<std::pair<Key, DWORD>> s_masks;
 static std::vector<WhereEntry> s_wheres;
 static size_t s_padAt[4], s_maskAt, s_whereAt;
 
-static void LoadReplay(const char * path) {
-	FILE * f = fopen(path, "r");
-	if (!f) { HostLog("replay: cannot open %s", path); return; }
-	s_replaying = true;
-	static char line[1 << 16];
-	bool started = false;
-	while (fgets(line, sizeof line, f)) {
-		size_t len = strlen(line);
-		if (len && line[len - 1] != '\n' && !feof(f)) {   // a long "file" line: skipped to its end
-			int c;
-			while ((c = fgetc(f)) != EOF && c != '\n') {}
-			continue;
-		}
-		if (!started) {
-			if (!strncmp(line, "JET2PC INPUT LOG", 16) && atoi(line + 17) < 2) {
-				HostLog("replay: %s is a version 1 log, timed by tick from boot: not replayed", path);
-				fclose(f);
-				s_replaying = false;
-				return;
-			}
-			started = !strncmp(line, "start", 5);
-			continue;
-		}
-		unsigned long tick, seg, rel;
-		if (line[0] == 's') {
-			int flow;
-			if (sscanf(line + 1, "%lu %lu %d", &tick, &seg, &flow) == 3) {
-				if (s_flows.size() <= seg) s_flows.resize(seg + 1, -3);
-				s_flows[seg] = flow;
-			}
-		} else if (line[0] == 'p') {
-			unsigned port, b, a[8];
-			int lx, ly, rx, ry;
-			if (sscanf(line + 1, "%lu %lu %lu %u %u %u %u %u %u %u %u %u %u %d %d %d %d", &tick, &seg, &rel, &port, &b, &a[0],
-			           &a[1], &a[2], &a[3], &a[4], &a[5], &a[6], &a[7], &lx, &ly, &rx, &ry) != 17 || port > 3) continue;
-			PadEntry e = { (Key)seg << 32 | rel };
-			e.pad.buttons = (WORD)b;
-			for (int i = 0; i < 8; i++) e.pad.analog[i] = (BYTE)a[i];
-			e.pad.lx = (SHORT)lx, e.pad.ly = (SHORT)ly, e.pad.rx = (SHORT)rx, e.pad.ry = (SHORT)ry;
-			s_pads[port].push_back(e);
-		} else if (line[0] == 'm') {
-			unsigned mask;
-			if (sscanf(line + 1, "%lu %lu %lu %u", &tick, &seg, &rel, &mask) == 4) s_masks.push_back({ (Key)seg << 32 | rel, (DWORD)mask });
-		} else if (line[0] == 'c') {
-			double seconds, wall;
-			int play, ch, mi, chr, angle;
-			float x, y, z;
-			if (sscanf(line + 1, "%lu %lu %lu %lf %lf %d %d %d %d %f %f %f %d", &tick, &seg, &rel, &seconds, &wall, &play, &ch, &mi,
-			           &chr, &x, &y, &z, &angle) == 13 && play)
-				s_wheres.push_back({ (Key)seg << 32 | rel, x, y, z, angle });
-		}
-	}
-	fclose(f);
-	HostLog("replay: %s, %u segments, %u/%u/%u/%u pad states, %u checkpoints", path, (unsigned)s_flows.size(),
-	        (unsigned)s_pads[0].size(), (unsigned)s_pads[1].size(), (unsigned)s_pads[2].size(), (unsigned)s_pads[3].size(),
-	        (unsigned)s_wheres.size());
-}
+#ifdef JET2_TESTS
+#include "replay.inc"
+#else
+static void LoadReplay(const char *) {}
+#endif
 
 // ---- recording ---------------------------------------------------------------------------------------------------------
 static LARGE_INTEGER s_frequency, s_wallStart;
@@ -237,7 +180,7 @@ bool InputLogCopy(const char * session, FILE * out, size_t most) {
 	fclose(in);
 	std::string name;
 	for (size_t i = path.find_last_of(L"\\/") + 1; i < path.size(); i++) name += (char)path[i];
-	fprintf(out, "RECORDING %s %zu bytes (the run's input recording: tools/replay.py plays this log)\n", name.c_str(), all.size());
+	fprintf(out, "RECORDING %s %zu bytes (the run's input recording)\n", name.c_str(), all.size());
 	size_t header = all.find("\nstart\n");
 	header = header == std::string::npos ? 0 : header + 7;
 	if (all.size() <= most || all.size() - header <= most / 2) {
@@ -318,7 +261,9 @@ static struct InputLogInit {
 	InputLogInit() {
 		QueryPerformanceFrequency(&s_frequency);
 		QueryPerformanceCounter(&s_wallStart);
+#ifdef JET2_TESTS
 		if (const char * replay = getenv("JSRF_REPLAY")) { LoadReplay(replay); return; }
+#endif
 		const char * env = getenv("JSRF_INPUTLOG");
 		if (!env || atoi(env) != 0) StartLog();
 	}

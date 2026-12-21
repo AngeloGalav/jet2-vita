@@ -1,4 +1,4 @@
-// The build that checks every index into a table (build.py --bounds, tools/bounds.py): clang puts a call here in front
+// The build that checks every index into a table (build.py --bounds): clang puts a call here in front
 // of each that is past the table's end, and the game goes on with the read as it is. Each place and index is said once,
 // to the file JSRF_BOUNDS names (several games may share it) or to the standard error. Nothing in the other builds.
 #ifdef JET2_BOUNDS

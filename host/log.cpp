@@ -140,8 +140,7 @@ void HostRecentLog(FILE * out) {
 static const char ENDED[] = "ended: ";
 
 // A crash's log carries the run's input recording (host/inputlog.cpp: the build, the settings, the saves as they were
-// and every press), so that the one file a player sends is enough to play the run again (tools/replay.py takes the
-// log). Report appends it as the game crashes; the log of a run that was cut short with no report gets it from the
+// and every press), so that the one file a player sends is enough to play the run again. Report appends it as the game crashes; the log of a run that was cut short with no report gets it from the
 // next start (OpenLog). Past RECORDING_MOST bytes the oldest presses are left out.
 static const size_t RECORDING_MOST = 6u << 20;
 static const char RECORDING[] = "RECORDING ";
@@ -700,7 +699,7 @@ extern "C" void HostLogStack(const char * why) {
 	Walk(context);
 }
 
-// JSRF_CRASH=av|overrun|stack|abort|param|purecall|throw|fastfail (a test, tools/test.py --env): ends the game as that, to see what the
+// JSRF_CRASH=av|overrun|stack|abort|param|purecall|throw|fastfail (a test): ends the game as that, to see what the
 // report of a crash has of it
 static int Recurse(int n) {
 	volatile char pad[4096];

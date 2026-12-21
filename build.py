@@ -421,14 +421,16 @@ CLANG_FLAGS = [
     '-Wno-implicit-function-declaration', '-Wno-int-conversion', '-w']
 # --cover and --bounds (off Windows): the game's units with something more of clang's in them, in objects of their own,
 # linked to Jet2_cover or Jet2_bounds beside Jet2; the host's units are the same as the normal build's. VARIANT is
-# '-cover', '-bounds' or nothing.
+# '-cover', '-bounds', '-tests' or nothing.
 #   cover   line coverage
 #   bounds  a check of every index into a table, which says each that is past the table's end (host/bounds.cpp).
 #           On the Xbox such a read met whatever Jet2's table was followed by; here that is
 #           wherever the linker put it, another place in every build
+#   tests   the test switches (tests/, not in the public repository), as Jet2_tests on any system
 VARIANT = ''
 VARIANT_FLAGS = {'': [], '-cover': ['-fprofile-instr-generate', '-fcoverage-mapping'],
-                 '-bounds': ['-fsanitize=array-bounds', '-fno-sanitize-trap=all']}
+                 '-bounds': ['-fsanitize=array-bounds', '-fno-sanitize-trap=all'],
+                 '-tests': ['-DJET2_TESTS', f'-I{PORT / "tests"}']}
 OUT = BUILD / 'wide'   # the objects, the host's and what the link leaves
 XDK64 = OUT / 'xdk64'
 EXE = 'Jet2.exe'
@@ -663,7 +665,7 @@ def link_posix(env, target, objs):
     out.mkdir(parents=True, exist_ok=True)
     clang = [compiler(target, 'clang++'), *target_flags(target), '-stdlib=libc++']
     common = [*clang, '-c', '-g', '-O2', '-fPIC', '-std=c++20', '-fms-extensions', '-fdeclspec', '-ffp-contract=off', '-w',
-              '-ferror-limit=40', *([f'-DJET2_{VARIANT[1:].upper()}'] if VARIANT else []), '-DNOMINMAX', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"',
+              '-ferror-limit=40', *([f'-DJET2_{VARIANT[1:].upper()}', f'-I{PORT / "tests"}'] if VARIANT else []), '-DNOMINMAX', f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"',
               *online_defines('-D'), *arm64_includes(target), f'-I{HOST / "posix"}', f'-I{HOST}',
               *([f'-I{sdl3.macos() / "include"}', f'-I{fetch.spirv_cross() / "include"}'] if target == DARWIN else []),
               *([f'-I{ANDROID_WORK / "sdl/include"}'] if target == ANDROID else [])]
@@ -952,6 +954,7 @@ def main():
     parser.add_argument('--xdk', help='the XDK 4361 installation, copied to .local/xdk the first time')
     parser.add_argument('--target', choices=sorted(SYSROOTS), help='build for another system, with clang (on a Mac, the Mac itself unless told)')
     parser.add_argument('--cover', action='store_true', help='not for Windows: Jet2_cover, the game with line coverage (LLVM_PROFILE_FILE)')
+    parser.add_argument('--tests', action='store_true', help='Jet2_tests, the game with the switches of its tests (needs tests/)')
     parser.add_argument('--bounds', action='store_true', help='not for Windows: Jet2_bounds, the game saying each index past the end of a table')
     parser.add_argument('--exe', help='link the game to this name in the repository root (Jet2_music.exe, on a Mac Jet2_music) and build nothing else: a test build beside a Jet2 that is running')
     args = parser.parse_args()
@@ -961,11 +964,15 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     if args.exe:
         EXE = args.exe
-    if args.cover and args.bounds:
-        sys.exit('--cover or --bounds, one at a time')
+    if args.cover + args.bounds + args.tests > 1:
+        sys.exit('--cover, --bounds or --tests, one at a time')
+    if args.tests and not (PORT / 'tests').is_dir():
+        sys.exit('tests/ is not in the public repository')
     if (args.cover or args.bounds) and not args.target:
         sys.exit('--cover and --bounds are clang\'s, for the other systems (on Windows host/cover.cpp measures Jet2.exe as it is)')
-    VARIANT = '-cover' if args.cover else '-bounds' if args.bounds else ''
+    VARIANT = '-cover' if args.cover else '-bounds' if args.bounds else '-tests' if args.tests else ''
+    if args.tests and not args.target and EXE == 'Jet2.exe':
+        EXE = 'Jet2_tests.exe'
     if args.bounds:
         SHADOW = BUILD / 'src-bounds'   # (its declarations are changed: size_externs)
     if args.xdk:
@@ -997,14 +1004,14 @@ def main():
     headers = max([p.stat().st_mtime for p in HOST.glob('*.h')] + [(PORT / 'VERSION').stat().st_mtime])   # (the version is compiled in)
     host_includes = [f'/I{VULKAN_HEADERS}', f'/I{DXC / "inc"}', f'/I{sdl3.windows() / "include"}',
                      f'/DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *online_defines()]
-    host_out = OUT
+    host_out = OUT / f'host{VARIANT}' if VARIANT else OUT
     host_out.mkdir(parents=True, exist_ok=True)
 
     def host_unit(src):
         obj = host_out / (src.stem + '.obj')
         if not obj.exists() or obj.stat().st_mtime < max(src.stat().st_mtime, headers, (PORT / 'build.py').stat().st_mtime):
             common = [tool('clang-cl'), '/nologo', '/c', '/Z7', '/O2', '/MT', '/EHsc', '/std:c++20', '/W0', '/clang:-ffp-contract=off',
-                      '/DWIN32_LEAN_AND_MEAN', '/DNOMINMAX', '/D_CRT_SECURE_NO_WARNINGS', *host_includes]
+                      '/DWIN32_LEAN_AND_MEAN', '/DNOMINMAX', '/D_CRT_SECURE_NO_WARNINGS', *(['/DJET2_TESTS', f'/I{PORT / "tests"}'] if args.tests else []), *host_includes]
             r = run(env, [*common, f'/Fo{obj}', str(src)])
             if r.returncode:
                 obj.unlink(missing_ok=True)

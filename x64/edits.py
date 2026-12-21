@@ -673,7 +673,7 @@ EDITS = {
 # a PC needs (a thing the Xbox, with one core and its own addresses, never ran into).
 HOOKS = {
     # The port's test hook, host/start.cpp: with JSRF_AUTO=1 the event scenes end at once and the text boxes that a
-    # press moves on are moved on, as if A were pressed each tick (tools/test.py). The scenes also end when start is held
+    # press moves on are moved on, as if A were pressed each tick. The scenes also end when start is held
     # (HostSkipEvent: hold to skip).
     'JSRF/Input/PadHost.hpp': [('extern int g_controllerReconnected_MAYBE;',
                                 'extern int g_controllerReconnected_MAYBE;\nextern "C" int HostAutoSkip(void);\nextern "C" int HostSkipEvent(int startHeld);\n'

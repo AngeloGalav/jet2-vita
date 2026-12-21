@@ -250,7 +250,7 @@ static void FillPose(Motion * pose, const NetGhostState & state) {
 	}
 }
 
-// The pose of one who sent none (a bot that stands, tools/netbots.cpp --crowd): the character's own dance, the one of a
+// The pose of one who sent none (a bot that stands): the character's own dance, the one of a
 // player who has stood a long time (state 3, animation 0xDA), round and round at its 30 frames a second, each from its
 // own frame. FALSE if the character has none
 static BOOL DancePose(ProgressMesh * meshes, Motion * pose, Motion * dance, int i) {
@@ -497,16 +497,9 @@ static void TagTick(int i, Ghost & g, int target) {
 		g.tagOwed = 0.0f;
 		return;
 	}
-	static const char * test = getenv("JSRF_TEST_TAG");   // (a test: a third of every back is sprayed each so many ticks)
-	static int ticks;
-	if (test && ++ticks >= atoi(test)) ticks = 0, tag->stamina = tag->stamina > tag->maxStamina / 3.0f ? tag->stamina - tag->maxStamina / 3.0f : 0.0f;
-	static const char * spray = getenv("JSRF_TEST_TAGSPRAY");   // (a test: this player is put behind each back, to spray it)
-	if (spray) {
-		CPlayer * me = PlayerOfState(eACTID_SOMEPLAYERSTATE_MIN);
-		float turn = g.state.angles[1] * 3.14159265f / 32768.0f, back = (float)atof(spray);
-		float at[3] = { g.state.position[0] - sinf(turn) * back, g.state.position[1], g.state.position[2] - cosf(turn) * back };
-		if (me != NULL) HostPlayerPlace(at, g.state.angles[1]);
-	}
+#ifdef JET2_TESTS
+#include "backs.inc"
+#endif
 	g.player->PlaceBackTag();
 	float sprayed = g.tagSeen - tag->stamina;
 	if (sprayed > 0.0f) g.tagOwed += sprayed, g.tagQuiet = now;

@@ -73,7 +73,7 @@ Samples of an animation at a fractional frame are fine: the model code interpola
 - Never edit: `Jet2Decomp/`, `x64/edits.py`, `build.py`, `src/JSRF/Core/TickRate.*`, any `.hpp`, anything under `host/`
   (another session is working there), `docs/`.
 - No git commands that change anything (no commit, stash, checkout, reset, add). Do not run the game or
-  `tools/test.py`. Do not delete files.
+  the test tools. Do not delete files.
 - Other passes are converting other families at the same time in the same tree. Their files may fail to compile while
   they work; that is not yours to fix.
 - Comments: plain sentences like the code around them, saying what the line is for at the tick rate. No banners, no

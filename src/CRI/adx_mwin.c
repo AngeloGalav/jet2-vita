@@ -133,7 +133,7 @@ void __stdcall adxm_safe_proc(void)
 // Port: the servers run in the lock's critical section. On the Xbox's one core this thread outranked the game's, and
 // the game's took prio_lock while it held the lock, so the two never ran at once: a stream was never torn down while
 // its decoder ran. On several cores they did, and ADXSJD_Destroy (ADXB_Destroy clears the decoder before the lock)
-// met ADXSJD_ExecServer reading the cleared decoder, a crash now and then in long play (tools/tour.py's monkey 4,72).
+// met ADXSJD_ExecServer reading the cleared decoder, a crash now and then in long play.
 void __stdcall AdxmVsyncProc(void)
 {
 	while (adxm_vsync_loop == 0) {

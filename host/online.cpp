@@ -1,4 +1,4 @@
-// Online: the world every player shares, kept by one server (server/server.cpp) that every game connects to.
+// Online: the world every player shares, kept by one server that every game connects to.
 //
 // Online on the title connects to the server (jsrf.ini's server=, else the game's own), with the name the player
 // gave, and the game begins as a loaded game does: character select, then the stage with the most players in it, or
@@ -469,31 +469,14 @@ void WorldReset() {
 }
 
 // ---- packets ----
-// JSRF_NET_BAD=LAG,JITTER,LOSS (a test): this game as far from the server as a player of the world may be. Each packet
-// either way is held LAG/2 milliseconds and up to JITTER/2 more (so that some come before others sent earlier), and
-// LOSS in a hundred are lost
+// The packets a test holds back or loses, as a far player's are
 struct Held { double due; bool out; std::vector<uint8_t> bytes; sockaddr_in from; };
 std::deque<Held> s_held;
-bool BadNet(double * lag, double * jitter, double * loss) {
-	static const char * bad = getenv("JSRF_NET_BAD");
-	static double l, j, o;
-	static bool read = bad && sscanf(bad, "%lf,%lf,%lf", &l, &j, &o) >= 1;
-	*lag = l / 2000, *jitter = j / 2000, *loss = o / 100;
-	return read;
-}
-// Whether a packet is held (or lost) by JSRF_NET_BAD
-bool Holds(bool out, const uint8_t * packet, size_t size, const sockaddr_in & from) {
-	double lag, jitter, loss;
-	if (!BadNet(&lag, &jitter, &loss)) return false;
-	static std::mt19937 random{ 12345 };
-	if (std::uniform_real_distribution<double>(0, 1)(random) < loss) return true;
-	double due = Now() + lag + std::uniform_real_distribution<double>(0, jitter)(random);
-	Held held{ due, out, std::vector<uint8_t>(packet, packet + size), from };
-	auto at = s_held.end();
-	while (at != s_held.begin() && (at - 1)->due > due) --at;
-	s_held.insert(at, held);
-	return true;
-}
+#ifdef JET2_TESTS
+#include "badnet.inc"
+#else
+bool Holds(bool, const uint8_t *, size_t, const sockaddr_in &) { return false; }
+#endif
 
 void SendNow(const uint8_t * packet, size_t size) {
 	if (s_socket != INVALID_SOCKET) sendto(s_socket, (const char *)packet, (int)size, 0, (const sockaddr *)&s_server, sizeof s_server);
@@ -501,7 +484,7 @@ void SendNow(const uint8_t * packet, size_t size) {
 void SendRaw(const uint8_t * packet, size_t size) {
 	if (!Holds(true, packet, size, s_server)) SendNow(packet, size);
 }
-// A packet from the socket, or one of those JSRF_NET_BAD held that is due: its size, or -1 when there is none
+// A packet from the socket, or one of those a test held that is due: its size, or -1 when there is none
 int ReceiveRaw(uint8_t * packet, size_t room, sockaddr_in & from) {
 	for (;;) {
 		if (!s_held.empty() && s_held.front().due <= Now()) {
@@ -1704,21 +1687,17 @@ bool HostNetModel(int ghost, int character, const std::vector<uint8_t> ** dat, c
 	return true;
 }
 
-// ---- tests (tools/nettest.py) ----
-double HostNetTestSpray(void) {
-	const char * value = getenv("JSRF_NET_SPRAY");
-	return value ? atof(value) : -1;
-}
-int HostNetTestTag(int size) {
-	const char * value = getenv("JSRF_NET_TAGS");
-	int tags[SIZES] = { -1, -1, -1, -1, -1 };
-	if (value) sscanf(value, "%d,%d,%d,%d,%d", &tags[0], &tags[1], &tags[2], &tags[3], &tags[4]);
-	return size >= 0 && size < SIZES ? tags[size] : -1;
-}
-int HostNetTestCustom(void) { return getenv("JSRF_NET_CUSTOM") != nullptr; }
+// ---- tests ----
+#ifdef JET2_TESTS
+#include "spray.inc"
+#else
+double HostNetTestSpray(void) { return -1; }
+int HostNetTestTag(int) { return -1; }
+int HostNetTestCustom(void) { return 0; }
+#endif
 
 // ---- the chat (host/window.cpp gives it the keys; src/JSRF/Event/ActMan.cpp draws it) ----
-// On the pause screen: how many are in the world, the bots (tools/netbots.cpp) told apart
+// On the pause screen: how many are in the world, the bots told apart
 int HostNetCode(char * text, int size) {
 	if (!Connected()) return 0;
 	int bots = (int)s_roster.bots.size(), players = std::max(s_players - bots, 1);   // (the list may be a moment behind: this player is there)
@@ -1980,15 +1959,11 @@ void HostNetEventRun(int lap, int section, unsigned time) {
 	s_eventLap = lap < 0 ? 0 : lap, s_eventSection = section < 0 ? 0 : section, s_eventTime = time;
 }
 
-// JSRF_NET_SAY="20:/race" (a test): said at that time of the game's clock
-static void TestSay(void) {
-	static const char * say = getenv("JSRF_NET_SAY");   // (several: "20:/race;24:/bet 50")
-	if (!say || !strchr(say, ':') || HostGameSeconds() < atof(say)) return;
-	const char * text = strchr(say, ':') + 1, * end = strchr(text, ';');
-	std::string line = end ? std::string(text, end) : std::string(text);
-	if (!Teleport(line)) s_said.push_back({ ++s_lineNumber, line });
-	say = end ? end + 1 : nullptr;
-}
+#ifdef JET2_TESTS
+#include "say.inc"
+#else
+static void TestSay(void) {}
+#endif
 
 // The announcement that is up, if any: its text and how solid it is (it comes and goes in half a second)
 extern "C" int HostNetAnnounce(char * text, int size, float * alpha) {

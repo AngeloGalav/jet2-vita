@@ -55,7 +55,7 @@ extern "C" int  HostGangPick(int gang, int size);
 extern "C" void HostNetGraffitiMine(int gang, const NetGraffitiChoice * choice, const void * const * pictures);
 extern "C" int  HostNetGraffitiOf(int owner, NetGraffitiChoice * choice);
 extern "C" int  HostNetGraffitiPicture(int size, unsigned __int64 hash, void * out);
-extern "C" double HostNetTestSpray(void);                                       // tests (tools/nettest.py --spray)
+extern "C" double HostNetTestSpray(void);                                       // tests
 extern "C" int  HostNetTestTag(int size);
 extern "C" int  HostNetTestCustom(void);
 extern "C" int  HostModGraffiti(int size, void * out);                          // host/textures.cpp: a picture in mods/graffiti
@@ -320,113 +320,11 @@ static void Painters() {
 	}
 }
 
-// A test's player (tools/nettest.py --spray): held at the place a mark is sprayed from, facing it, with cans to spray
-// it with. Every `seconds` at the next mark that is not this player's, until its presses of the spray button have made
-// it theirs; or (0) at the mark another player sprayed last. Only marks about as high as the player began are used: the
-// others are of rails and roofs, and a player held there falls for good. Each player begins at another mark, so that
-// they are not put into each other.
-static UINT s_testTag, s_testMark, s_testWait, s_testSprayed;
-static int  s_testNext = -1;      // the mark to go on at, counted over the stage's that are used
-static float s_testHeight;
-enum { TEST_REACH = 5 };
-static void TestSpray(int me) {
-	double seconds = HostNetTestSpray();
-	if (seconds < 0) return;
-	CPlayerInput * input = (CPlayerInput *)g_lpActMan->GetAction(eACTID_SOMEPLAYERSTATE_MIN);
-	CPlayer * player = input ? (CPlayer *)g_lpActMan->GetAction(input->childActID) : NULL;
-	if (player == NULL) return;
-	CSysTagManagerChild * tag = s_testTag ? g_lpTagManager.FindTag(s_testTag) : NULL;
-	if (seconds > 0 && tag != NULL && (tag->frontTagState >> s_testMark * 3 & 7) == 0) {
-		HostLog("test: sprayed mark %d of tag %d", s_testMark, NetGraffitiKey(tag->stageID, tag->tagIndex));
-		tag = NULL;
-		s_testTag = 0;
-		s_testSprayed++;
-		s_testWait = (UINT)(seconds * 60.0);
-	}
-	if (seconds > 0 && tag == NULL) {
-		if (s_testWait > 0) {
-			s_testWait--;
-			return;
-		}
-		if (s_testNext < 0) {
-			s_testNext = me / (GANG_BITS + 1) * 5;
-			s_testHeight = player->position.y;
-		}
-		int n = 0, best = -1;   // the first from s_testNext on, or else the first of all
-		CSysTagManagerChild * found = NULL;
-		for (CSysTagManagerChild * t = g_lpTagManager.getTagList(); t != NULL; t = t->next) {
-			if (t->excludeFromTagProgress || !t->active || t->type == 5 || NetGraffitiKey(t->stageID, t->tagIndex) < 0) continue;
-			for (UINT i = 0; i < t->GMarkCnt && i < MARKS; i++) {
-				if (fabs(t->marks[i].cameraPosition.y - s_testHeight) > TEST_REACH) continue;
-				n++;
-				if ((t->frontTagState >> i * 3 & 7) == 0) continue;
-				if (best >= s_testNext || (best >= 0 && n - 1 < s_testNext)) continue;
-				best = n - 1;
-				found = t;
-				s_testMark = i;
-			}
-		}
-		if (found == NULL) {
-			int tags = 0;
-			for (CSysTagManagerChild * t = g_lpTagManager.getTagList(); t != NULL; t = t->next) tags++;
-			HostScreen("spray none tags=%d marks=%d height=%d sprayed=%u", tags, n, (int)s_testHeight, s_testSprayed);
-			// (the player began far above every mark, as in Shibuya Terminal: the height most marks are at instead)
-			float best = s_testHeight;
-			int most = 0;
-			for (CSysTagManagerChild * a = g_lpTagManager.getTagList(); a != NULL && n == 0; a = a->next) {
-				if (a->excludeFromTagProgress || !a->active || a->type == 5 || a->GMarkCnt == 0) continue;
-				int count = 0;
-				for (CSysTagManagerChild * b = g_lpTagManager.getTagList(); b != NULL; b = b->next)
-					if (!b->excludeFromTagProgress && b->active && b->type != 5 && b->GMarkCnt != 0 && fabs(b->marks[0].cameraPosition.y - a->marks[0].cameraPosition.y) <= TEST_REACH) count++;
-				if (count > most) most = count, best = a->marks[0].cameraPosition.y;
-			}
-			s_testHeight = best;
-			return;
-		}
-		tag = found;
-		s_testNext = best + 1;
-		s_testTag = tag->id;
-		HostLog("test: at mark %d of tag %d, number %d of %d (height %.1f, the player began at %.1f), which has state %d", s_testMark,
-			NetGraffitiKey(tag->stageID, tag->tagIndex), best, n, tag->marks[s_testMark].cameraPosition.y, s_testHeight, tag->frontTagState >> s_testMark * 3 & 7);
-	}
-	if (seconds == 0 && tag == NULL) {   // a watcher who came after the spraying: the first mark that is another's
-		for (CSysTagManagerChild * t = g_lpTagManager.getTagList(); t != NULL && tag == NULL; t = t->next) {
-			int key = t->excludeFromTagProgress || t->type == 5 ? -1 : NetGraffitiKey(t->stageID, t->tagIndex);
-			for (UINT i = 0; key >= 0 && i < t->GMarkCnt && i < MARKS; i++)
-				if (s_applied[key][i] != 0 && s_applied[key][i] != me) {
-					tag = t;
-					s_testTag = t->id;
-					s_testMark = i;
-					break;
-				}
-		}
-	}
-	if (tag == NULL) {
-		HostScreen("spray sprayed=%u", s_testSprayed);
-		return;
-	}
-	// (a flow's screens: the mark the player is at, and for another's whether its pictures are all here)
-	int key = NetGraffitiKey(tag->stageID, tag->tagIndex);
-	int painter = key >= 0 ? PainterOf(s_applied[key][s_testMark]) : -1;
-	HostScreen("spray at tag=%d mark=%u size=%u sprayed=%u%s", key, s_testMark, (UINT)tag->type, s_testSprayed, painter >= 0 && s_painters[painter].whole ? " whole" : "");
-	TagMark & mark = tag->marks[s_testMark];
-	player->position = mark.cameraPosition;
-	player->lastPosition = mark.cameraPosition;
-	// JSRF_NET_SPRAYED (a flow, which presses nothing by the clock): the mark is the player's after a second there, as
-	// if sprayed, with its paint whole
-	static UINT s_held;
-	s_held = seconds > 0 ? s_held + 1 : 0;
-	if (s_held > 60 && getenv("JSRF_NET_SPRAYED")) {
-		s_held = 0;
-		tag->frontTagState &= ~(7 << s_testMark * 3);
-		tag->backTagState2_MAYBE = tag->frontTagState;
-		mark.paintFade = 1.5f;
-	}
-	player->speedForwards = 0.0f;
-	player->cans = 30;
-	player->angleY = (UINT)(int)(atan2(mark.position.x - mark.cameraPosition.x, mark.position.z - mark.cameraPosition.z) * (32768.0 / 3.14159265358979));
-	player->someAngleXZ = (int)player->angleY;
-}
+#ifdef JET2_TESTS
+#include "sprayer.inc"
+#else
+static void TestSpray(int) {}
+#endif
 
 void NetGraffitiTick() {
 	if (!g_tick60) return;
@@ -487,10 +385,12 @@ void NetGraffitiTick() {
 				tag->marks[i].paintFade = 0.0f;
 				CEffectManager * effects = (CEffectManager *)g_lpActMan->GetAction(eACTID_EFFECTMANAGER);
 				if (effects != NULL) effects->CreateEffect(0xC, &tag->marks[i].position, NULL);
+#ifdef JET2_TESTS
 				if (HostNetTestSpray() == 0) {   // (a test's watcher goes there)
 					s_testTag = tag->id;
 					s_testMark = i;
 				}
+#endif
 				HostLog("painter %d sprayed mark %d of tag %d", owner[i], i, key);
 			}
 		}
