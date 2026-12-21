@@ -66,8 +66,9 @@ static void NoteLowest(void * p, SIZE_T bytes) {
 	}
 }
 
-// VirtualAlloc, above 4 GB when Windows chooses the address.
-extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD protect) {
+// VirtualAlloc, above 4 GB when Windows chooses the address. (Not noted: the heap's own is noted once its lock is let
+// go, as the log's first line allocates.)
+static void * AllocHigh(void * address, SIZE_T bytes, DWORD type, DWORD protect) {
 	if (!address) {
 		MEM_ADDRESS_REQUIREMENTS where = {};
 		// anywhere above 4 GB, from the top of the address space down: the game's pointers are whole, with nothing assumed
@@ -78,11 +79,13 @@ extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD p
 		parameter.Pointer = &where;
 		typedef void * (WINAPI * VirtualAlloc2Type)(HANDLE, void *, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER *, ULONG);
 		static VirtualAlloc2Type allocate = (VirtualAlloc2Type)GetProcAddress(GetModuleHandleA("kernelbase.dll"), "VirtualAlloc2");
-		void * got = allocate(GetCurrentProcess(), nullptr, bytes, type | MEM_TOP_DOWN, protect, &parameter, 1);
-		NoteLowest(got, bytes);
-		return got;
+		return allocate(GetCurrentProcess(), nullptr, bytes, type | MEM_TOP_DOWN, protect, &parameter, 1);
 	}
-	void * got = VirtualAlloc(address, bytes, type, protect);
+	return VirtualAlloc(address, bytes, type, protect);
+}
+
+extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD protect) {
+	void * got = AllocHigh(address, bytes, type, protect);
 	NoteLowest(got, bytes);
 	return got;
 }
@@ -107,8 +110,9 @@ extern "C" void * HostLowHeapAlloc(SIZE_T bytes, void ** heap) {
 			}
 		}
 		AcquireSRWLockExclusive(&s_heapLock);
+		void * base = nullptr;
 		if (s_heapCount == count) {
-			void * base = count < HEAPS ? HostLowAlloc(nullptr, HEAP_BYTES, MEM_RESERVE, PAGE_READWRITE) : nullptr;
+			base = count < HEAPS ? AllocHigh(nullptr, HEAP_BYTES, MEM_RESERVE, PAGE_READWRITE) : nullptr;
 			void * made = base ? RtlCreateHeap(0, base, HEAP_BYTES, 1 << 16, nullptr, nullptr) : nullptr;
 			if (!made) {
 				if (base) VirtualFree(base, 0, MEM_RELEASE);
@@ -119,6 +123,8 @@ extern "C" void * HostLowHeapAlloc(SIZE_T bytes, void ** heap) {
 			s_heapCount = count + 1;
 		}
 		ReleaseSRWLockExclusive(&s_heapLock);
+		// (logged with the lock let go: the log opened by it allocates, and so comes here again)
+		if (base) NoteLowest(base, HEAP_BYTES);
 	}
 }
 
