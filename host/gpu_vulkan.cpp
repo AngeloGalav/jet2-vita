@@ -176,6 +176,7 @@ class Vulkan : public Device {
 	bool wireframe = false, anisotropy = false;
 	bool pushes = true;      // VK_KHR_push_descriptor; some phones' drivers have none, and a draw's are in a set (DescriptorSet)
 	bool blocks4x4 = true;   // the GPU reads BC textures; many of the phones' do not, and are given them decoded (CreateTexture)
+	uint32_t instanceVersion = 0;
 	bool dynamicRendering = true;   // Vulkan 1.3's or VK_KHR_dynamic_rendering; without it, render passes (Render)
 	std::unordered_map<uint32_t, VkRenderPass> renderPasses;   // by PipelineKey's targets
 	std::map<std::pair<VkImageView, VkImageView>, VkFramebuffer> framebuffers;   // by the colour's and the depth's attachment
@@ -288,7 +289,7 @@ class Vulkan : public Device {
 			return Fail("Vulkan 1.1 is needed");
 		VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
 		app.pApplicationName = "Jet2";
-		app.apiVersion = std::min<uint32_t>(version, VK_API_VERSION_1_3);
+		app.apiVersion = instanceVersion = std::min<uint32_t>(version, VK_API_VERSION_1_3);
 		// those a surface of SDL's window needs: VK_KHR_surface and the one of the system's windows
 		Uint32 needed = 0;
 		const char * const * names = SDL_Vulkan_GetInstanceExtensions(&needed);
@@ -376,7 +377,7 @@ class Vulkan : public Device {
 		vkGetPhysicalDeviceFeatures(physical, &available);
 		// dynamic rendering: Vulkan 1.3's, else VK_KHR_dynamic_rendering's, else render passes (a test of them: JSRF_NODYNAMIC)
 		static const bool passes = getenv("JSRF_NODYNAMIC") && atoi(getenv("JSRF_NODYNAMIC"));
-		bool core13 = properties.apiVersion >= VK_API_VERSION_1_3 && version >= VK_API_VERSION_1_3;
+		bool core13 = properties.apiVersion >= VK_API_VERSION_1_3 && instanceVersion >= VK_API_VERSION_1_3;
 		bool dynamicExtension = !core13 && HasExtension(physical, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
 		VkPhysicalDeviceVulkan13Features available13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
 		VkPhysicalDeviceDynamicRenderingFeaturesKHR availableDynamic = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR };
