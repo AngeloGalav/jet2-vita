@@ -283,11 +283,11 @@ def x64_rewrite(rel, text, edits, fixes={}):
 
 def online_defines(prefix='/D'):
     """The defines of the online world's server (host/online.cpp), from .local/online.txt's server= and serverkey=
-    lines: every build has them, and none is made without the file. prefix: /D for cl and clang-cl, -D for clang (link_posix)."""
+    lines. A build without the file has no server of its own. prefix: /D for cl and clang-cl, -D for clang (link_posix)."""
     path = PORT / '.local' / 'online.txt'
     if not path.exists():
-        sys.exit('.local/online.txt is missing (server= and serverkey= of the online world): every build is online')
-    lines = dict(l.strip().split('=', 1) for l in path.read_text().splitlines() if '=' in l)
+        print('no .local/online.txt (server= and serverkey=): Online shows only when jsrf.ini names a server')
+    lines = dict(l.strip().split('=', 1) for l in (path.read_text().splitlines() if path.exists() else []) if '=' in l)
     # (and discord=, the game's Application ID in Discord, for host/discord.cpp: without one a build has no presence there)
     return [f'{prefix}MOTHER_SERVER="{lines.get("server", "")}"', f'{prefix}MOTHER_KEY="{lines.get("serverkey", "")}"',
             f'{prefix}DISCORD_APP="{lines.get("discord", "")}"']
@@ -422,9 +422,9 @@ CLANG_FLAGS = [
 # --cover and --bounds (off Windows): the game's units with something more of clang's in them, in objects of their own,
 # linked to Jet2_cover or Jet2_bounds beside Jet2; the host's units are the same as the normal build's. VARIANT is
 # '-cover', '-bounds' or nothing.
-#   cover   line coverage (tools/tour.py)
-#   bounds  a check of every index into a table, which says each that is past the table's end (host/bounds.cpp,
-#           tools/bounds.py). On the Xbox such a read met whatever Jet2's table was followed by; here that is
+#   cover   line coverage
+#   bounds  a check of every index into a table, which says each that is past the table's end (host/bounds.cpp).
+#           On the Xbox such a read met whatever Jet2's table was followed by; here that is
 #           wherever the linker put it, another place in every build
 VARIANT = ''
 VARIANT_FLAGS = {'': [], '-cover': ['-fprofile-instr-generate', '-fcoverage-mapping'],
@@ -951,8 +951,8 @@ def main():
     parser = argparse.ArgumentParser(description='Builds Jet2.exe (the game) and launcher.exe in the repository root, beside game, as in a release; on a Mac, Jet2 and launcher.')
     parser.add_argument('--xdk', help='the XDK 4361 installation, copied to .local/xdk the first time')
     parser.add_argument('--target', choices=sorted(SYSROOTS), help='build for another system, with clang (on a Mac, the Mac itself unless told)')
-    parser.add_argument('--cover', action='store_true', help='not for Windows: Jet2_cover, the game with line coverage for tools/tour.py (LLVM_PROFILE_FILE)')
-    parser.add_argument('--bounds', action='store_true', help='not for Windows: Jet2_bounds, the game saying each index past the end of a table, for tools/bounds.py')
+    parser.add_argument('--cover', action='store_true', help='not for Windows: Jet2_cover, the game with line coverage (LLVM_PROFILE_FILE)')
+    parser.add_argument('--bounds', action='store_true', help='not for Windows: Jet2_bounds, the game saying each index past the end of a table')
     parser.add_argument('--exe', help='link the game to this name in the repository root (Jet2_music.exe, on a Mac Jet2_music) and build nothing else: a test build beside a Jet2 that is running')
     args = parser.parse_args()
     if MAC and not args.target:
@@ -1083,13 +1083,13 @@ def main():
                   '/entry:mainCRTStartup', '/manifest:embed', str(sdl3.WINDOWS / 'SDL3.lib')])
     if r.returncode:
         sys.exit(r.stdout[-3000:] + r.stderr[-3000:])
-    # jet2-server.exe: the online world's server (server/server.cpp), here to test with (tools/nettest.py --roam); on
-    # Linux, server/setup.sh builds it from the same files
-    (BUILD / 'server').mkdir(exist_ok=True)
-    r = run(env, [tool('clang-cl'), '-fuse-ld=lld', '/nologo', '/O2', '/MT', '/EHsc', '/W0', '/std:c++20', f'/Fo{BUILD / "server"}\\', f'/Fe{PORT / "jet2-server.exe"}',
-                  str(PORT / 'server/server.cpp'), str(HOST / 'monocypher.cpp')])
-    if r.returncode:
-        sys.exit(r.stdout[-3000:] + r.stderr[-3000:])
+    # jet2-server.exe: the online world's server, for those who have its source (it is not public)
+    if (PORT / 'server/server.cpp').exists():
+        (BUILD / 'server').mkdir(exist_ok=True)
+        r = run(env, [tool('clang-cl'), '-fuse-ld=lld', '/nologo', '/O2', '/MT', '/EHsc', '/W0', '/std:c++20', f'/Fo{BUILD / "server"}\\', f'/Fe{PORT / "jet2-server.exe"}',
+                      str(PORT / 'server/server.cpp'), str(HOST / 'monocypher.cpp')])
+        if r.returncode:
+            sys.exit(r.stdout[-3000:] + r.stderr[-3000:])
     # the pads (host/pads.cpp), loaded beside both programs
     shutil.copy2(sdl3.WINDOWS / 'SDL3.dll', PORT / 'SDL3.dll')
     # Vulkan's runtime HLSL compiler (Microsoft's DXC, HLSL to SPIR-V), loaded beside Jet2.exe
