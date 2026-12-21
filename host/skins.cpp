@@ -118,7 +118,7 @@ Mod ModOf(int character) {
 			double model = (double)skin::ModelBytes(is.data, is.size) / std::max<size_t>(skin::ModelBytes(was.data, was.size), 1);
 			if (same && model > 0.96 && model < 1.04) m = MOD_REPAINT;
 		}
-		HostLog("skins: %s is a mod's %s", skin::NAME[character], m == MOD_REPAINT ? "repaint, seen online" : "model, seen only here");
+		HostLog("skins: %s is a mod's %s", skin::NAME[character], m == MOD_REPAINT ? "repaint" : "model");
 	}
 	mod[character] = m + 1;
 	return m;
@@ -307,21 +307,30 @@ extern "C" void HostSkinOwner(int ghost) {
 }
 
 // Our custom model of a character, for online.cpp to send: the .dat, and the .bin when the mod has one
+// A model fits online if it passes the checker and keeps the disc character's skeleton and models. Only the .dat
+// is sent: the disc's .bin animates it.
+static bool ModelFits(int character, const uint8_t * data, size_t size, std::string * why) {
+	modelcheck::Models mine, disc;
+	if (!modelcheck::CheckDat(data, size, why, &mine)) return false;
+	Whole original(DatName(character), true);
+	if (!original.data || !modelcheck::CheckDat(original.data, original.size, nullptr, &disc)) {
+		*why = "the disc's model can't be read";
+		return false;
+	}
+	return modelcheck::Fits(mine, disc, why);
+}
+
 bool HostModelMine(int character, const std::vector<uint8_t> * files[2]) {
-	static std::vector<uint8_t> dat[CHARACTERS], bin[CHARACTERS];
+	static std::vector<uint8_t> dat[CHARACTERS];
 	static int state[CHARACTERS];   // 0 not looked at, 1 none, 2 ok
 	if (!wire::MODELS_ONLINE || character < 0 || character >= CHARACTERS) return false;
 	if (!state[character]) {
 		state[character] = 1;
-		std::string name = DatName(character), binName = name.substr(0, name.size() - 3) + "bin";
 		if (ModOf(character) == MOD_MODEL) {
-			Whole d(name), b(binName);
+			Whole d(DatName(character));
 			std::string why;
-			bool ok = d.data && modelcheck::CheckDat(d.data, d.size, &why);
-			if (ok && HostDiscFileModded(binName.c_str())) ok = b.data && modelcheck::CheckBin(b.data, b.size, &why);
-			if (ok) {
+			if (d.data && ModelFits(character, d.data, d.size, &why)) {
 				dat[character].assign(d.data, d.data + d.size);
-				if (HostDiscFileModded(binName.c_str())) bin[character].assign(b.data, b.data + b.size);
 				state[character] = 2;
 			} else {
 				HostLog("skins: %s's model can't be shown online: %s", skin::NAME[character], why.c_str());
@@ -330,7 +339,7 @@ bool HostModelMine(int character, const std::vector<uint8_t> * files[2]) {
 	}
 	if (state[character] != 2) return false;
 	files[0] = &dat[character];
-	files[1] = bin[character].empty() ? nullptr : &bin[character];
+	files[1] = nullptr;
 	return true;
 }
 
@@ -353,7 +362,7 @@ int HostSkinMine(int character, int kinds[MOST], uint64_t hashes[MOST], const ui
 // A downloaded model loads as character | k << 16 from cache/net/<k>, with its texture keys renamed so it never
 // shares textures with the disc's model.
 namespace {
-struct Variant { bool used; int character; uint64_t hash; double asked; };
+struct Variant { bool used, held; int character; uint64_t hash; double asked; };   // held: the game has it loaded
 Variant s_variant[256];
 
 bool WriteWhole(const std::wstring & path, const std::vector<uint8_t> & bytes) {
@@ -402,45 +411,109 @@ void ClearVariant(unsigned k) {
 }
 }   // namespace
 
-// The id another player's stand-in loads: their character, or a variant with their own model once it's here
-extern "C" UINT HostNetModelId(int ghost, int character) {
+// A model as a variant id for the game to load: character | k << 16, or the plain character if it's refused or there
+// is no room
+static UINT MakeVariant(int character, const std::vector<uint8_t> & dat, uint64_t hash) {
 	static bool cleared = [] { for (unsigned k = 1; k < 256; k++) ClearVariant(k); return true; }();
 	(void)cleared;
-	if (!wire::MODELS_ONLINE || character < 0 || character >= CHARACTERS) return (UINT)character;
-	const std::vector<uint8_t> * dat = nullptr, * bin = nullptr;
-	uint64_t hash = 0;
-	if (!HostNetModel(ghost, character, &dat, &bin, &hash)) return (UINT)character;
+	static std::vector<uint64_t> refused;
+	if (std::find(refused.begin(), refused.end(), hash) != refused.end()) return (UINT)character;
 	double now = HostSeconds();
-	unsigned free = 0;
 	for (unsigned k = 1; k < 256; k++) {
 		Variant & v = s_variant[k];
 		if (v.used && v.hash == hash && v.character == character) { v.asked = now; return (UINT)character | k << 16; }
+	}
+	// one the game never loaded and nobody asked for in a minute is dropped; at most 12 at once, for the texture slots
+	unsigned loaded = 0, free = 0;
+	for (unsigned k = 1; k < 256; k++) {
+		Variant & v = s_variant[k];
+		if (v.used && !v.held && now - v.asked > 60) ClearVariant(k);
+		loaded += v.used;
 		if (!v.used && !free) free = k;
 	}
-	if (!free)   // none free: one nobody asked for in five minutes
-		for (unsigned k = 1; k < 256 && !free; k++)
-			if (now - s_variant[k].asked > 300) ClearVariant(k), free = k;
-	if (!free) return (UINT)character;
-	std::vector<uint8_t> mine = *dat;
+	if (!free || loaded >= 12) return (UINT)character;
+	std::vector<uint8_t> mine = dat;
 	OwnKeys(mine, free);
 	std::string why;
-	if (!modelcheck::CheckDat(mine.data(), mine.size(), &why) || (bin && !modelcheck::CheckBin(bin->data(), bin->size(), &why))) {
+	if (!ModelFits(character, mine.data(), mine.size(), &why)) {
 		HostLog("skins: a player's model is refused: %s", why.c_str());
+		if (refused.size() > 1000) refused.clear();
+		refused.push_back(hash);
 		return (UINT)character;
 	}
 	std::wstring folder = HostNetFolder() + std::to_wstring(free);
 	CreateDirectoryW(folder.c_str(), nullptr);
 	ClearVariant(free);
-	if (!WriteWhole(folder + L"\\model.dat", mine) || (bin && !WriteWhole(folder + L"\\model.bin", *bin))) {
+	if (!WriteWhole(folder + L"\\model.dat", mine)) {
 		ClearVariant(free);
 		return (UINT)character;
 	}
-	s_variant[free] = { true, character, hash, now };
-	HostLog("skins: a player's own model of %s is here (%zu KB)", skin::NAME[character], (mine.size() + (bin ? bin->size() : 0)) / 1024);
+	s_variant[free] = { true, false, character, hash, now };
+	HostLog("skins: a player's own model of %s is here (%zu KB)", skin::NAME[character], mine.size() / 1024);
 	return (UINT)character | free << 16;
 }
 
-// The game freed a variant (src/JSRF/Player/NetGhost.cpp)
+// JSRF_MODEL_TEST=<folder>: every other player is shown in each .dat of the folder in turn, a second each
+static UINT TestModel(int character, const char * folder) {
+	static std::vector<std::wstring> files;
+	static size_t at = 0, refused = 0;
+	static double since = -1;
+	static bool listed = false;
+	if (!listed) {
+		listed = true;
+		std::wstring base = Widen(folder) + L"\\";
+		WIN32_FIND_DATAW found;
+		HANDLE find = FindFirstFileW((base + L"*.dat").c_str(), &found);
+		if (find != INVALID_HANDLE_VALUE) {
+			do files.push_back(base + found.cFileName); while (FindNextFileW(find, &found));
+			FindClose(find);
+		}
+		std::sort(files.begin(), files.end());
+		HostLog("model test: %zu files", files.size());
+	}
+	double now = HostSeconds();
+	if (since < 0) since = now;
+	if (now - since > 1.0 && at < files.size()) {
+		since = now;
+		if (++at == files.size()) HostScreen("modeltest done files=%zu refused=%zu", files.size(), refused);
+	}
+	if (at >= files.size()) return (UINT)character;
+	static std::vector<uint8_t> dat;
+	static size_t read = (size_t)-1;
+	if (read != at) {
+		read = at;
+		dat.clear();
+		HANDLE file = CreateFileW(files[at].c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+		if (file != INVALID_HANDLE_VALUE) {
+			dat.resize(GetFileSize(file, nullptr));
+			DWORD got = 0;
+			if (!ReadFile(file, dat.data(), (DWORD)dat.size(), &got, nullptr) || got != dat.size()) dat.clear();
+			CloseHandle(file);
+		}
+		HostLog("model test: %zu %ls", at, files[at].c_str());
+	}
+	UINT id = dat.empty() ? (UINT)character : MakeVariant(character, dat, 0x7E57000000000000ull + at);
+	static size_t counted = (size_t)-1;
+	if (!(id >> 16) && counted != at) counted = at, refused++;
+	return id;
+}
+
+// The id another player's stand-in loads: their character, or a variant with their own model once it's here
+extern "C" UINT HostNetModelId(int ghost, int character) {
+	if (character < 0 || character >= CHARACTERS) return (UINT)character;
+	if (const char * test = getenv("JSRF_MODEL_TEST")) return TestModel(character, test);
+	if (!wire::MODELS_ONLINE) return (UINT)character;
+	const std::vector<uint8_t> * dat = nullptr, * bin = nullptr;
+	uint64_t hash = 0;
+	if (!HostNetModel(ghost, character, &dat, &bin, &hash)) return (UINT)character;
+	return MakeVariant(character, *dat, hash);
+}
+
+// The game loads a variant, and later frees it (src/JSRF/Player/NetGhost.cpp)
+extern "C" void HostNetModelHeld(UINT id) {
+	unsigned k = id >> 16;
+	if (k && k < 256) s_variant[k].held = true;
+}
 extern "C" void HostNetModelFreed(UINT id) {
 	unsigned k = id >> 16;
 	if (k && k < 256) ClearVariant(k);

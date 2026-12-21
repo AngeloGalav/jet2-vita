@@ -1,7 +1,7 @@
 #pragma once
-// Checks a character's .dat and .bin before the game loads one that came from another player. The game's loaders
-// trust every offset, count and size in these files, so anything they would read out of bounds, write twice or
-// loop on is rejected here. Shared by the game and the server; no game headers.
+// Checks a character .dat from another player before the game loads it. The game's loaders trust every offset, count
+// and size in it, so anything they would read or write out of bounds, or loop on, is refused here. Shared by the game
+// and the server; no game headers.
 #include <stdint.h>
 #include <string.h>
 #include <algorithm>
@@ -10,7 +10,7 @@
 
 namespace modelcheck {
 
-const size_t MOST_DAT = 4u << 20, MOST_BIN = 2u << 20;
+const size_t MOST_DAT = 4u << 20;
 
 struct Region { size_t at, size; };
 
@@ -151,17 +151,18 @@ public:
 		}
 		if (unlinked) {
 			// UnlinkLastSibling takes the last of the first sibling list down the child chain: it must be the last node
-			if (count < 2 || m.child[count - 1] >= 0 || m.sibling[count - 1] >= 0) return Fail("model second mesh", r.at);
+			if (m.child[count - 1] >= 0 || m.sibling[count - 1] >= 0) return Fail("model second mesh", r.at);
 			int n = 0;
 			while (n >= 0 && m.sibling[n] < 0) n = m.child[n];
-			if (n < 0) return Fail("model second mesh", r.at);
-			while (m.sibling[n] >= 0) n = m.sibling[n];
-			if ((uint32_t)n != count - 1) return Fail("model second mesh", r.at);
+			if (n >= 0)
+				while (m.sibling[n] >= 0) n = m.sibling[n];
+			if (count > 1 && (uint32_t)n != count - 1) return Fail("model second mesh", r.at);   // (one node: nothing unlinked)
 		}
 		m.matrices = unlinked ? count - 1 : count;
 		if (m.matrices > 21) return Fail("model too many bones", r.at);
 		if (section == 7 && (count < 2 || m.child[0] < 0)) return Fail("cloth model", r.at);
-		uint32_t partsTotal = 0, materialsTotal = 0, skinVertices = 0, skinIndices = 0;
+		uint32_t partsTotal = 0, skinVertices = 0, skinIndices = 0;
+		std::vector<size_t> distinct;   // CollectTextures makes a handle per material address
 		int skinKind = -1;
 		for (uint32_t i = 0; i < count; i++) {
 			size_t node = base + (size_t)i * 0x80;
@@ -170,13 +171,13 @@ public:
 			// materials (CollectTextures, StoreMaterial)
 			if (!textures != !textureCount || textureCount > 32) return Fail("model materials", node);
 			if (textures && !within(textures, (size_t)textureCount * 0x14)) return Fail("model materials outside", node);
-			materialsTotal += textureCount;
+			for (uint32_t t = 0; t < (textures && !partCount ? 1 : textureCount); t++) distinct.push_back(textures + t * 0x14);
 			for (uint32_t t = 0; t < textureCount; t++) {
 				uint32_t spec = U32(base + textures + t * 0x14 + 4);
 				if ((spec & 0xFFFFFF) != 0xFFFFFF && (spec & 0xFFFFFF) != 0xFF0000 && ((spec >> 16) & 7) != 7 && ((spec >> 20) & 0xF) > 6)
 					return Fail("material blend", node);
 			}
-			if (!parts != !partCount || partCount > 64) return Fail("model parts", node);
+			if (!parts != !partCount || partCount > 1024) return Fail("model parts", node);
 			if (parts && !within(parts, (size_t)partCount * 0x20)) return Fail("model parts outside", node);
 			partsTotal += partCount;
 			if (section == 5 && i < m.matrices && !mesh) return Fail("skinned node without mesh", node);
@@ -184,7 +185,6 @@ public:
 				if (partCount) return Fail("parts without mesh", node);
 				continue;
 			}
-			if (!textures) return Fail("mesh without materials", node);
 			if (!within(mesh, 0x20)) return Fail("mesh outside", node);
 			size_t d = base + mesh;
 			uint32_t vertices = U32(d), vertexCount = U32(d + 4), flags = U32(d + 8), stride = U32(d + 0xC);
@@ -202,10 +202,10 @@ public:
 				if (U16(base + indices + 2 * k) >= vertexCount) return Fail("mesh index out of range", d);
 			for (uint32_t k = 0; k < partCount; k++) {
 				size_t part = base + parts + (size_t)k * 0x20;
-				uint32_t triangles = U32(part), first = U32(part + 4), texture = U32(part + 0x10), sphere = U32(part + 0x1C);
+				// (the material at +0x10 may be one the node lacks: CMGameGL gives that a spare slot)
+				uint32_t triangles = U32(part), first = U32(part + 4), sphere = U32(part + 0x1C);
 				uint64_t n = kind == 1 ? (uint64_t)triangles + 2 : (uint64_t)triangles * 3;
 				if (!triangles || (uint64_t)first + n > indexCount) return Fail("mesh part range", part);
-				if (texture >= textureCount) return Fail("mesh part material", part);
 				if (sphere && sphere != 0xFFFFFFFF && sphere != 0xCDCDCDCD && !within(sphere, 16)) return Fail("mesh part sphere", part);
 			}
 			if (section == 5 && i < m.matrices) {
@@ -214,9 +214,11 @@ public:
 				skinVertices += vertexCount, skinIndices += indexCount + 3;
 			}
 		}
-		if (partsTotal > 1024 || materialsTotal > 96) return Fail("model too big", r.at);
+		std::sort(distinct.begin(), distinct.end());
+		uint32_t materialsHere = (uint32_t)(std::unique(distinct.begin(), distinct.end()) - distinct.begin());
+		if (partsTotal > 4096 || materialsHere > 64) return Fail("model too big", r.at);
 		if (skinVertices > 65535 || skinIndices > 196605) return Fail("skinned model too big", r.at);
-		materials += materialsTotal;
+		materials += materialsHere;
 		return true;
 	}
 
@@ -226,10 +228,10 @@ public:
 	uint32_t materials = 0;
 };
 
-// A character .dat: ten sections (FileManager::ParsePlayerDat)
 // The models of a .dat, by section (1, 3, 5, 7) and entry, for comparing with the disc's
 struct Models { std::vector<Checker::Model> slot[8]; };
 
+// A character .dat: ten sections (FileManager::ParsePlayerDat)
 inline bool CheckDat(const uint8_t * data, size_t size, std::string * why = nullptr, Models * out = nullptr) {
 	Checker c(data, size);
 	auto done = [&](bool ok) { if (why) *why = c.error; return ok; };
@@ -255,7 +257,7 @@ inline bool CheckDat(const uint8_t * data, size_t size, std::string * why = null
 	auto & body = models.slot[1];
 	if (body.empty() || !body[0].present) return done(c.Fail("no body model", 0));
 	if (models.slot[3].empty() || !models.slot[3][0].present) return done(c.Fail("no section 3 model", 0));
-	for (int i = 1; i < 8; i += 2)
+	for (int i = 1; i <= 5; i += 2)   // (section 7 is cloth, drawn at its own bones)
 		for (auto & m : models.slot[i])
 			if (m.present && m.matrices > body[0].matrices) return done(c.Fail("model has more bones than the body", 0));
 	if (c.materials > 400) return done(c.Fail("too many materials", 0));
@@ -275,11 +277,9 @@ inline bool Fits(const Models & mine, const Models & disc, std::string * why = n
 	return true;
 }
 
-// A character .bin (FileManager::ParsePlayerBin)
-inline bool CheckBin(const uint8_t * data, size_t size, std::string * why = nullptr) {
-	Checker c(data, size);
-	if (why) *why = "not checked yet";
-	(void)c;
+// A character .bin is never taken: a model must fit the disc's (Fits)
+inline bool CheckBin(const uint8_t *, size_t, std::string * why = nullptr) {
+	if (why) *why = "a .bin isn't sent";
 	return false;
 }
 

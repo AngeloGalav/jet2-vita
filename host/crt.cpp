@@ -86,7 +86,7 @@ constexpr size_t LARGE = 256 * 1024;   // smaller ones come and go too often for
 // JSRF_GUARD=1, to find a write past the end of a block: every block has pages of its own and ends against a page
 // that is only reserved, so the write that runs off its end faults where it is made, not later in the heap's checks
 // (c0000374). Slow, and each block takes 64 KB of address space; the game's memory is above 4 GB, where there is room.
-extern "C" void * HostLowAlloc(void * address, size_t bytes, unsigned long type, unsigned long protect);   // host/lowmem.cpp
+extern "C" void * HostLowAllocQuiet(void * address, size_t bytes, unsigned long type, unsigned long protect);   // host/lowmem.cpp
 extern "C" __declspec(dllimport) int __stdcall VirtualFree(void * address, size_t bytes, unsigned long type);
 constexpr unsigned MARK_GUARD = 0x47366C41;
 static bool Guarding() {
@@ -97,9 +97,9 @@ static void * GuardAlloc(size_t bytes) {
 	constexpr size_t PAGE = 4096, FRONT = (sizeof(Header) + 15) & ~(size_t)15;
 	size_t body = (bytes + 15) & ~(size_t)15;   // the game's blocks are 16-aligned: a run past by less than the rounding is missed
 	size_t span = (FRONT + body + PAGE - 1) & ~(PAGE - 1);
-	char * raw = (char *)HostLowAlloc(nullptr, span + PAGE, 0x2000 /* MEM_RESERVE */, 0x01 /* PAGE_NOACCESS */);
+	char * raw = (char *)HostLowAllocQuiet(nullptr, span + PAGE, 0x2000 /* MEM_RESERVE */, 0x01 /* PAGE_NOACCESS */);
 	if (!raw) return nullptr;
-	if (!HostLowAlloc(raw, span, 0x1000 /* MEM_COMMIT */, 0x04 /* PAGE_READWRITE */)) return nullptr;
+	if (!HostLowAllocQuiet(raw, span, 0x1000 /* MEM_COMMIT */, 0x04 /* PAGE_READWRITE */)) return nullptr;
 	char * p = raw + span - body;
 	((Header *)p)[-1] = { nullptr, raw, bytes, MARK_GUARD };
 	return p;

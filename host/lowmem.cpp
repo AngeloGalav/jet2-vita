@@ -90,6 +90,11 @@ extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD p
 	return got;
 }
 
+// Not noted: JSRF_GUARD's blocks (host/crt.cpp), the log's own among them
+extern "C" void * HostLowAllocQuiet(void * address, SIZE_T bytes, DWORD type, DWORD protect) {
+	return AllocHigh(address, bytes, type, protect);
+}
+
 // The heap of the small blocks (host/crt.cpp): heaps of Windows' in address space reserved here, another when one is
 // full. Null when there is no room.
 namespace {

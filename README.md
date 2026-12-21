@@ -51,7 +51,7 @@ Put `.mp3`, `.flac` or `.wav` files in `mods/music`. **N** or a click of the rig
 
 ## Character mods
 
-Put character mods (from GameBanana or anywhere, zipped or not) in `mods/characters`: **Mods → Custom Characters** opens it. Everyone online sees repaints; new models only you see.
+Put character mods (from GameBanana or anywhere, zipped or not) in `mods/characters`: **Mods → Custom Characters** opens it. Everyone online sees them.
 
 
 ## More than one device

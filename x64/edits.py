@@ -405,9 +405,25 @@ EDITS = {
     ],
     # The font's formatted print took its arguments as the bytes after its last named parameter, which is where the
     # Xbox's calling convention puts them and no other does.
+    # With all 500 slots taken a new texture gets slot 500: it is none, not one past the table
+    'JSRF/Core/CTextureSlots.cpp': [
+        ('			return node->slot;', '			return node->slot < 500 ? node->slot : -1;'),
+        ('				this->slotUsed[node->slot] = FALSE;\n				g_pMGameGLInterface->freeOneOrAllOfSomeTextureArray(node->slot);',
+         '				if (node->slot < 500) {\n					this->slotUsed[node->slot] = FALSE;\n					g_pMGameGLInterface->freeOneOrAllOfSomeTextureArray(node->slot);\n				}'),
+    ],
     'MUSASHI/MGameGL.cpp': [
         ('	wvsprintfA(g_buf, fmt, (char *)((&fmt) + 1));',
          '	va_list arguments;\n	va_start(arguments, fmt);\n	wvsprintfA(g_buf, fmt, arguments);\n	va_end(arguments);'),
+        # a model part naming a material its node doesn't have gets handle -1: it gets a spare slot instead of the
+        # memory before the table (mods do this)
+        ('int __stdcall CMGameGL::setMaterial(UINT index) {',
+         'static MaterialSlot s_spareMaterial;\n'
+         'static MaterialSlot * Slot(UINT index) { return index < g_materialSlotCount ? &g_materialSlots[index] : &s_spareMaterial; }\n'
+         'int __stdcall CMGameGL::setMaterial(UINT index) {'),
+        ('	g_material = &g_materialSlots[index].material;\n	D3DDevice_SetMaterial(&g_materialSlots[index].material);',
+         '	g_material = &Slot(index)->material;\n	D3DDevice_SetMaterial(&Slot(index)->material);'),
+        ('	MaterialSlot * slot = &g_materialSlots[index];', '	MaterialSlot * slot = Slot(index);'),
+        ('	D3DMATERIAL8 * m = &g_materialSlots[index].material;', '	D3DMATERIAL8 * m = &Slot(index)->material;'),
     ],
     'JSRF/Sound/TrtSoundXbox.cpp': [
         ('		this->entries = g_bankRecordTables[id];',
@@ -962,9 +978,18 @@ HOOKS = {
         ('\tUINT n = 0;\n\tif (!g_SaveData.GetCustomTagSelected(this->tagGangOrPlayer, (eTAGTYPE)this->tagSize, this->multiplayer)) {\n\t\tfor (UINT row = y * 32;',
          '\tUINT n = 0;\n\tstatic DWORD s_modTag[0x10000];\n\tif (gang == 0 && !this->multiplayer && HostModGraffiti(size, s_modTag)) {\n'
          '\t\tfor (UINT row = y * 32; row < (y + h) * 32; row++)\n\t\t\tfor (UINT col = x * 128; col < (x + w) * 128; col++) g_combinedImage[row * 1024 + col] = s_modTag[n++];\n'
-         '\t\tif (!g_SaveData.GetCustomTagSelected(this->tagGangOrPlayer, (eTAGTYPE)this->tagSize, this->multiplayer)) VirtualFree(this->tagFile, 0, MEM_RELEASE);\n'
+         '\t\tif (!g_SaveData.GetCustomTagSelected(this->tagGangOrPlayer, (eTAGTYPE)this->tagSize, this->multiplayer)) VirtualFree(this->tagFile, 0, MEM_RELEASE), this->tagFile = NULL;\n'
          '\t\treturn;\n\t}\n'
          '\tif (!g_SaveData.GetCustomTagSelected(this->tagGangOrPlayer, (eTAGTYPE)this->tagSize, this->multiplayer)) {\n\t\tfor (UINT row = y * 32;'),
+        # the graffiti file is freed after each picture is copied, then again after the image is written: a second
+        # release could hit whatever had the address since
+        ('\tCloseHandle(hFile);\n\tVirtualFree(this->tagFile, 0, MEM_RELEASE);\n\treturn TRUE;\n}\n\n// Address: 0x0002D950',
+         '\tCloseHandle(hFile);\n\tVirtualFree(this->tagFile, 0, MEM_RELEASE);\n\tthis->tagFile = NULL;\n\treturn TRUE;\n}\n\n// Address: 0x0002D950'),
+        ('\tCloseHandle(hFile);\n\tVirtualFree(this->tagFile, 0, MEM_RELEASE);\n\treturn TRUE;\n}\n\n// Address: 0x0002D9D0',
+         '\tCloseHandle(hFile);\n\tVirtualFree(this->tagFile, 0, MEM_RELEASE);\n\tthis->tagFile = NULL;\n\treturn TRUE;\n}\n\n// Address: 0x0002D9D0'),
+        ('\tCloseHandle(hFile);\n\tVirtualFree(this->tagFile, 0, MEM_RELEASE);\n\treturn TRUE;\n}\n\n// Address: 0x0002DA70',
+         '\tCloseHandle(hFile);\n\tVirtualFree(this->tagFile, 0, MEM_RELEASE);\n\tthis->tagFile = NULL;\n\treturn TRUE;\n}\n\n// Address: 0x0002DA70'),
+        ('\t\tVirtualFree(this->tagFile, 0, MEM_RELEASE);\n\t\treturn;\n\t}\n', '\t\tVirtualFree(this->tagFile, 0, MEM_RELEASE);\n\t\tthis->tagFile = NULL;\n\t\treturn;\n\t}\n'),
         ('#include "Language.hpp"\n', '#include "Language.hpp"\nvoid NetDoorsPath(char * path, UINT missionId);\nextern "C" int HostModGraffiti(int size, void * out);\n#define memcmp(a, b, n) HostSignatureCompare(a, b, n)   // host/files.cpp\nextern "C" int __cdecl HostSignatureCompare(const void * a, const void * b, size_t bytes);\n')],
     # the bands with the names of the online world's own doors (src/JSRF/Mission/NetDoors.cpp)
     'JSRF/Mission/MissionWindowInterface.cpp': [('\t\t\tif (entry < 0x17) {', '\t\t\tif (entry < 0x17 || entry >= 0x100) {')],

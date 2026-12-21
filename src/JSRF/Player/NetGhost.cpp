@@ -67,6 +67,8 @@ extern "C" int  HostNetGhostGet(int index, NetGhostState * theirs);   // another
 extern void HostLog(const char * format, ...);
 extern "C" void HostSkinOwner(int ghost);   // host/skins.cpp
 extern "C" UINT HostNetModelId(int ghost, int character);   // host/skins.cpp: character | k << 16 for their own model
+extern "C" void HostNetModelHeld(UINT id);
+extern "C" void HostScreen(const char * format, ...);   // host/script.cpp
 extern "C" void HostNetModelFreed(UINT id);
 struct Ghost {
 	CPlayerHolder * holder;
@@ -554,7 +556,7 @@ static void KeepVariant(UINT id) {
 		if (s_variants[v] == id) return;
 		if (!s_variants[v] && free < 0) free = v;
 	}
-	if (free >= 0) s_variants[free] = id, s_variantIdle[free] = 0;
+	if (free >= 0) s_variants[free] = id, s_variantIdle[free] = 0, HostNetModelHeld(id);
 }
 static void FreeVariants() {
 	for (int v = 0; v < 32; v++) {
@@ -812,6 +814,7 @@ void NetGhostsTick() {
 			g.tag = target != 0;
 			g_lpActMan->SetGlobal((eGLOBAL)(eGLOBAL_CONTROLLER_BASE + 0x80 + ((UINT)g.holder->stateID - eACTID_SOMEPLAYERSTATE_MIN)), g.tag);
 			HostLog("a player is shown here as character %d%s%s", want & 0xFF, want >> 16 ? " in their own model" : "", g.tag ? ", with a tag on their back" : "");
+			if (want >> 16) HostScreen("model theirs character=%d", want & 0xFF);   // for flows
 		}
 		g.player = g.input ? PlayerOfState(g.holder->stateID) : NULL;
 		TagTick(i, g, target);

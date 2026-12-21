@@ -1749,7 +1749,7 @@ static const struct { const wchar_t * name, * help; } s_helps[] = {
 	{ L"Cutscene Bars", L"The black bars over and under cutscenes." },
 	{ L"Reset Controls", L"Every key and button back to the default." },
 	{ L"Skins", L"Paint your character. Everyone online sees it." },
-	{ L"Custom Characters", L"Character mods, zipped or not. Repaints are seen online." },
+	{ L"Custom Characters", L"Character mods, zipped or not. Everyone online sees them." },
 	{ L"Graffiti", L"Your graffiti: ss, s, m, l and xl.png." },
 	{ L"Music", L"Your songs: .mp3, .flac or .wav." },
 };

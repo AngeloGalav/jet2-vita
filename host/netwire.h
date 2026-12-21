@@ -451,7 +451,7 @@ inline bool OwnsTag(const Account & a, int tag, int gang) { return FreeTag(tag, 
 // ---- skins ----
 // SKIN: a game's current skin (character, then kind + hash per texture, hash 0 = none), sent every few seconds.
 // SKINASK: a list of slots; SKINS: slot + skin for each. Textures are fetched like graffiti pictures.
-// A custom model replaces the textures: model[0] is the .dat, model[1] the .bin (hash 0 = the disc's .bin).
+// A custom model replaces the textures: model[0] is its .dat. model[1] is always 0: the disc's .bin animates it.
 const int SKIN_MOST = 4, SKIN_NONE = 255;
 struct Skin {
 	uint8_t character = SKIN_NONE;
@@ -469,8 +469,8 @@ inline void PutSkin(Writer & w, const Skin & s) {
 	for (int i = 0; i < SKIN_MOST; i++) w.u8(s.kind[i]), w.u64(s.hash[i]);
 	for (int i = 0; i < 2; i++) w.u64(s.model[i]), w.u32(s.modelBytes[i]);
 }
-// Players' own models aren't sent yet: their checker isn't finished (host/modelcheck.h)
-const bool MODELS_ONLINE = false;
+// Players' own models are sent (host/modelcheck.h checks them)
+const bool MODELS_ONLINE = true;
 
 inline void GetSkin(Reader & r, Skin & s) {
 	s = Skin();
@@ -483,7 +483,7 @@ inline void GetSkin(Reader & r, Skin & s) {
 	for (int i = 0; i < 2; i++) s.model[i] = r.u64(), s.modelBytes[i] = r.u32();
 	for (int i = 0; i < 2; i++)
 		if (!MODELS_ONLINE || !s.model[i] || !PictureBytesOk(MODEL_DAT + i, s.modelBytes[i]) || s.character == SKIN_NONE) s.model[i] = 0, s.modelBytes[i] = 0;
-	if (!s.model[0]) s.model[1] = 0, s.modelBytes[1] = 0;   // a .bin alone is nothing
+	s.model[1] = 0, s.modelBytes[1] = 0;   // (no .bin is sent: the disc's animates the model)
 	if (s.model[0])
 		for (int i = 0; i < SKIN_MOST; i++) s.kind[i] = 0, s.hash[i] = 0;
 }

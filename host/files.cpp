@@ -131,9 +131,9 @@ static std::wstring Translate(const char * name) {
 	if (!_strnicmp(name, "U:\\$graffiti\\", 13)) return GraffitiFolder() + Widen(name + 13);
 	// port: a custom song, D:\$custom\N.adx, is the cache file of song N (host/music.cpp)
 	if (!_strnicmp(name, "D:\\$custom\\", 11)) return HostCustomMusicFile(atoi(name + 11));
-	// another player's model (host/skins.cpp): D:\$net\<k>\<Name>.dat, and the disc's file where it sent none
-	if (!_strnicmp(name, "D:\\$net\\", 7)) {
-		const char * rest = name + 7, * slash = strchr(rest, '\\');
+	// another player's model (host/skins.cpp): D:\$net\<k>\<Name>.dat, and the disc's own file where it sent none
+	if (!_strnicmp(name, "D:\\$net\\", 8)) {
+		const char * rest = name + 8, * slash = strchr(rest, '\\');
 		unsigned k = (unsigned)atoi(rest);
 		if (!slash || !k || k > 255 || strchr(slash + 1, '\\') || strstr(slash + 1, "..")) return L"";
 		size_t length = strlen(slash + 1);
@@ -287,7 +287,8 @@ static const std::wstring * ModFile(const char * name) {
 }
 
 static std::wstring TranslateRead(const char * name) {
-	if (const std::wstring * mod = ModFile(name)) return *mod;
+	if (_strnicmp(name, "D:\\$net\\", 8))
+		if (const std::wstring * mod = ModFile(name)) return *mod;
 	return Translate(name);
 }
 

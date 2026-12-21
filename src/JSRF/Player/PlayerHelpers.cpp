@@ -82,7 +82,7 @@ CPlayer::CPlayer(CActBase * lpParent, eACTID ActID, eACTFLAG Flags, PlayerSetup 
 	this->m_ActFlag = (eACTFLAG)(this->m_ActFlag | 0x805040);
 	this->controllerIndex = slot->controllerIndex;
 	this->team = slot->team;
-	this->charID = slot->charId_MAYBE;
+	this->charID = slot->charId_MAYBE & 0xFFFF;   // (the files may be another player's own model: NetGhost.cpp)
 	this->cameraActID = slot->cameraActID;
 	this->params = &g_playerParams;
 
@@ -294,7 +294,7 @@ CPlayer::CPlayer(CActBase * lpParent, eACTID ActID, eACTFLAG Flags, PlayerSetup 
 	param.width = vDist(&points[15].position, &points[16].position) * 0.5f;
 	param.maxPoints = 30;
 	param.colour = -1;
-	param.texFile = (UINT)(size_t)FileGet(eFILETYPE_CURRENT_PLAYER, this->charID, 5, 0);
+	param.texFile = (UINT)(size_t)FileGet(eFILETYPE_CURRENT_PLAYER, slot->charId_MAYBE, 5, 0);
 	param.alphaStart = 0.0f;
 	param.acrossFirst_MAYBE = 0.0f;
 	param.alphaEnd = 0.98f;
@@ -310,7 +310,7 @@ CPlayer::CPlayer(CActBase * lpParent, eACTID ActID, eACTFLAG Flags, PlayerSetup 
 	param.width = vDist(&points[17].position, &points[18].position) * 0.5f;
 	param.maxPoints = 30;
 	param.colour = -1;
-	param.texFile = (UINT)(size_t)FileGet(eFILETYPE_CURRENT_PLAYER, this->charID, 5, 0);
+	param.texFile = (UINT)(size_t)FileGet(eFILETYPE_CURRENT_PLAYER, slot->charId_MAYBE, 5, 0);
 	param.alphaStart = 0.0f;
 	param.acrossFirst_MAYBE = 0.0f;
 	param.alphaEnd = 0.98f;
