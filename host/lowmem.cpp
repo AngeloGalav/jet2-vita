@@ -73,7 +73,7 @@ static void NoteLowest(void * p, SIZE_T bytes) {
 // saved has its runs where they were, and the game that is then played again is handed the runs it was handed the
 // first time, in their order.
 namespace {
-struct Run { char * base; SIZE_T bytes; bool live, stack, watch; void * heap; };
+struct Run { char * base; SIZE_T bytes; bool live, stack, watch; void * heap; };   // watch: the game asked for MEM_WRITE_WATCH
 std::vector<Run> * s_runs;
 SRWLOCK s_runLock = SRWLOCK_INIT;
 thread_local bool s_stackNext;   // the run this thread asks for next is its stack
@@ -86,9 +86,21 @@ Run * RunAt(void * base) {
 
 void HostStateWriting(void * at, size_t bytes);   // rollback.cpp
 
+// How many times what is committed of the runs has changed by a call of the game's or the host's (HostStateSpans lists
+// a run again only then; a heap's, which Windows commits itself, every time)
+static volatile LONG s_layout;
+extern "C" void HostLayoutChanged(void) { InterlockedIncrement(&s_layout); }
+namespace {
+struct LayoutChange {   // before and after: a list made between the two is made again
+	LayoutChange() { HostLayoutChanged(); }
+	~LayoutChange() { HostLayoutChanged(); }
+};
+}
+
 // VirtualAlloc, above 4 GB when Windows chooses the address. (Pages committed again are made anew: rollback.cpp's ring
 // of a race session is to look at them at its next keep, HostStateWriting.)
 extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD protect) {
+	LayoutChange change;
 	if (!address && (type & MEM_RESERVE)) {
 		AcquireSRWLockExclusive(&s_runLock);
 		if (!s_runs) s_runs = new std::vector<Run>;
@@ -115,9 +127,10 @@ extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD p
 		parameter.Pointer = &where;
 		typedef void * (WINAPI * VirtualAlloc2Type)(HANDLE, void *, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER *, ULONG);
 		static VirtualAlloc2Type allocate = (VirtualAlloc2Type)GetProcAddress(GetModuleHandleA("kernelbase.dll"), "VirtualAlloc2");
-		// (a run is whole pieces of 64 KB, reserved; what was asked for of it is committed)
+		// (a run is whole pieces of 64 KB, reserved; what was asked for of it is committed. Windows keeps track of the
+		// writes to every run, which rollback.cpp asks it of, HostStateWatched, rather than keeping them from writes)
 		bool watch = (type & MEM_WRITE_WATCH) != 0, stack = false;
-		void * got = (type & MEM_RESERVE) ? allocate(GetCurrentProcess(), nullptr, Whole(bytes), MEM_RESERVE | MEM_TOP_DOWN | (type & MEM_WRITE_WATCH), PAGE_READWRITE, &parameter, 1)
+		void * got = (type & MEM_RESERVE) ? allocate(GetCurrentProcess(), nullptr, Whole(bytes), MEM_RESERVE | MEM_TOP_DOWN | MEM_WRITE_WATCH, PAGE_READWRITE, &parameter, 1)
 		                                 : allocate(GetCurrentProcess(), nullptr, bytes, type | MEM_TOP_DOWN, protect, &parameter, 1);
 		if (got && (type & MEM_RESERVE)) {
 			if ((type & MEM_COMMIT) && !VirtualAlloc(got, bytes, MEM_COMMIT, protect)) {
@@ -143,6 +156,7 @@ extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD p
 // WriteCombinedImage0 and 1). Released to Windows, a parked run's address was handed out anew while the run still had
 // it, and so handed out by both: two blocks at one address, which crashed 0.9.17 as the character select was let go.
 extern "C" BOOL HostLowFree(void * base) {
+	LayoutChange change;
 	AcquireSRWLockExclusive(&s_runLock);
 	Run * run = RunAt(base);
 	bool live = run && run->live;
@@ -181,7 +195,15 @@ extern "C" void * HostLowHeapAlloc(SIZE_T bytes, void ** heap) {
 		AcquireSRWLockExclusive(&s_heapLock);
 		if (s_heapCount == count) {
 			void * base = count < HEAPS ? HostLowAlloc(nullptr, HEAP_BYTES, MEM_RESERVE, PAGE_READWRITE) : nullptr;
-			void * made = base ? RtlCreateHeap(0, base, HEAP_BYTES, 1 << 16, nullptr, nullptr) : nullptr;
+			// (one that never gives back what it committed: what is committed of it is one stretch from its base, which
+			// grows now and then, and HostStateSpans has it with two questions of Windows; giving pages back, a heap was
+			// stretches by the hundred, asked of at each of a race session's keeps, and every change of them was a keep of
+			// all the game's memory)
+			struct { ULONG length; SIZE_T segmentReserve, segmentCommit, decommitBlock, decommitTotal, most, virtualThreshold, initialCommit, initialReserve;
+			         void * commitRoutine; SIZE_T reserved[2]; } parameters = {};
+			parameters.length = sizeof parameters;
+			parameters.decommitBlock = parameters.decommitTotal = HEAP_BYTES;
+			void * made = base ? RtlCreateHeap(0, base, HEAP_BYTES, 1 << 16, nullptr, &parameters) : nullptr;
 			if (!made) {
 				if (base) HostLowFree(base);
 				ReleaseSRWLockExclusive(&s_heapLock);
@@ -241,35 +263,49 @@ __declspec(dllimport) void * __stdcall RtlDestroyHeap(void * heap);
 
 // For host/rollback.cpp. What the game has in its runs now, but its threads' stacks: each stretch of a run that is
 // committed to read and write, or to read (rollback.cpp's ring keeps pages from writes), one of no bytes for a run that
-// has none, with the run it is of. Returns how many
-int HostStateSpans(void ** bases, size_t * wholes, void ** ats, size_t * sizes, int most) {
-	AcquireSRWLockShared(&s_runLock);
+// has none, with the run it is of, and whether the writes to it are rollback.cpp's to ask Windows of (GetWriteWatch):
+// not those of a run the game asked to be watched itself (host/watch.cpp's, whose asking would take them). Returns how
+// many
+// (Each run's stretches are asked of Windows again only when the layout changed since they were, or the run is a
+// heap's: a question of Windows a stretch, at every keep, was most of the keep's time on Windows.)
+int HostStateSpans(void ** bases, size_t * wholes, void ** ats, size_t * sizes, unsigned char * watched, int most) {
+	AcquireSRWLockExclusive(&s_runLock);
+	static std::vector<std::vector<std::pair<char *, size_t>>> known;   // each run's stretches, by its place in s_runs
+	static LONG knownLayout = -1;
+	LONG layout = s_layout;
+	bool again = layout != knownLayout;
+	knownLayout = layout;
 	int count = 0;
-	if (s_runs) for (const Run & run : *s_runs) {
-		if (!run.live || run.stack) continue;
-		int before = count;
-		MEMORY_BASIC_INFORMATION m;
-		for (char * p = run.base; p < run.base + run.bytes && VirtualQuery(p, &m, sizeof m); p = (char *)m.BaseAddress + m.RegionSize) {
-			char * end = (char *)m.BaseAddress + m.RegionSize < run.base + run.bytes ? (char *)m.BaseAddress + m.RegionSize : run.base + run.bytes;
-			if (m.State != MEM_COMMIT || (m.Protect != PAGE_READWRITE && m.Protect != PAGE_READONLY)) continue;
-			if (count > before && count <= most && (char *)ats[count - 1] + sizes[count - 1] == p) {
-				sizes[count - 1] += (size_t)(end - p);
-				continue;
+	if (s_runs) {
+		if (known.size() < s_runs->size()) known.resize(s_runs->size());
+		for (size_t i = 0; i < s_runs->size(); i++) {
+			const Run & run = (*s_runs)[i];
+			if (!run.live || run.stack) continue;
+			std::vector<std::pair<char *, size_t>> & spans = known[i];
+			if (again || run.heap) {
+				spans.clear();
+				MEMORY_BASIC_INFORMATION m;
+				for (char * p = run.base; p < run.base + run.bytes && VirtualQuery(p, &m, sizeof m); p = (char *)m.BaseAddress + m.RegionSize) {
+					char * end = (char *)m.BaseAddress + m.RegionSize < run.base + run.bytes ? (char *)m.BaseAddress + m.RegionSize : run.base + run.bytes;
+					if (m.State != MEM_COMMIT || (m.Protect != PAGE_READWRITE && m.Protect != PAGE_READONLY)) continue;
+					if (!spans.empty() && spans.back().first + spans.back().second == p) spans.back().second += (size_t)(end - p);
+					else spans.push_back({ p, (size_t)(end - p) });
+				}
+				if (spans.empty()) spans.push_back({ run.base, 0 });
 			}
-			if (count < most) bases[count] = run.base, wholes[count] = run.bytes, ats[count] = p, sizes[count] = (size_t)(end - p);
-			count++;
-		}
-		if (count == before) {
-			if (count < most) bases[count] = run.base, wholes[count] = run.bytes, ats[count] = run.base, sizes[count] = 0;
-			count++;
+			for (const auto & span : spans) {
+				if (count < most) bases[count] = run.base, wholes[count] = run.bytes, ats[count] = span.first, sizes[count] = span.second, watched[count] = !run.watch;
+				count++;
+			}
 		}
 	}
-	ReleaseSRWLockShared(&s_runLock);
+	ReleaseSRWLockExclusive(&s_runLock);
 	return count;
 }
 // The game is put back. A run of the saved game that was let go since is the game's again (with nothing committed:
 // HostStateShape, next), and one taken since is let go: a heap among them is no heap any more
 bool HostStateRetake(void * base, size_t bytes) {
+	LayoutChange change;
 	AcquireSRWLockExclusive(&s_runLock);
 	Run * run = RunAt(base);
 	bool can = run && !run->live && run->bytes == bytes;
@@ -293,6 +329,7 @@ void HostStateGive(void * base) {
 }
 // A run of the saved game has committed what it had then, those stretches, and nothing more
 void HostStateShape(void * base, size_t whole, void ** ats, size_t * sizes, int count) {
+	LayoutChange change;
 	MEMORY_BASIC_INFORMATION m;
 	char * from = (char *)base;
 	for (int i = 0; i <= count; i++) {

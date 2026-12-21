@@ -17,6 +17,7 @@
 extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD protect);   // host/lowmem.cpp
 #ifdef _WIN32
 extern "C" BOOL HostLowFree(void * base);
+extern "C" void HostLayoutChanged(void);
 #else
 static BOOL HostLowFree(void * base) { return VirtualFree(base, 0, MEM_RELEASE); }
 #endif
@@ -209,7 +210,14 @@ extern "C" int __stdcall HostVirtualFree(void * address, SIZE_T bytes, DWORD typ
 	}
 #endif
 	if (type == MEM_RELEASE && address) return HostLowFree(address);
+#ifdef _WIN32
+	HostLayoutChanged();   // (lowmem.cpp: a run's stretches are other now; before and after)
+	BOOL done = VirtualFree(address, bytes, type);
+	HostLayoutChanged();
+	return done;
+#else
 	return VirtualFree(address, bytes, type);
+#endif
 }
 
 // The game's HeapAlloc of the process heap: large blocks (file buffers, streams) are watched.

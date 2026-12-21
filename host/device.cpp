@@ -772,6 +772,8 @@ static void Screenshot(gpu::Texture * texture) {
 }
 
 static HANDLE s_gameThread;
+static DWORD s_gameThreadId;
+extern "C" int HostGameThread(void) { return s_gameThreadId && GetCurrentThreadId() == s_gameThreadId; }   // (the caller is)
 static volatile DWORD s_lastPresent;
 
 // The game waits on purpose (a network session, for the other players: host/net.cpp)
@@ -982,12 +984,15 @@ static void TestFrame() {
 void HostTicksBack(unsigned long ticks) { s_ticks -= ticks; }   // host/net.cpp: the game was put back that many ticks
 int HostRollbackTick(unsigned long * ticks, double since);   // host/rollback.cpp: JSRF_TEST_ROLLBACK
 extern "C" double HostRaceAhead(void);   // host/online.cpp
+extern "C" int HostRaceOn(void);
+void HostSoundTicked();   // host/sound.cpp: the stops held back in the tick before are done
 extern "C" int HostSkipDraw(void) {
 	static int skipped;
 	// every tick, not only those drawn: at 240 Hz a hitch at boot left the one tick of the logos' load undrawn, and a
 	// test went into the intros
 	HostSkipToMission();
 	HostScriptTick();   // host/script.cpp: a test's script, a step at a time
+	HostSoundTicked();
 	int undrawn = HostRollbackTick(&s_ticks, s_playStart < 0 ? -1 : HostGameSeconds() - s_playStart);
 	s_hollow = undrawn == 2 || net::Replayed();
 	Trace(s_ticks);   // the state after the ticks done
@@ -999,11 +1004,17 @@ extern "C" int HostSkipDraw(void) {
 	// a network session draws every tick: what is drawn decides what a player can touch (below), and which frames
 	// are late is each machine's own. A machine that cannot keep up slows the game down for everyone instead.
 	if (!s_device || s_fast || net::Session()) return 0;
-	// a race session (host/online.cpp) that is behind the server's clock draws a tick in four until it is not
+	// A race session's (host/online.cpp) ticks are each drawn by the game, as every machine's are: what is drawn decides
+	// what a racer can touch (below), and a tick the game did not draw on one machine had a racer hit, or a Tag's paint
+	// land, there and not on the others. One the host would leave out is drawn hollow: the game's drawing is done,
+	// and nothing of it goes to the GPU or the screen (as a tick played again after a rewind is).
+	const bool race = HostRaceOn() != 0;
+	// one that is behind the server's clock draws every other tick until it is not (it drew one in four: each frame
+	// drawn was four ticks on from the last, and a racer jumped as the game caught up)
 	{
-		static int undrawn;
-		if (HostRaceAhead() < -4 && undrawn < 3) { undrawn++; s_next = Seconds(); return 1; }
-		undrawn = 0;
+		static bool undrawn;
+		if (race && HostRaceAhead() < -2 && !undrawn) { undrawn = true; s_next = Seconds(); s_hollow = true; return 0; }
+		undrawn = false;
 	}
 	// Above 60 Hz one tick of every 60 Hz frame is drawn whatever the delay: stage objects, pickups and doors take part
 	// in a frame's collisions only if the frame before drew them (they set a flag in their draw and clear it in their
@@ -1015,6 +1026,7 @@ extern "C" int HostSkipDraw(void) {
 	if (now > s_next + period && skipped + 1 < g_options.logic / 30 && !(per > 1 && phase == per - 1 && !drawn)) {
 		s_next += period;   // the tick Present would have counted
 		skipped++;
+		if (race) { s_hollow = true; return 0; }
 		return 1;
 	}
 	skipped = 0;
@@ -1719,6 +1731,7 @@ static void InitDevice() {
 	s_device = true;
 	_beginthreadex(nullptr, 0, VBlankThread, nullptr, 0, nullptr);
 	DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &s_gameThread, 0, FALSE, DUPLICATE_SAME_ACCESS);
+	s_gameThreadId = GetCurrentThreadId();
 	s_lastPresent = GetTickCount();
 	_beginthreadex(nullptr, 0, Watchdog, nullptr, 0, nullptr);
 #ifdef _WIN32

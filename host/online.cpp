@@ -947,8 +947,41 @@ const int RACE_GUESS_MOST = 20;   // and at the most, on a machine that plays ti
 const double RACE_GUESS_BUDGET = 0.010;   // the seconds a frame may take to play ticks again
 const int RACE_OWN_MOST = 2 * RACE_RATE;  // how far a game runs past what the server has of its own pads
 const int RACE_DELAY = 3;    // (while the game reads files, when no tick is run on a guess: RaceStep)
-const int RACE_BEHIND = RACE_RATE / 30;   // how far behind the server's clock a game is before its pad is told later for it
 const uint32_t RACE_NONE = 0xFFFFFFFF;
+// A pad as it is played and told: the stick's direction in RACE_DIRECTIONS steps of a turn, how far it is pushed in
+// RACE_PUSHES (none and all the way as they are), the right stick in five. The game turns a player toward the stick
+// a few degrees a tick at most and asks of the push little more than whether it is past a half or all the way, and of
+// the right stick whether it is all the way; and a pad that does not change is guessed right by the others (their
+// guess is its last, below), where a hair's change of a stick was a guess gone wrong and the ticks since played again
+const int RACE_DIRECTIONS = 1024, RACE_PUSHES = 32;
+const int RACE_TURN_AHEAD = 8;   // how many ticks past a racer's last pad a steady turn of their stick is guessed on
+RacePad RaceCoarse(RacePad pad) {
+	const int step = 65536 / RACE_DIRECTIONS;
+	int push = (pad.magnitude * (RACE_PUSHES - 1) + 65535 / 2) / 65535;
+	pad.magnitude = (uint16_t)(push * 65535 / (RACE_PUSHES - 1));
+	pad.angle = push ? (uint16_t)((pad.angle + step / 2) / step * step) : 0;   // (as the game has it of a stick let go)
+	auto right = [](int8_t v) { return (int8_t)(v >= 96 ? 127 : v >= 32 ? 64 : v > -32 ? 0 : v > -96 ? -64 : -127); };
+	pad.rightX = right(pad.rightX), pad.rightY = right(pad.rightY);
+	return pad;
+}
+// A racer's pad of a tick that is not here yet: their last, without its lock-on's press (a press of one tick), and its
+// direction turned on as it turned over the last ticks if it turned the same each of them: a player who carves, or
+// swings the camera, turns their stick's direction in the world steadily, and a guess of the last was wrong every tick
+RacePad RaceGuess(const std::vector<RacePad> & pads, uint32_t tick) {
+	if (pads.empty()) return RacePad{};
+	size_t n = pads.size();
+	if (tick < n) return pads[tick];
+	RacePad pad = pads[n - 1];
+	pad.flags = 0;
+	if (n < 3 || !pad.magnitude) return pad;
+	const RacePad & a = pads[n - 3], & b = pads[n - 2];
+	if (a.magnitude != pad.magnitude || b.magnitude != pad.magnitude || a.buttons != pad.buttons || b.buttons != pad.buttons) return pad;
+	int turned = (int16_t)(uint16_t)(pad.angle - b.angle), before = (int16_t)(uint16_t)(b.angle - a.angle);
+	if (turned == 0 || std::abs(turned - before) > 65536 / RACE_DIRECTIONS || std::abs(turned) > 4096) return pad;
+	int ahead = (int)std::min<uint32_t>(tick - (uint32_t)(n - 1), RACE_TURN_AHEAD);
+	pad.angle = (uint16_t)(pad.angle + turned * ahead);
+	return pad;
+}
 struct RaceSession {
 	bool known;                       // the server said who races and when
 	uint16_t id;
@@ -976,13 +1009,13 @@ struct RaceSession {
 	double rewound;
 	unsigned long rewoundFrame;
 	unsigned long rewinds, replayed, deepest, waits, late, keeps;   // (late: ticks of its own the server filled)
+	unsigned long wrongButtons, wrongLock, wrongPush, wrongDirection, wrongRight;   // what was other than guessed, of each rewind
 	double waited, longest;   // the waits: all of them, and the longest, in seconds
 	double putBack, keeping, spent, since;   // (spent: from a rewind's start to the last tick played again)
 	int inputDelay = RACE_INPUT_DELAY;       // how many ticks before its tick this machine's pad is read
 	int guess = RACE_GUESS;                  // how far this machine runs past the others' pads
 	double tickCost;                         // the seconds a tick played again takes, of late
 	double replayStepAt;                     // when the last tick played again began (0: none is)
-	double recentLeast = 9, recentAt;        // the least an answer took in the seconds being counted, and when they began
 	int logged = -1;
 	std::map<uint32_t, std::string> unsettled;   // JSRF_RACELOG's lines of the ticks run since `right`, as they were run last
 	// what the game told of each tick since `right` (Player/NetGhost.cpp), as it was run last: a back this machine's
@@ -1090,16 +1123,6 @@ void RaceTaken(Reader & r, double now) {
 		s_race.delay = took;
 		s_race.clock = now - took / 2 - (tick + part / 65536.0) / RACE_RATE;
 	}
-	// a connection that has become slower in the session: this machine's pad later by a tick (never sooner, which would
-	// lose the pads between), every two seconds at the most, by the least an answer took in that time
-	s_race.recentLeast = std::min(s_race.recentLeast, took);
-	if (now - s_race.recentAt >= 2) {
-		if (s_race.begun && RaceDelayFor(s_race.recentLeast) > s_race.inputDelay) {
-			s_race.inputDelay++;
-			Log("the race session's answers take %.0f ms now: this machine's pad is %d ticks before its tick", s_race.recentLeast * 1000, s_race.inputDelay);
-		}
-		s_race.recentAt = now, s_race.recentLeast = 9;
-	}
 	// ticks of this machine's own that came too late: the server gave them the pad before, as every other game has
 	// them, and so has this one from here (if they were run already they are found wrong and played again: Rewinding)
 	for (int i = 0; i < fills; i++) {
@@ -1182,7 +1205,7 @@ void RaceServe(uint32_t tick) {
 	std::array<RacePad, RACE_MOST> & ran = s_race.ran[tick - s_race.ranFrom];
 	for (int i = 0; i < s_race.n; i++) {
 		const std::vector<RacePad> & pads = s_race.pads[i];
-		ran[i] = tick < pads.size() ? pads[tick] : pads.empty() ? RacePad{} : pads.back();
+		ran[i] = RaceGuess(pads, tick);
 	}
 	s_race.serving = tick;
 }
@@ -1196,6 +1219,9 @@ void HostStateKeep(uint32_t tick);       // host/rollback.cpp
 bool HostStateBackTo(uint32_t tick);
 void HostStateForgetBefore(uint32_t tick);
 void HostStateEnd();
+void HostStateKeepCosts(double * listing, double * asking, double * wholes, unsigned long * whole);
+extern "C" unsigned long HostSoundNotBegun(void);   // host/sound.cpp: sounds not begun again in ticks played again
+extern "C" unsigned long HostSoundUnstopped(void);  // and stops of them not done
 void HostTicksBack(unsigned long ticks); // host/device.cpp: the count of ticks, which the game's clock is
 void HostStreamsRewound(uint32_t kept);  // host/net.cpp: what the game asked of its streams since
 void HostStreamsKept(uint32_t kept);
@@ -1215,10 +1241,10 @@ bool RaceSame(uint32_t t) {   // the tick was run with every racer's own pad
 // The first tick since `right` that was run with a pad other than what is here of it now (another's that came, or this
 // machine's own that the server filled), or `tick`: none. Each racer's pads are compared as far as they are here, not
 // as far as every racer's are: a wrong guess is put right as soon as it is known
-uint32_t RaceFirstWrong(uint32_t tick) {
+uint32_t RaceFirstWrong(uint32_t tick, int * racer) {
 	for (uint32_t t = s_race.right; t < tick && t - s_race.ranFrom < s_race.ran.size(); t++)
 		for (int i = 0; i < s_race.n; i++)
-			if (t < s_race.pads[i].size() && !SamePad(s_race.ran[t - s_race.ranFrom][i], s_race.pads[i][t])) return t;
+			if (t < s_race.pads[i].size() && !SamePad(s_race.ran[t - s_race.ranFrom][i], s_race.pads[i][t])) return *racer = i, t;
 	return tick;
 }
 // JSRF_RACELOG's (HostRaceLog): a tick's line is written once it and every tick before it were run with the racers' own
@@ -1296,7 +1322,8 @@ void RaceRewinding() {
 	RaceSettle(tick);
 	// a tick that was run with a pad its racer did not have: played again from there (not more than once for a frame
 	// that is shown, unless the game reads files: what is put right between two frames is not seen sooner)
-	uint32_t back = RaceFirstWrong(tick);
+	int racer = -1;
+	uint32_t back = RaceFirstWrong(tick, &racer);
 	bool wrong = back < tick;
 	bool shown = HostFrameNumber() != s_race.rewoundFrame;
 	if (wrong && (!safe || shown)) {
@@ -1311,6 +1338,14 @@ void RaceRewinding() {
 		HostStreamsRewound(back);
 		s_race.rewoundFrame = HostFrameNumber();
 		s_race.rewinds++;
+		{   // (what of the pad was other than guessed)
+			const RacePad & was = s_race.ran[back - s_race.ranFrom][racer], & is = s_race.pads[racer][back];
+			if (was.buttons != is.buttons) s_race.wrongButtons++;
+			else if (was.flags != is.flags) s_race.wrongLock++;
+			else if (was.magnitude != is.magnitude) s_race.wrongPush++;
+			else if (was.angle != is.angle) s_race.wrongDirection++;
+			else s_race.wrongRight++;
+		}
 		s_race.deepest = std::max<unsigned long>(s_race.deepest, tick - back);
 		s_race.replaying = true;
 		s_race.replayTo = tick;
@@ -1320,12 +1355,19 @@ void RaceRewinding() {
 		static double told;
 		if (Now() - told > 5) {
 			told = Now();
+			double listing, asking, wholes;
+			unsigned long whole;
+			HostStateKeepCosts(&listing, &asking, &wholes, &whole);
 			Log("race rewinds: %lu in %u ticks so far, %.1f ticks played again each (the most %lu), %.2f ms to put the game back, %.2f ms a tick played again; "
 			    "%lu keeps, %.2f ms each; %lu waits (%.0f ms in all, the longest %.1f ms), %lu ticks of its own filled by the server; %.1f ticks ahead of the server; "
 			    "its pad %d ticks before its tick, %d ticks guessed at most",
 			    s_race.rewinds, tick, (double)s_race.replayed / s_race.rewinds, s_race.deepest, s_race.putBack * 1000 / s_race.rewinds, s_race.tickCost * 1000,
 			    s_race.keeps, s_race.keeping * 1000 / std::max(1ul, s_race.keeps), s_race.waits, s_race.waited * 1000, s_race.longest * 1000, s_race.late,
 			    tick - RaceServerTick(Now()), s_race.inputDelay, s_race.guess);
+			Log("race rewinds: guessed wrong %lu buttons, %lu lock-ons, %lu pushes, %lu directions, %lu right sticks; keeps %.3f ms listing the memory, %.3f ms "
+			    "asking the system of its writes, %lu of all of it (%.1f ms each); %lu sounds not begun again in ticks played again, %lu stops of them not done",
+			    s_race.wrongButtons, s_race.wrongLock, s_race.wrongPush, s_race.wrongDirection, s_race.wrongRight, listing * 1000 / std::max(1ul, s_race.keeps),
+			    asking * 1000 / std::max(1ul, s_race.keeps), whole, whole ? wholes * 1000 / whole : 0.0, HostSoundNotBegun(), HostSoundUnstopped());
 		}
 		return;
 	}
@@ -1373,20 +1415,23 @@ void RaceStep() {
 		if (!s_race.replaying) s_race.replayStepAt = 0;
 		return;
 	}
+	Receive(now);   // (the others' pads that came since the frame began: a guess less)
 	RaceLate(now);
 	if (now - s_race.asked > (s_race.begun ? 0.5 / RACE_RATE : 1.0 / 30)) RaceAsk(now);
 	if (!RaceOn() || !s_race.armed || g_options.logic != RACE_RATE) return;
-	// this machine's pad of a tick is read s_race.inputDelay ticks before it (HostRaceSample: RaceDelayFor the time an
-	// answer of the server's takes at best, as the race begins; later if that becomes longer), and only a game more
-	// than RACE_BEHIND ticks behind the server's clock has its pad later, by as much as it is further behind: it is not
-	// too late for the others (the server's RACE_LATE)
+	// this machine's pad of a tick is the one read s_race.inputDelay ticks before it (HostRaceSample), the same number
+	// of ticks all the race long (RaceDelayFor the time an answer of the server's takes at best, as the race begins): a
+	// game behind the server's clock has its pads later for the others, who guess them, and never a pad its player
+	// did not have then (it was: a game behind had its last pad told again for the ticks between, and the pads it read
+	// after went unsaid, so that a button was let go a tick or three later than it was, and a jump, whose height is
+	// how long the button is held, came out another)
 	{
 		if (!s_race.begun && s_race.timed) s_race.inputDelay = RaceDelayFor(s_race.delay);
 		double server = s_race.begun ? RaceServerTick(now) : 0;
 		// (while the game reads files nothing is guessed, this machine's pad neither: its pad as its game read it last
 		// is told RACE_DELAY ticks ahead, and the ticks after are run with what was told until the tick comes to them
 		// again)
-		uint32_t to = s_raceSafe ? std::max(s_race.tick, server > RACE_BEHIND ? (uint32_t)server - RACE_BEHIND : 0) + s_race.inputDelay
+		uint32_t to = s_raceSafe ? s_race.tick + s_race.inputDelay
 		                         : std::max(s_race.tick, server > 0 ? (uint32_t)server : 0) + std::max(RACE_DELAY, s_race.inputDelay);
 		if (to > s_race.tick + RACE_RATE) to = s_race.tick + RACE_RATE;
 		while (s_race.pads[s_race.mine].size() < to) s_race.pads[s_race.mine].push_back(RaceOwn());
@@ -1464,15 +1509,20 @@ int HostRaceTick(void) { return RaceOn() && s_race.begun ? (int)s_race.serving :
 int HostRaceRate(void) { return RACE_RATE; }   // the session's ticks a second
 int HostRaceGo(void) { return RaceOn() ? (int)s_race.go : 0; }
 int HostRaceId(void) { return RaceOn() ? (int)s_race.id : -1; }
-void HostRaceSample(const RacePad * pad) {
+void HostRaceSample(const RacePad * read) {
 	if (!RaceOn() || !s_race.begun) return;
+	RacePad coarse = RaceCoarse(*read);
+	const RacePad * pad = &coarse;
 	s_race.owedFlags |= pad->flags;
 	s_race.owedPresses |= pad->buttons & ~s_race.sample.buttons;
 	if (s_race.replaying) return;   // (a tick played again read its pad the first time: a press of now is owed)
 	s_race.sample = *pad;
 	// the pad is the own of the tick inputDelay on, if that one has none yet (RaceStep)
 	std::vector<RacePad> & mine = s_race.pads[s_race.mine];
-	if (mine.size() == s_race.serving + (uint32_t)s_race.inputDelay) mine.push_back(RaceOwn());
+	if (mine.size() == s_race.serving + (uint32_t)s_race.inputDelay) {
+		mine.push_back(RaceOwn());
+		RaceAsk(Now());   // (sent as it is read, not with the next tick: the others guess it a tick less)
+	}
 }
 int HostRaceInput(int racer, RacePad * pad) {
 	*pad = RacePad{};

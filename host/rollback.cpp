@@ -52,7 +52,7 @@ void HostStateMarkEnd(void);
 int  HostStateStacks(void ** stacks, int most);                         // posix/kernel.cpp
 unsigned HostStateHash(unsigned * parts);                               // src/JSRF/Player/CPlayer.cpp
 #ifdef _WIN32
-int  HostStateSpans(void ** bases, size_t * wholes, void ** ats, size_t * sizes, int most);   // lowmem.cpp
+int  HostStateSpans(void ** bases, size_t * wholes, void ** ats, size_t * sizes, unsigned char * watched, int most);   // lowmem.cpp
 void HostStateShape(void * base, size_t whole, void ** ats, size_t * sizes, int count);
 // A section of the program by its name (host/state.h): where it begins, or ends
 static const char & Section(const char * name, bool end) {
@@ -97,7 +97,8 @@ double Now() {
 }
 
 // (on Windows a run is not all committed: a region is a stretch of it that is, and base and whole are the run)
-struct Region { char * at; size_t bytes; char * saved; char * ended; const char * name; bool run; char * base; size_t whole; };
+// (watched: the system keeps track of the writes to it, which are asked of it, GetWriteWatch, rather than kept from)
+struct Region { char * at; size_t bytes; char * saved; char * ended; const char * name; bool run; char * base; size_t whole; bool watched; };
 char * Base(const Region & r) { return r.base ? r.base : r.at; }
 size_t Whole(const Region & r) { return r.base ? r.whole : r.bytes; }
 bool s_quick;   // a session's (host/net.cpp): the pages are put back without the count of their bytes, by a few threads
@@ -153,9 +154,10 @@ void Regions(std::vector<Region> & regions) {
 		const int MOST = 1 << 17;
 		static void ** bases = new void *[MOST], ** ats = new void *[MOST];
 		static size_t * wholes = new size_t[MOST], * sizes = new size_t[MOST];
-		int spans = HostStateSpans(bases, wholes, ats, sizes, MOST);
+		static unsigned char * watched = new unsigned char[MOST];
+		int spans = HostStateSpans(bases, wholes, ats, sizes, watched, MOST);
 		if (spans > MOST) HostFatal("rollback: %d stretches of memory, more than there is room to list", spans);
-		for (int i = 0; i < spans; i++) regions.push_back({ (char *)ats[i], sizes[i], nullptr, nullptr, "run", true, (char *)bases[i], wholes[i] });
+		for (int i = 0; i < spans; i++) regions.push_back({ (char *)ats[i], sizes[i], nullptr, nullptr, "run", true, (char *)bases[i], wholes[i], watched[i] != 0 });
 		return;
 	}
 #endif
@@ -512,8 +514,11 @@ int HostRollbackTick(unsigned long * ticks, double since) {
 // As a game that rewinds keeps it (GGPO's way): before every tick that is run on a guess, and put back to any of those
 // kept, to the first whose guess was wrong. The newest kept is a whole copy of the regions (s_shadow); each one before
 // it is the pages that differ between it and the one after it, so that going back is putting those back, newest
-// first. A keep looks only at the pages written since the last: every page whole inside a region is kept from writes,
-// and the first write to one (HostStateWritten, from the crash handler: host/log.cpp) makes it writable and notes it.
+// first. A keep looks only at the pages written since the last: those of a region whose writes the system keeps track
+// of (watched: Windows' runs, lowmem.cpp) it is asked for (Collect); every other page whole inside a region is kept
+// from writes, and the first write to one (HostStateWritten, from the crash handler: host/log.cpp) makes it writable and
+// notes it. (Kept from writes, each page a tick wrote was a fault and two calls of the system, a millisecond and more of
+// a tick on Windows, whose pages are 4 KB.)
 // What is not whole pages (a region's ends, the small ones) is compared at each keep. Regions taken or given back
 // between two keeps (another layout: rare, a run of the arena) are kept whole for the one before.
 namespace {
@@ -557,6 +562,7 @@ struct Table {
 	size_t bytes = 0, count = 0;
 	char ** pages = nullptr;
 	uint32_t * region = nullptr;
+	uint8_t * watched = nullptr;          // the page is a watched region's, never kept from writes
 	std::atomic<uint8_t> * written = nullptr;
 	size_t * list = nullptr;              // the pages written, by index, in the order they were
 	std::atomic<size_t> listed{0};
@@ -564,9 +570,19 @@ struct Table {
 std::atomic<Table *> s_table{nullptr};
 std::vector<Table *> s_tables;            // every one made, freed at the session's end
 std::atomic_flag s_listing = ATOMIC_FLAG_INIT;   // held to look at the table or change it (a fault's, on any thread)
+// (taken again by the thread that has it, as a write of its own to a page kept from writes is noted while it looks:
+// a keep's list of patches grew, the block it left was freed, and the freeing wrote the game's own lock of its wide
+// blocks, WideFiles.cpp, kept from writes; the fault waited for the keep, which waited for the fault, and the game
+// of Windows stopped for good as a race with the story's cans began)
+thread_local int t_listing;
 struct Listing {
-	Listing() { while (s_listing.test_and_set(std::memory_order_acquire)) {} }
-	~Listing() { s_listing.clear(std::memory_order_release); }
+	Listing() {
+		if (t_listing++) return;
+		while (s_listing.test_and_set(std::memory_order_acquire)) {}
+	}
+	~Listing() {
+		if (!--t_listing) s_listing.clear(std::memory_order_release);
+	}
 };
 bool s_untracked;                         // pages were kept from writes, and are not now
 struct Loose { uint32_t region; size_t offset, bytes; };
@@ -583,6 +599,8 @@ struct Kept {
 std::deque<Kept> s_ring;
 std::vector<Region> s_shadow;
 unsigned long s_ringKeeps, s_ringPages, s_ringWholes;
+double s_wholeSeconds, s_collectSeconds;   // (the log's, at the session's end: the keeps of every region whole, and Collect)
+size_t s_wholeBytes;
 
 void FreeRegions(std::vector<Region> & regions) {
 	for (Region & r : regions) {
@@ -596,7 +614,47 @@ void FreeRegions(std::vector<Region> & regions) {
 	regions.clear();
 }
 
-// Every page of the regions that is whole inside one is noted in a new table, and then kept from writes
+// The watched runs of the regions, each once: the base and the whole of each (the system is asked of a run whole, its
+// stretches not committed having nothing written)
+void WatchedRuns(const std::vector<Region> & regions, std::vector<std::pair<char *, size_t>> & runs) {
+	runs.clear();
+	for (const Region & r : regions)
+		if (r.watched && (runs.empty() || runs.back().first != Base(r))) runs.push_back({ Base(r), Whole(r) });
+}
+// Each page of the watched runs written since the system was last asked of them, and the system's count of them begun
+// again (all of it: the buffer has a place for every page)
+template <typename Each> void WrittenPages(const std::vector<std::pair<char *, size_t>> & runs, Each each) {
+	static std::vector<void *> written;
+	size_t page = OsPage();
+	for (const auto & run : runs) {
+		ULONG_PTR count = run.second / page;
+		if (written.size() < count) written.resize(count);
+		ULONG granularity = 0;
+		if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, run.first, run.second, written.data(), &count, &granularity))
+			HostFatal("rollback: the system said nothing of the writes to a run of %zu bytes (error %lu)", run.second, (unsigned long)GetLastError());
+		for (ULONG_PTR i = 0; i < count; i++) each((char *)written[i]);
+	}
+}
+std::vector<std::pair<char *, size_t>> s_watchedRuns;   // of the regions tracked (Track)
+// The pages of the watched runs written since the last keep, noted in the table as a write to a page kept from
+// writes is (HostStateWritten)
+void Collect(Table * t) {
+	double from = Now();
+	Listing listing;
+	WrittenPages(s_watchedRuns, [&](char * page) {
+		size_t low = 0, high = t->count;
+		while (low < high) {
+			size_t middle = (low + high) / 2;
+			if (t->pages[middle] < page) low = middle + 1;
+			else high = middle;
+		}
+		if (low < t->count && t->pages[low] == page && !t->written[low].exchange(1)) t->list[t->listed.fetch_add(1)] = low;
+	});
+	s_collectSeconds += Now() - from;
+}
+
+// Every page of the regions that is whole inside one is noted in a new table, and then kept from writes, or the
+// system's count of the writes to it begun again
 void Track(const std::vector<Region> & regions) {
 	size_t page = OsPage();
 	std::vector<std::pair<char *, uint32_t>> pages;
@@ -613,11 +671,11 @@ void Track(const std::vector<Region> & regions) {
 		if (first > at) s_loose.push_back({ r, 0, (size_t)(first - at) });
 		if (end > last) s_loose.push_back({ r, (size_t)(last - at), (size_t)(end - last) });
 		for (char * p = first; p < last; p += page) pages.push_back({ p, r });
-		stretches.push_back({ first, (size_t)(last - first) });
+		if (!regions[r].watched) stretches.push_back({ first, (size_t)(last - first) });
 	}
 	std::sort(pages.begin(), pages.end());
 	// (in memory of the system's own, which no page kept from writes can be: the fault handler writes to it)
-	size_t count = pages.size(), bytes = sizeof(Table) + (count + 1) * (sizeof(char *) + sizeof(uint32_t) + sizeof(size_t) + 1) + 64;
+	size_t count = pages.size(), bytes = sizeof(Table) + (count + 1) * (sizeof(char *) + sizeof(uint32_t) + sizeof(size_t) + 2) + 64;
 	char * room = Room(bytes);
 	if (!room) HostFatal("rollback: no room for the table of %zu pages", count);
 	Table * t = new (room) Table;
@@ -627,13 +685,17 @@ void Track(const std::vector<Region> & regions) {
 	t->list = (size_t *)(t->pages + count + 1);
 	t->region = (uint32_t *)(t->list + count + 1);
 	t->written = (std::atomic<uint8_t> *)(t->region + count + 1);
-	for (size_t i = 0; i < count; i++) t->pages[i] = pages[i].first, t->region[i] = pages[i].second, t->written[i].store(0);
+	t->watched = (uint8_t *)(t->written + count + 1);
+	for (size_t i = 0; i < count; i++)
+		t->pages[i] = pages[i].first, t->region[i] = pages[i].second, t->written[i].store(0), t->watched[i] = regions[pages[i].second].watched;
 	s_tables.push_back(t);
 	{
 		Listing listing;
 		s_table.store(t);
 	}
 	for (const auto & stretch : stretches) Writable(stretch.first, stretch.second, false);
+	WatchedRuns(regions, s_watchedRuns);
+	WrittenPages(s_watchedRuns, [](char *) {});
 }
 // No page is kept from writes any more
 void Untrack() {
@@ -643,11 +705,13 @@ void Untrack() {
 	s_untracked = true;
 	size_t page = OsPage();
 	for (size_t i = 0; i < t->count;) {   // (in stretches of pages one after another)
+		if (t->watched[i]) { i++; continue; }
 		size_t j = i + 1;
-		while (j < t->count && t->pages[j] == t->pages[j - 1] + page) j++;
+		while (j < t->count && t->pages[j] == t->pages[j - 1] + page && !t->watched[j]) j++;
 		Writable(t->pages[i], (size_t)(t->pages[j - 1] + page - t->pages[i]), true);
 		i = j;
 	}
+	s_watchedRuns.clear();
 }
 
 // The pages written since the last keep, each to that (on the game's thread), and kept from writes again: before
@@ -659,20 +723,28 @@ template <typename Each> size_t Drain(Table * t, bool reading, Each each) {
 	for (size_t i = 0; i < listed; i++) {
 		size_t index = t->list[i];
 		t->written[index].store(0);
-		if (reading) Writable(t->pages[index], page, false);
+		bool kept = !t->watched[index];
+		if (reading && kept) Writable(t->pages[index], page, false);
 		each(index);
-		if (!reading) Writable(t->pages[index], page, false);
+		if (!reading && kept) Writable(t->pages[index], page, false);
 	}
-	t->listed.store(0);
+	// the pages this thread wrote meanwhile (Listing) are noted for the next
+	size_t more = t->listed.load();
+	for (size_t i = listed; i < more; i++) t->list[i - listed] = t->list[i];
+	t->listed.store(more - listed);
 	return listed;
 }
 
+double s_regionsSeconds;   // (the time keeps took to list the regions)
 void Keep(uint32_t tick) {
 	std::vector<Region> now;
+	double listing = Now();
 	Regions(now);
+	s_regionsSeconds += Now() - listing;
 	Kept * last = s_ring.empty() ? nullptr : &s_ring.back();
 	Table * t = s_table.load();
 	if (!t || !Same(now, s_shadow)) {   // the first keep, or another layout: every region whole
+		double from = Now();
 		Untrack();
 		if (last) last->whole = std::move(s_shadow);
 		else FreeRegions(s_shadow);
@@ -684,7 +756,10 @@ void Keep(uint32_t tick) {
 		}
 		Track(s_shadow);
 		s_ringWholes++;
+		s_wholeSeconds += Now() - from;
+		s_wholeBytes += Total(s_shadow);
 	} else {
+		Collect(t);
 		auto patch = [&](uint32_t r, bool page, size_t offset, size_t bytes) {
 			Region & region = s_shadow[r];
 			if (!memcmp(region.at + offset, region.saved + offset, bytes)) return;
@@ -722,6 +797,7 @@ bool BackTo(uint32_t tick) {
 		RestoreRegions(s_shadow, &bytes, &taken, &given);
 		Track(s_shadow);
 	} else {
+		Collect(t);
 		Drain(t, false, [&](size_t index) {
 			const Region & region = s_shadow[t->region[index]];
 			memcpy(t->pages[index], region.saved + (t->pages[index] - region.at), page);
@@ -747,11 +823,14 @@ bool BackTo(uint32_t tick) {
 		for (const Patch & p : k.patches) {
 			Region & region = s_shadow[p.region];
 			memcpy(region.saved + p.offset, k.data.data() + p.at, p.bytes);
-			if (p.page) Writable(region.at + p.offset, p.bytes, true);
+			bool kept = p.page && !region.watched;
+			if (kept) Writable(region.at + p.offset, p.bytes, true);
 			memcpy(region.at + p.offset, k.data.data() + p.at, p.bytes);
-			if (p.page) Writable(region.at + p.offset, p.bytes, false);
+			if (kept) Writable(region.at + p.offset, p.bytes, false);
 		}
 	}
+	// (what was put back is as kept: the system's count of the writes is begun again)
+	WrittenPages(s_watchedRuns, [](char *) {});
 	s_ring.erase(s_ring.begin() + (long)j + 1, s_ring.end());
 	s_ring[j].patches.clear(), s_ring[j].data.clear();
 	FreeRegions(s_ring[j].whole);
@@ -838,8 +917,16 @@ bool HostStateBackTo(uint32_t tick) { return BackTo(tick); }
 void HostStateForgetBefore(uint32_t tick) { ForgetBefore(tick); }
 void HostStateEnd() {
 	RingEnd();
-	if (s_ringKeeps) HostLog("rollback: %lu keeps, %.1f pages of %zu KB written in each, %lu of every region whole; %lu stretches kept from writes or let be "
-	                         "written were more than one allocation", s_ringKeeps, (double)s_ringPages / s_ringKeeps, OsPage() / 1024, s_ringWholes, s_split);
+	if (s_ringKeeps) HostLog("rollback: %lu keeps, %.1f pages of %zu KB written in each, %lu of every region whole (%.1f ms and %.1f MB each); %.3f ms a keep "
+	                         "asking the system of the writes; %lu stretches kept from writes or let be written were more than one allocation", s_ringKeeps,
+	                         (double)s_ringPages / s_ringKeeps, OsPage() / 1024, s_ringWholes, s_ringWholes ? s_wholeSeconds * 1000 / s_ringWholes : 0.0,
+	                         s_ringWholes ? s_wholeBytes / 1048576.0 / s_ringWholes : 0.0, s_collectSeconds * 1000 / s_ringKeeps, s_split);
 	s_ringKeeps = s_ringPages = s_ringWholes = s_split = 0;
+	s_wholeSeconds = s_collectSeconds = s_regionsSeconds = 0, s_wholeBytes = 0;
 }
 size_t HostStateKeptCount() { return s_ring.size(); }
+// What the keeps took so far, in seconds: listing the regions, asking the system of the writes, and keeping every region
+// whole (and how many times); for host/online.cpp's log
+void HostStateKeepCosts(double * listing, double * asking, double * wholes, unsigned long * whole) {
+	*listing = s_regionsSeconds, *asking = s_collectSeconds, *wholes = s_wholeSeconds, *whole = s_ringWholes;
+}

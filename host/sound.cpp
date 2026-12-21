@@ -206,6 +206,9 @@ struct Buffer {
 	LONG pitchRegister = 0;
 
 	// the voice's state
+	long long started = -1000;        // the session's tick the game last began it at (Begun), and with what
+	const BYTE * startedData = nullptr;
+	int held = 0;                     // a stop (1) or a letting go of its sound (2) held back in a tick played again (Held)
 	long long cursor = 0;  // the frame the play cursor is at
 	double fraction = 0;
 	long long ahead = 0;   // the next frame the resampler takes
@@ -233,6 +236,7 @@ struct Buffer {
 
 CRITICAL_SECTION s_lock;
 std::vector<Buffer *> s_buffers;
+std::vector<Buffer *> s_held;   // voices with a stop held back (Held)
 bool s_started;
 
 // The callers waiting for the lock: the mixer lets them have it before its next frame (a critical section is not
@@ -1777,18 +1781,77 @@ HRESULT __stdcall IDirectSound_CreateSoundBuffer(void *, const BufferDesc * desc
 
 ULONG __stdcall IDirectSoundBuffer_AddRef(Buffer * b) { return InterlockedIncrement(&b->refs); }
 
+}   // extern "C"
+// A held stop or letting go done (Held)
+static void Unhold(Buffer & b) {
+	if (b.held == 1) b.playing = false;
+	if (b.held == 2) b.data = nullptr, b.bytes = 0, b.playing = false;
+	b.held = 0;
+}
+extern "C" {
+
 ULONG __stdcall IDirectSoundBuffer_Release(Buffer * b) {
 	LONG refs = InterlockedDecrement(&b->refs);
 	if (!refs) {
 		Locked lock;
 		s_buffers.erase(std::remove(s_buffers.begin(), s_buffers.end(), b), s_buffers.end());
+		s_held.erase(std::remove(s_held.begin(), s_held.end(), b), s_held.end());
 		delete b;
 	}
 	return refs;
 }
 
+// A session that rewinds plays ticks again (host/net.cpp, host/online.cpp): a voice that a tick played again begins
+// as it began when that tick was first run plays on, and is not begun again: begun anew at each rewind, a sound was
+// cut short and started over and over (half a Tagger's Tag's ticks are played again). As it was first run is with the
+// same sound and a tick or two either way of it (the right pads move a jump or a landing a little). What else the tick
+// sets of the voice (its volume, its place) is set. True: the call is passed over; the game's thread's only (the
+// streams' own thread has its buffers).
+extern "C" int HostGameThread(void);   // host/device.cpp
+extern "C++" { namespace net { bool Ticking(unsigned & serving, bool & replaying); } }   // host/net.cpp
+static unsigned long s_notBegun;   // (calls passed over, for host/online.cpp's log)
+static bool Held(Buffer & b, int what);
+static unsigned long s_unstopped;   // (stops held back that were not done: the sound was begun again)
+extern "C" unsigned long HostSoundNotBegun(void) { return s_notBegun; }
+extern "C" unsigned long HostSoundUnstopped(void) { return s_unstopped; }
+static bool Begun(Buffer & b, const BYTE * data) {
+	unsigned serving;
+	bool replaying;
+	if (!HostGameThread() || !net::Ticking(serving, replaying)) return false;
+	if (replaying && b.startedData == data && b.data == data && llabs((long long)serving - b.started) <= 2) {
+		if (b.held) s_unstopped++;
+		b.held = 0;   // (it plays on as it was)
+		s_notBegun++;
+		return true;
+	}
+	Unhold(b);
+	b.started = serving, b.startedData = data;
+	return false;
+}
+// And a voice so begun is stopped or let go of by the game, the tick played again, as it begins it again (the game
+// stops a voice and sets it going): that is held back, and done as the next tick begins (HostSoundTicked) unless the
+// tick begins the same sound again; done at once, a sound begun again was passed over (Begun) and cut short at each
+// rewind. True: held back.
+static bool Held(Buffer & b, int what) {
+	unsigned serving;
+	bool replaying;
+	if (!b.playing || !HostGameThread() || !net::Ticking(serving, replaying) || !replaying || llabs((long long)serving - b.started) > 2) return false;
+	if (!b.held) s_held.push_back(&b);
+	b.held = std::max(b.held, what);
+	return true;
+}
+}   // extern "C"
+void HostSoundTicked() {   // host/device.cpp: a tick of the game's begins
+	if (s_held.empty()) return;
+	Locked lock;
+	for (Buffer * b : s_held) Unhold(*b);
+	s_held.clear();
+}
+extern "C" {
+
 HRESULT __stdcall IDirectSoundBuffer_SetBufferData(Buffer * b, void * data, DWORD bytes) {
 	Locked lock;
+	if (data ? Begun(*b, (BYTE *)data) : Held(*b, 2)) return S_OK;
 	b->data = (BYTE *)data;
 	b->bytes = data ? bytes : 0;
 	b->cursor = 0;
@@ -1820,6 +1883,7 @@ HRESULT __stdcall IDirectSoundBuffer_Unlock(Buffer *, void *, DWORD, void *, DWO
 
 HRESULT __stdcall IDirectSoundBuffer_Play(Buffer * b, DWORD, DWORD, DWORD flags) {
 	Locked lock;
+	if (((flags & 2) || !b->playing || b->held) && Begun(*b, b->data)) return S_OK;
 	if (flags & 2) {
 		b->cursor = 0;
 		b->fraction = 0;
@@ -1848,6 +1912,7 @@ HRESULT __stdcall IDirectSoundBuffer_Play(Buffer * b, DWORD, DWORD, DWORD flags)
 
 HRESULT __stdcall IDirectSoundBuffer_Stop(Buffer * b) {
 	Locked lock;
+	if (Held(*b, 1)) return S_OK;
 	b->playing = false;
 	return S_OK;
 }
@@ -1869,6 +1934,7 @@ HRESULT __stdcall IDirectSoundBuffer_GetCurrentPosition(Buffer * b, DWORD * play
 
 HRESULT __stdcall IDirectSoundBuffer_SetCurrentPosition(Buffer * b, DWORD bytes) {
 	Locked lock;
+	if (Begun(*b, b->data)) return S_OK;
 	b->cursor = Frames(*b, bytes);
 	b->fraction = 0;
 	b->primed = false;

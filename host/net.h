@@ -24,5 +24,8 @@ bool MainThread();                       // the caller is the game's thread (its
 bool Replayed();
 unsigned Serving();                      // the session's tick whose pads the game has now
 bool Settled();
+// In a session that rewinds (this one's, or a race session of the online world: host/online.cpp), the tick being run
+// and whether it is one played again; false in none
+bool Ticking(unsigned & serving, bool & replaying);
 
 }

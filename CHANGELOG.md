@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.9.19 (2026-12-21)
+
+- **Fixed: Windows players' games freezing as an online race began** at Kibogaoka Hill and Sky Dinosaurian Square, and in Kibogaoka Hill's Tagger's Tag, which dropped everyone from the server.
+- **Smoother online events on Windows:** the game keeps up with the others with a third of the work it took, and stops for a moment far less often.
+- **Sound in online events:** effects no longer start over, or stop short, when the game puts a wrong guess right.
+- **Your presses reach the others sooner**, and the others' games guess your turns better, so they put less right.
+- **A game that falls behind catches up smoothly**, a frame at a time, and what each player can hit stays the same on every screen while it does.
+- This version and the ones before it cannot play online together: update to play.
+
 ## v0.9.18 (2026-12-20)
 
 - **Online races and Tagger's Tag stay together.** Everyone's game now plays the same tick on every screen, Mac, Windows, Linux and Android alike: a player pushed through a wall went one way on a Mac and another on Windows, and the games came apart.

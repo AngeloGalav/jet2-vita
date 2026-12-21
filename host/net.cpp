@@ -883,6 +883,10 @@ extern "C" void HostStreamDone(int result) {
 }
 namespace net {
 bool Replayed() { return (s_rollback && s_replaying) || HostRaceReplaying(); }
+bool Ticking(unsigned & serving, bool & replaying) {
+	uint32_t kept;
+	return Journal(serving, kept, replaying);
+}
 unsigned Serving() { return s_serving; }
 // (asked after the tick's pads are served: the state then is that of the ticks before s_serving)
 bool Settled() { return !s_rollback || s_settled == NONE || s_serving <= s_settled; }
