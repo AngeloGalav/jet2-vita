@@ -1,15 +1,16 @@
 r"""Builds Jet Set Radio Future for Windows: the game, MUSASHI and CRI from Jet2's source (the Jet2Decomp submodule),
-compiled by the XDK's VC7 and MASM 6.15 with the flags Jet2 gives each unit, and the host layer in host/ in place of the Xbox
-libraries, linked with the current MSVC linker into Jet2.exe in the repository root. A library function the host does not define yet
-gets a stub that reports its first call.
+compiled for x64 by clang (LLVM's, .local/llvm, as for every other system) with the flags Jet2 gives each unit, the
+structures kept at the Xbox's layout (tools/x64rewrite.py), and the host layer in host/ in place of the Xbox libraries,
+linked by lld into Jet2.exe in the repository root. Every system's build is 64-bit and native; there is no other. A
+library function the host does not define yet gets a stub that reports its first call. Of Visual Studio's Build Tools
+only Windows' headers and libraries are used (the C library, the SDK), not its compiler.
 
 src/ holds the port's own versions of files of Jet2's src, at the same paths. Jet2's tree is copied to build/src with
 them laid over it, and every unit is compiled there.
 
-The first time it needs the two tools Jet2 builds with, which it copies to .local: the XDK 4361 and ml.exe of Macro
-Assembler 6.15.8803 (the Visual C++ 6.0 Processor Pack).
+The first time it needs the XDK 4361's headers, which it copies to .local:
 
-    python build.py --xdk "C:\Program Files\Microsoft Xbox SDK" --masm C:\ml\ml.exe
+    python build.py --xdk "C:\Program Files\Microsoft Xbox SDK"
     python build.py"""
 import argparse
 import hashlib
@@ -34,9 +35,7 @@ import fetch   # noqa: E402  (tools/fetch.py: what a build on a Mac is made with
 OVERLAY = PORT / 'src'
 SHADOW = BUILD / 'src'
 XDK = PORT / '.local/xdk'
-VC7 = XDK / 'vc7'
 XDK_INCLUDE = XDK / 'include'
-ML = PORT / '.local/masm/ml.exe'
 UNITS = ('JSRF/', 'MUSASHI/', 'CRI/', 'XDK/Uuid/')
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"', re.M)
 COMPILE_FLAGS = re.compile(r'^[ \t]*(?://|;)[ \t]*CompileFlags:[ \t]*(.+?)[ \t]*$', re.M)
@@ -45,6 +44,8 @@ VCVARS = VS / r'VC\Auxiliary\Build\vcvarsall.bat'
 
 
 def msvc_env():
+    """Where Visual Studio's Build Tools have Windows' headers and libraries (INCLUDE, LIB), and the resource
+    compiler's headers: clang-cl and lld-link find them there."""
     out = subprocess.run(f'"{VCVARS}" x64 >nul && set', shell=True, capture_output=True, text=True, cwd='C:/').stdout
     env = dict(l.split('=', 1) for l in out.splitlines() if '=' in l)
     for name in ('LINK', 'CL'):
@@ -59,27 +60,19 @@ def run(env, args, **kw):
 
 
 def setup_xdk(path):
-    """Copies vc7 and include of the XDK 4361 to .local/xdk: from an installation (xbox\bin\vc7) or a folder holding
-    vc7 and include. The compiler must be the build Jet2 pins."""
+    """Copies the XDK 4361's headers to .local/xdk/include: from an installation (xbox/include) or a folder holding
+    include."""
     path = Path(path)
-    layout = {'vc7': 'xbox/bin/vc7', 'include': 'xbox/include'} if (path / 'xbox/bin/vc7').is_dir() else \
-             {'vc7': 'vc7', 'include': 'include'}
-    for part, rel in layout.items():
-        if not (path / rel).is_dir():
-            sys.exit(f'{path / rel} is missing: --xdk is the XDK 4361 installation')
-        shutil.copytree(path / rel, XDK / part, dirs_exist_ok=True)
-
-
-def setup_masm(path):
-    path = Path(path)
-    ML.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(path, ML)
-    if path.with_name('ml.exe.manifest').exists():   # runs it without UAC file virtualization
-        shutil.copy2(path.with_name('ml.exe.manifest'), ML.with_name('ml.exe.manifest'))
+    rel = 'xbox/include' if (path / 'xbox/include').is_dir() else 'include'
+    if not (path / rel).is_dir():
+        sys.exit(f'{path / rel} is missing: --xdk is the XDK 4361 installation')
+    shutil.copytree(path / rel, XDK_INCLUDE, dirs_exist_ok=True)
 
 
 def check_tools():
-    """The compiler and assembler are the builds Jet2 pins."""
+    """What a Windows build needs that it does not fetch: the XDK's headers, Vulkan's and DXC's, and LLVM."""
+    if not Path(tool('clang-cl')).exists():
+        sys.exit(f'LLVM is not in {CLANG}: its Windows release (clang-cl, lld-link, llvm-rc, llvm-nm) goes there')
     if not (XDK_INCLUDE / 'XTL.h').exists():
         sys.exit('The XDK 4361 is not set up: run python build.py --xdk "PATH OF YOUR XDK"')
     if not (VULKAN_HEADERS / 'vulkan/vulkan.h').exists() or not (DXC / 'inc/dxcapi.h').exists():
@@ -395,9 +388,9 @@ def x64_flags(flags):
     return out
 
 
-# VC7's language for the current compiler: wchar_t a typedef, the old for scope, string literals as char *
-X64_CL = ['/Zc:wchar_t-', '/Zc:forScope-', '/permissive', '/GS-', '/Zc:threadSafeInit-', '/Z7', '/D_CRT_SECURE_NO_WARNINGS',
-          '/wd4311', '/wd4312', '/wd4302', '/wd4267', '/wd4244', '/wd4996']
+# VC7's language for clang-cl on Windows: wchar_t a typedef, the old for scope, string literals as char *; and what
+# clang is told on every system (CLANG_FLAGS, below)
+X64_CL = ['/Zc:wchar_t-', '/Zc:forScope-', '/permissive', '/GS-', '/Zc:threadSafeInit-', '/Z7', '/D_CRT_SECURE_NO_WARNINGS']
 
 
 # clang, for the builds of the other systems: the language as MSVC compiles it.
@@ -532,8 +525,8 @@ def size_externs():
 
 
 def compile_game(env, target=None):
-    """Compiles every game, MUSASHI and CRI unit of build/src, each with its own flags: by the current MSVC for Windows,
-    by clang for another system (target, of SYSROOTS). An object is kept while its unit, the files it includes and its
+    """Compiles every game, MUSASHI and CRI unit of build/src, each with its own flags, by clang: clang-cl for Windows,
+    clang for another system (target, of SYSROOTS). An object is kept while its unit, the files it includes and its
     flags are unchanged. Returns the objects, in the order of their paths."""
     out = OUT / (f'obj-{target}{VARIANT}' if target else 'obj' + VARIANT)
     to = lambda path: ['-o', str(path)]
@@ -543,7 +536,7 @@ def compile_game(env, target=None):
     # x64/include: the port's own headers for x64 (ptr32.h), searched first
     cl_env = dict(env, INCLUDE=';'.join([str(X64_FUNCS / 'include')] + include + [str(XDK64)]), TMP=str(out), TEMP=str(out))
     own_headers = b''.join(f.read_bytes() for f in sorted([*(X64_FUNCS / 'include').glob('*'), *(X64_FUNCS / 'posix').glob('*')]))
-    CL = tool('clang-cl') if target else shutil.which('cl', path=next(v for k, v in env.items() if k.upper() == 'PATH'))
+    CL = tool('clang-cl')
     COMPILER = json.loads((JET2 / 'config/project.json').read_text())['compiler']
     units = sorted(u for u in SHADOW.rglob('*') if u.suffix in ('.cpp', '.c')
                    and u.relative_to(SHADOW).as_posix().startswith(UNITS))
@@ -552,22 +545,22 @@ def compile_game(env, target=None):
         rel = unit.relative_to(SHADOW).as_posix()
         text = unit.read_text(encoding='utf-8', errors='replace')
         m = COMPILE_FLAGS.search('\n'.join(text.splitlines()[:20]))
-        default = {'.cpp': COMPILER['flags_cpp'], '.c': COMPILER['flags_c'], '.asm': '/c /coff /Cx'}[unit.suffix]
+        default = {'.cpp': COMPILER['flags_cpp'], '.c': COMPILER['flags_c']}[unit.suffix]
         flags = x64_flags((m.group(1) if m else default).split())
         # Jet2's game project packs its structures by 4 (flags_game), whatever the unit's own flags say. On x64 the
         # libraries are packed the same: their structures hold pointers, and the game's units and theirs share them
         flags += COMPILER['flags_game'].split()
         flags += ['/FIptr32.h']
         # on Windows: the unit's data and code in sections of the game's own (host/state.h), but CRI's
-        if not target and unit.suffix != '.asm' and not rel.startswith('CRI/'):
+        if not target and not rel.startswith('CRI/'):
             flags += [f'/FI{HOST / "state.h"}']
-        files = {unit.resolve()} if unit.suffix == '.asm' else closure(unit.resolve(), set())
+        files = closure(unit.resolve(), set())
         command = posix_command(target, unit.suffix, flags) if target else None
         # CRI's library plays its streams on a thread of its own and is no part of what is saved and put back
         if command and rel.startswith('CRI/'):
             at = command.index(str(HOST / 'state.h'))
             command = command[:at - 1] + command[at + 1:]
-        digest = hashlib.sha256(json.dumps([CL, *flags, *(command or [])]).encode())
+        digest = hashlib.sha256(json.dumps([CL, *flags, *(command or [*X64_CL, *CLANG_FLAGS])]).encode())
         digest.update(own_headers)
         digest.update((HOST / 'state.h').read_bytes())
         for f in sorted(files):
@@ -586,13 +579,8 @@ def compile_game(env, target=None):
             return obj, True
         if obj.exists() and stamp.exists() and stamp.read_text() == key:
             return obj, False
-        if unit.suffix == '.asm':
-            r = subprocess.run([str(ML), '/nologo', *flags, f'/Fo{obj}', str(unit)], cwd=unit.parent,
-                               env=dict(os.environ, TMP=str(out), TEMP=str(out)), capture_output=True, text=True,
-                               errors='replace')
-        else:
-            r = subprocess.run([CL, '/nologo', '/c', '/W3', '/wd4103', *X64_CL, *flags, f'/Fo{obj}', str(unit)],
-                               cwd=unit.parent, env=cl_env, capture_output=True, text=True, errors='replace')
+        r = subprocess.run([CL, '/nologo', '/c', *X64_CL, *[f'/clang:{f}' for f in CLANG_FLAGS], '/clang:-ferror-limit=30', *flags,
+                            f'/Fo{obj}', str(unit)], cwd=unit.parent, env=cl_env, capture_output=True, text=True, errors='replace')
         if r.returncode:
             obj.unlink(missing_ok=True)
             return f'{rel}:\n{(r.stdout + r.stderr)[-3000:]}', False
@@ -731,7 +719,7 @@ def link_posix(env, target, objs):
     # The first definition of a name is the one linked, and the host's units come first: the host has its own of
     # some functions the game defines. malloc and free are the host's (crt.cpp) for the program's own objects, and
     # the C library's for the system's libraries.
-    exe = PORT / f'Jet2{VARIANT.replace("-", "_")}'
+    exe = PORT / (EXE if EXE != 'Jet2.exe' else f'Jet2{VARIANT.replace("-", "_")}')
     mac = target == DARWIN
     if mac:
         # ld64 has neither --allow-multiple-definition nor --wrap. The game's objects are copies with every name they
@@ -869,13 +857,17 @@ def link_posix(env, target, objs):
     if r.returncode:
         print('\n'.join(r.stderr.splitlines()[-40:]))
         sys.exit(1)
-    # the HLSL compiler the Vulkan renderer loads, beside the program
+    # the HLSL compiler the Vulkan renderer loads, beside the program (not written again when it is the same: a game
+    # that is running has it loaded, and one written over under it crashes)
+    def beside(src, to):
+        if not to.exists() or (to.stat().st_size, int(to.stat().st_mtime)) != (src.stat().st_size, int(src.stat().st_mtime)):
+            shutil.copy2(src, to)
     if mac:
-        shutil.copy2(fetch.dxc(), PORT / 'libdxcompiler.dylib')
+        beside(Path(fetch.dxc()), PORT / 'libdxcompiler.dylib')
     elif target != ANDROID:   # (tools/android.py packs Android's)
-        shutil.copy2(PORT / '.local/dxc-linux/lib/libdxcompiler.so', PORT / 'libdxcompiler.so')
+        beside(PORT / '.local/dxc-linux/lib/libdxcompiler.so', PORT / 'libdxcompiler.so')
     print(f'linked {exe.name}, {len(extra)} aliases, {len(missing)} stubbed')
-    if not VARIANT:
+    if not VARIANT and EXE == 'Jet2.exe':   # (--exe: the game alone, beside a Jet2 that is running)
         build_posix_launcher(target, out, clang)
 
 
@@ -910,16 +902,6 @@ def build_posix_launcher(target, out, clang):
     print('linked launcher')
 
 
-def stub_args(name):
-    """The bytes a stub pops: stdcall and fastcall names say it."""
-    if name[0] in '_@':
-        m = re.search(r'@(\d+)$', name)
-        if m:
-            n = int(m.group(1))
-            return max(n - 8, 0) if name[0] == '@' else n
-    return 0
-
-
 def undecorate(name):
     """The signature a decorated name stands for, without calling conventions and x64's __ptr64: the same
     function's x86 and x64 names give the same text."""
@@ -932,18 +914,19 @@ def undecorate(name):
     return re.sub(r'\s+', ' ', text).replace(' ,', ',').replace(' )', ')').strip()
 
 
-def x64_aliases(missing):
-    """Jet2's JSRF/aliases.asm names one function body by several x86 names. Each name x64 misses is given, by
-    /alternatename, the x64 name of the body its alias names: the two matched by their undecorated signatures,
-    the body's found in the names the objects define (the link map's)."""
+def x64_aliases(missing, objects):
+    """Jet2's JSRF/aliases.asm names one function body by several of the Xbox's names. Each name x64 misses is given,
+    by /alternatename, the x64 name of the body its alias names: the two matched by their undecorated signatures,
+    the body's found in the names the objects define (llvm-nm's)."""
     text = (SHADOW / 'JSRF/aliases.asm').read_text(encoding='latin-1')
     pairs = re.findall(r'^ALIAS\s*<([^>]+)>\s*=\s*<([^>]+)>', text, re.M)
     by_sig = {undecorate(m): m for m in missing}
     defined = {}
-    mapfile = OUT / 'jsrf.map'
-    if mapfile.exists():
-        for m in re.finditer(r'^\s*[0-9a-f]{4}:[0-9a-f]+\s+(\S+)', mapfile.read_text(errors='replace'), re.M):
-            defined.setdefault(undecorate(m.group(1)), m.group(1))
+    (OUT / 'objects.rsp').write_text('\n'.join(subprocess.list2cmdline([o]) for o in objects))
+    nm = subprocess.run([tool('llvm-nm'), '--defined-only', '-g', '-j', f'@{OUT / "objects.rsp"}'], capture_output=True, text=True).stdout
+    for name in nm.splitlines():
+        if name.strip() and not name.endswith(':'):
+            defined.setdefault(undecorate(name.strip()), name.strip())
     out = []
     for alias, target in pairs:
         # a C name loses x86's underscore
@@ -966,35 +949,19 @@ def commons_obj(env):
     src = OUT / 'commons.c'
     src.write_text('\n'.join(lines) + '\n')
     obj = OUT / 'commons.obj'
-    r = run(env, ['cl', '/nologo', '/c', f'/Fo{obj}', str(src)])
+    r = run(env, [tool('clang-cl'), '/nologo', '/c', f'/Fo{obj}', str(src)])
     if r.returncode:
         sys.exit(r.stdout[-3000:])
     return obj
 
 
-def write_stubs(names):
-    """autostubs.asm (ml64): each missing function reports its first call and returns 0."""
-    lines = ['extern HostStubCalled:proc']
-    data, code = [], []
-    for i, n in enumerate(sorted(names)):
-        raw = n.encode() + b'\0'
-        for k in range(0, len(raw), 16):
-            data.append((f's{i} ' if k == 0 else '    ') + 'db ' + ','.join(f'0{b:x}h' for b in raw[k:k + 16]))
-        code += [f'public {n}', f'{n} proc', ' sub rsp, 40', f' lea rcx, s{i}', ' call HostStubCalled', ' add rsp, 40',
-                 ' xor eax, eax', ' ret', f'{n} endp']
-    src = OUT / 'autostubs.asm'
-    src.write_text('\n'.join(lines + ['.data'] + data + ['.code'] + code + ['end']) + '\n')
-    return src
-
-
 def main():
     parser = argparse.ArgumentParser(description='Builds Jet2.exe (the game) and launcher.exe in the repository root, beside game, as in a release; on a Mac, Jet2 and launcher.')
     parser.add_argument('--xdk', help='the XDK 4361 installation, copied to .local/xdk the first time')
-    parser.add_argument('--masm', help='ml.exe of MASM 6.15.8803, copied to .local/masm the first time')
     parser.add_argument('--target', choices=sorted(SYSROOTS), help='build for another system, with clang (on a Mac, the Mac itself unless told)')
     parser.add_argument('--cover', action='store_true', help='not for Windows: Jet2_cover, the game with line coverage for tools/tour.py (LLVM_PROFILE_FILE)')
     parser.add_argument('--bounds', action='store_true', help='not for Windows: Jet2_bounds, the game saying each index past the end of a table, for tools/bounds.py')
-    parser.add_argument('--exe', help='link the game to this name in the repository root (Jet2_music.exe) and build nothing else: a test build beside a Jet2.exe that is running')
+    parser.add_argument('--exe', help='link the game to this name in the repository root (Jet2_music.exe, on a Mac Jet2_music) and build nothing else: a test build beside a Jet2 that is running')
     args = parser.parse_args()
     if MAC and not args.target:
         args.target = DARWIN
@@ -1011,8 +978,6 @@ def main():
         SHADOW = BUILD / 'src-bounds'   # (its declarations are changed: size_externs)
     if args.xdk:
         setup_xdk(args.xdk)
-    if args.masm:
-        setup_masm(args.masm)
     if MAC:
         if args.target not in (DARWIN, ANDROID):
             sys.exit(f'On a Mac the builds are the ones for {DARWIN} and {ANDROID}')
@@ -1043,38 +1008,32 @@ def main():
     host_out = OUT
     host_out.mkdir(parents=True, exist_ok=True)
     host_includes.append('/DJET2_STATE')
-    host_cl = ['cl', '/Zi', f'/Fd{host_out / "host.pdb"}']
 
     def host_unit(src):
         obj = host_out / (src.stem + '.obj')
-        if not obj.exists() or obj.stat().st_mtime < max(src.stat().st_mtime, headers):
-            common = [*host_cl, '/nologo', '/c', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20',
+        if not obj.exists() or obj.stat().st_mtime < max(src.stat().st_mtime, headers, (PORT / 'build.py').stat().st_mtime):
+            common = [tool('clang-cl'), '/nologo', '/c', '/Z7', '/O2', '/MT', '/EHsc', '/std:c++20', '/W0', '/clang:-ffp-contract=off',
                       '/DWIN32_LEAN_AND_MEAN', '/DNOMINMAX', '/D_CRT_SECURE_NO_WARNINGS', *host_includes]
             r = run(env, [*common, f'/Fo{obj}', str(src)])
             if r.returncode:
                 obj.unlink(missing_ok=True)
-                return src.name + ':\n' + '\n'.join(l for l in (r.stdout + r.stderr).splitlines() if ' warning ' not in l)[-6000:]
+                return src.name + ':\n' + (r.stdout + r.stderr)[-6000:]
         return obj
 
-    results = [host_unit(src) for src in sorted(HOST.glob('*.cpp'))]   # one at a time: they share one host.pdb
+    with ThreadPoolExecutor(JOBS) as pool:
+        results = list(pool.map(host_unit, sorted(HOST.glob('*.cpp'))))
     failed = [r for r in results if isinstance(r, str)]
     if failed:
-        print('\n'.join(failed))
-        sys.exit(1)
+        (BUILD / 'errors.txt').write_text('\n'.join(failed))
+        sys.exit(f'{len(failed)} host units failed: build/errors.txt')
     hosts += [str(r) for r in results]
-    for src in sorted(HOST.glob('*.asm')):
-        obj = host_out / (src.stem + '_asm.obj')
-        r = run(env, ['ml64', '/nologo', '/c', '/Cx', '/DJET2_STATE', f'/Fo{obj}', str(src)], cwd=OUT)
-        if r.returncode:
-            sys.exit(r.stdout[-3000:])
-        hosts.append(str(obj))
     libs = ['libcmt.lib', 'libcpmt.lib', 'libvcruntime.lib', 'libucrt.lib', 'legacy_stdio_definitions.lib',
             'kernel32.lib', 'user32.lib', 'ole32.lib', 'winmm.lib',
             'ntdll.lib', 'dbghelp.lib', 'advapi32.lib',
             'ws2_32.lib', 'bcrypt.lib', str(sdl3.WINDOWS / 'SDL3.lib')]
     # The game has no console (/subsystem:windows):
     # its log is jsrf.log and redirected output.
-    args = ['/nologo', '/machine:x64', '/subsystem:windows', '/entry:mainCRTStartup', '/incremental:no', '/force:multiple',
+    args = ['/nologo', '/machine:x64', '/subsystem:windows', '/entry:mainCRTStartup', '/incremental:no', '/force:multiple', '/demangle:no',
             '/largeaddressaware', '/highentropyva', '/dynamicbase', '/base:0x140000000', '/debug', *[f'/nodefaultlib:{n}' for n in ('libc.lib', 'libcp.lib', 'xapilib.lib', 'xboxkrnl.lib',
             'd3d8.lib', 'd3dx8.lib', 'dsound.lib', 'xgraphics.lib', 'xbdm.lib', 'uuid.lib', 'oldnames.lib')], '/ignore:4006,4088,4075,4099,4217,4286', '/nxcompat:no',
             f'/out:{PORT / EXE}', f'/pdb:{(PORT / EXE).with_suffix(".pdb")}', f'/map:{OUT / "jsrf.map"}', *hosts, *objs, *libs]
@@ -1082,65 +1041,64 @@ def main():
     def link(extra):
         rsp = OUT / 'link.rsp'
         rsp.write_text('\n'.join(subprocess.list2cmdline([a]) for a in args + extra))
-        return run(env, ['link', '@' + str(rsp)], cwd=OUT)
+        return run(env, [tool('lld-link'), '@' + str(rsp)], cwd=OUT)
 
     stubs_obj = OUT / 'autostubs.obj'
 
     def unresolved(r):
-        missing = set()
-        for line in r.stdout.splitlines():
-            m = re.search(r'unresolved external symbol (?:"[^"]*" \((\S+?)\)|(\S+))(?: referenced|$)', line)
-            if m:
-                missing.add(m.group(1) or m.group(2))
-        return missing
+        return set(re.findall(r'undefined symbol: (\S+)', r.stdout + r.stderr))
 
     args.append(str(commons_obj(env)))
     # the icon
-    r = run(env, ['rc', '/nologo', f'/fo{OUT / "jet2.res"}', str(HOST / 'jet2.rc')])
+    r = run(env, [tool('llvm-rc'), '/nologo', f'/fo{OUT / "jet2.res"}', str(HOST / 'jet2.rc')])
     if r.returncode:
-        sys.exit(r.stdout[-3000:])
+        sys.exit(r.stdout[-3000:] + r.stderr[-3000:])
     args.append(str(OUT / 'jet2.res'))
-    # a first link writes the map the aliases are found in, whatever it misses
+    # a first link says what it misses
     r = link(['/force:unresolved'])
     missing = unresolved(r)
-    alternates = x64_aliases(missing)
+    alternates = x64_aliases(missing, [*hosts, *objs])
     if alternates:
         args.extend(f'/alternatename:{a}={b}' for a, b in alternates)
         r = link([])
         missing = unresolved(r)
     if missing:
-        src = write_stubs(missing)
-        a = run(env, ['ml64', '/nologo', '/c', '/Cx', f'/Fo{stubs_obj}', str(src)], cwd=OUT)
+        # what is still missing reports its first call and returns 0 (host/stubs.cpp), as on the other systems
+        lines = ['void HostStubCalled(const char * name);']
+        for i, name in enumerate(sorted(missing)):
+            lines.append(f'long stub{i}(void) __asm__("{name}");\nlong stub{i}(void) {{ HostStubCalled("{name}"); return 0; }}')
+        (OUT / 'missing.c').write_text('\n'.join(lines) + '\n')
+        a = run(env, [tool('clang-cl'), '/nologo', '/c', f'/Fo{stubs_obj}', str(OUT / 'missing.c')])
         if a.returncode:
-            sys.exit(a.stdout[-3000:])
+            sys.exit(a.stdout[-3000:] + a.stderr[-3000:])
         r = link([str(stubs_obj)])
-    (OUT / 'link.log').write_text(r.stdout)
+    (OUT / 'link.log').write_text(r.stdout + r.stderr)
     (OUT / 'stubbed.txt').write_text('\n'.join(sorted(missing)))
     if r.returncode:
-        print('\n'.join(r.stdout.splitlines()[-40:]))
+        print('\n'.join((r.stdout + r.stderr).splitlines()[-40:]))
         sys.exit(1)
     print(f'linked, {len(missing)} stubbed')
     if EXE != 'Jet2.exe':
         return   # (no launcher, server or DLLs: the build's own)
     version = (PORT / 'VERSION').read_text().strip()
     numbers = (re.findall(r'\d+', version) + ['0', '0', '0'])[:3]
-    r = run(env, ['rc', '/nologo', *[f'/dV{i + 1}={n}' for i, n in enumerate(numbers)], f'/dVS="{version}"',
+    r = run(env, [tool('llvm-rc'), '/nologo', *[f'/dV{i + 1}={n}' for i, n in enumerate(numbers)], f'/dVS="{version}"',
                   f'/fo{BUILD / "launcher.res"}', str(PORT / 'launch/launcher.rc')])
     if r.returncode:
-        sys.exit(r.stdout[-3000:])
+        sys.exit(r.stdout[-3000:] + r.stderr[-3000:])
     (BUILD / 'launcher').mkdir(exist_ok=True)   # (its objects: the launcher's own and monocypher's, for the Link page)
-    r = run(env, ['cl', '/nologo', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20', '/DUNICODE', f'/DJET2_VERSION="{version}"', *online_defines(), f'/I{sdl3.WINDOWS / "include"}', f'/Fo{BUILD / "launcher"}\\',
-                  f'/Fe{PORT / "launcher.exe"}', str(PORT / 'launch/launcher.cpp'), str(HOST / 'pads.cpp'), str(HOST / 'png.cpp'), str(HOST / 'monocypher.cpp'), str(BUILD / 'launcher.res'), '/link', '/subsystem:windows',
+    r = run(env, [tool('clang-cl'), '-fuse-ld=lld', '/nologo', '/O2', '/MT', '/EHsc', '/W0', '/std:c++20', '/DUNICODE', f'/DJET2_VERSION="{version}"', *online_defines(), f'/I{sdl3.WINDOWS / "include"}', f'/Fo{BUILD / "launcher"}\\',
+                  f'/Fe{PORT / "launcher.exe"}', str(PORT / 'launch/launcher.cpp'), str(HOST / 'pads.cpp'), str(HOST / 'png.cpp'), str(HOST / 'monocypher.cpp'), '/link', str(BUILD / 'launcher.res'), '/subsystem:windows',
                   '/entry:mainCRTStartup', '/manifest:embed', str(sdl3.WINDOWS / 'SDL3.lib')])
     if r.returncode:
-        sys.exit(r.stdout[-3000:])
+        sys.exit(r.stdout[-3000:] + r.stderr[-3000:])
     # jet2-server.exe: the online world's server (server/server.cpp), here to test with (tools/nettest.py --roam); on
     # Linux, server/setup.sh builds it from the same files
     (BUILD / 'server').mkdir(exist_ok=True)
-    r = run(env, ['cl', '/nologo', '/O2', '/MT', '/EHsc', '/W3', '/std:c++20', f'/Fo{BUILD / "server"}\\', f'/Fe{PORT / "jet2-server.exe"}',
+    r = run(env, [tool('clang-cl'), '-fuse-ld=lld', '/nologo', '/O2', '/MT', '/EHsc', '/W0', '/std:c++20', f'/Fo{BUILD / "server"}\\', f'/Fe{PORT / "jet2-server.exe"}',
                   str(PORT / 'server/server.cpp'), str(HOST / 'monocypher.cpp')])
     if r.returncode:
-        sys.exit(r.stdout[-3000:])
+        sys.exit(r.stdout[-3000:] + r.stderr[-3000:])
     # the pads (host/pads.cpp), loaded beside both programs
     shutil.copy2(sdl3.WINDOWS / 'SDL3.dll', PORT / 'SDL3.dll')
     # Vulkan's runtime HLSL compiler (Microsoft's DXC, HLSL to SPIR-V), loaded beside Jet2.exe

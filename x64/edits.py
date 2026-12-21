@@ -955,7 +955,8 @@ HOOKS = {
         # (what a test's script steps on, as the save menu above)
         ('''		} else {
 			this->State3();''', '''		} else {
-			HostScreen("character cursor=%d", this->cursor);
+			extern BOOL NetCharacterMine(int character);
+			HostScreen("character cursor=%d mine=%d", this->cursor, (int)NetCharacterMine(someCharIdArray[this->cells[this->cursor].id]));
 			this->State3();'''),
         ('	this->character = someCharIdMapping[g_lpActMan->GetGlobal(eGLOBAL_CHARID_P1)];',
          '	UINT charId = g_lpActMan->GetGlobal(eGLOBAL_CHARID_P1);\n'

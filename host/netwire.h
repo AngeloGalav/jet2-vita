@@ -28,7 +28,6 @@ enum Type : uint8_t {
 	JOIN, ACCEPT, REFUSE, BYE,                             // sealed from here
 	STATE, STATES, STATUS, UPDATE, PAINT, CHATS, ROSTER, CHOICEASK, CHOICES, PIECEASK, PIECES, NOTICE, EVENT,
 	ITEMS,
-	GUESTS,
 	LINK, SAVE,                                            // (0.9.16: a server before it drops them unread)
 	RACEPAD, RACEPADS,                                     // (a race session, below: likewise)
 	TYPES
@@ -74,8 +73,8 @@ inline std::string LinkCode(const std::string & typed) {
 //
 // A RacePad is what a player's pad comes to once their own camera has been reckoned with: the way the stick points
 // in the world and how far, the buttons as the game's players have them, the lock-on's press, the right stick.
-const int RACE_RATE = 120, RACE_MOST = 10, RACE_ZERO_MS = 1500;
-const int RACE_LATE = 30;   // the ticks after its own a pad may come to the server in: later, the server has filled it
+const int RACE_RATE = 60, RACE_MOST = 4, RACE_ZERO_MS = 1500;   // (RACE_MOST: the players of an event)
+const int RACE_LATE = RACE_RATE / 4;   // the ticks after its own a pad may come to the server in: later, the server has filled it
 // (a quarter of a second: a pad is told RACE_DELAY ticks before its tick, so a game whose packets take longer than
 // that and a little to reach the server is the one that is late)
 struct RacePad { uint16_t angle, magnitude; uint8_t buttons, flags; int8_t rightX, rightY; };
@@ -186,14 +185,10 @@ inline bool PlainText(const std::string & text, size_t most, bool dollars = fals
 
 // ---- a player as the others see them ----
 // What one game tells the others of its player (src/JSRF/Player/NetGhost.cpp has the same)
-// The game's own racers in a race of the online world. A race has RACE_FILL racers at the least: where fewer players
-// are in it the rest are the game's own (if the track has a route for them). Each is a racer of the race's one game in
-// every racer's machine, as a player's is, which the game's computer skates there; the server gives each a slot and a
-// name, and every racer's game tells it of them (GUESTS: how many are in the packet, then of each its number, the lap,
-// the section and its time once done). No more players than RACE_FIELD can join a race. /race takes how many laps it
-// is (/race 5, /race chuo 5): LAPS_USUAL where it is not said, LAPS_MOST at the most, and one on a track that does not
-// come round.
-const int RACE_FIELD = 16, RACE_FILL = 4, LAPS_USUAL = 2, LAPS_MOST = 5;
+// A race of the online world is its players' alone, RACE_MOST of them at the most, as a Tagger's Tag is. /race takes how
+// many laps it is (/race 5, /race chuo 5): LAPS_USUAL where it is not said, LAPS_MOST at the most, and one on a track
+// that does not come round.
+const int LAPS_USUAL = 2, LAPS_MOST = 5;
 
 // What a player did with the things of a race, which the others in the place have to know of. Each game has its own
 // pickups and its own bombs: one tells what became of its own, the server tells the others of the place, and each of
@@ -449,8 +444,8 @@ template <class Paint> inline int Reputation(const Paint * paint, int gang, int 
 // graffiti of each size (SignatureTag). The other characters and every other graffiti of the board are bought (ITEM_BUY),
 // dearer the later the story gives them; a graffiti bought is theirs in whatever gang they are. Cash comes of the war (a tag
 // made all one's gang's pays the one who finished it CASH_MARK for each of its marks) and of events. A race pays by
-// the lap (RacePrize): the more laps it has the more it pays, by the place among all who raced, the game's own racers
-// too, and something to everyone who stayed to its end; a Tagger's Tag pays what a race of TAG_LAPS laps does. And
+// the lap (RacePrize): the more laps it has the more it pays, by the place among all who raced, and something to
+// everyone who stayed to its end; a Tagger's Tag pays what a race of TAG_LAPS laps does. And
 // there are the bets.
 // A bet (/bet 200, while an event gathers): the first names the stake, anyone else in the event may match it, and the
 // one of them who ends before the others who bet has it all, whoever won the event.
@@ -509,21 +504,21 @@ enum EventPhase : uint8_t {
 // of the versus game's City Rush (three laps, as its own missions say), the story's race down Dogenzaka Hill and the two of the Test Runs' Jet Dashes
 // that are a course of their own (Dogenzaka Hill's and Highway Zero's are those two tracks over again), which are run once
 // from one end to the other.
-struct Arena { int mission; const char * key, * name; int laps, grid, rivals; };   // laps: the disc's own, 1 where the track does not come round (a race's are the event's: EVENT); rivals: how many of the game's own racers the track has routes for
+struct Arena { int mission; const char * key, * name; int laps, grid; };   // laps: the disc's own, 1 where the track does not come round (a race's are the event's: EVENT)
 const Arena RACES[] = {
-	{ 82, "expo", "the Rokkaku Expo track", 3, 4, 3 },
-	{ 83, "sewage", "the Sewage Facility track", 3, 4, 3 },
-	{ 87, "stadium", "Rokkaku Expo Stadium", 3, 4, 3 },
-	{ 88, "chuo", "Chuo Street", 3, 4, 3 },
-	{ 89, "bottom", "the Bottom point of Sewage Facility", 3, 4, 3 },
-	{ 91, "highway", "Highway Zero", 3, 4, 3 },
-	{ 92, "dogenzaka", "Dogenzaka Hill", 3, 4, 3 },
-	{ 98, "kibogaoka", "Kibogaoka Hill (Jet Dash)", 3, 1, 0 },
-	{ 99, "dino", "Sky Dinosaurian Square (Jet Dash)", 1, 1, 0 },
+	{ 82, "expo", "the Rokkaku Expo track", 3, 4 },
+	{ 83, "sewage", "the Sewage Facility track", 3, 4 },
+	{ 87, "stadium", "Rokkaku Expo Stadium", 3, 4 },
+	{ 88, "chuo", "Chuo Street", 3, 4 },
+	{ 89, "bottom", "the Bottom point of Sewage Facility", 3, 4 },
+	{ 91, "highway", "Highway Zero", 3, 4 },
+	{ 92, "dogenzaka", "Dogenzaka Hill", 3, 4 },
+	{ 98, "kibogaoka", "Kibogaoka Hill (Jet Dash)", 3, 1 },
+	{ 99, "dino", "Sky Dinosaurian Square (Jet Dash)", 1, 1 },
 };
 const int RACE_COUNT = sizeof RACES / sizeof *RACES;
 // What a race pays a player who stayed to its end: the place they finished in, 0 if they did not finish. alone: no
-// other player was in it, only bots and the game's own racers. One who went less than RACE_IDLE in all of it only stood
+// other player was in it, only bots. One who went less than RACE_IDLE in all of it only stood
 // there: nothing, and they are nobody's other player
 const float RACE_IDLE = 1000;
 inline uint32_t RacePrize(int place, bool alone, int laps) {

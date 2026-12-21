@@ -22,12 +22,16 @@
 #include <stdint.h>
 #ifndef _WIN32
 #include <sys/mman.h>
+#include <unistd.h>
 #endif
 #include <time.h>
 #include <atomic>
 #include <thread>
 #include <vector>
 #include <map>
+#include <deque>
+#include <new>
+#include <algorithm>
 #include "host.h"
 #include "inputlog.h"
 
@@ -41,6 +45,10 @@ void HostStateBlocksBack(void);
 size_t HostStateMaker(const void * address, size_t * offset, size_t * bytes);
 void HostStateMark(void);
 void HostStateBack(void);
+void HostStateMarkPush(void);                                           // posix/memory.cpp (and lowmem.cpp)
+void HostStateMarkBack(int mark);
+void HostStateMarkForget(int marks);
+void HostStateMarkEnd(void);
 int  HostStateStacks(void ** stacks, int most);                         // posix/kernel.cpp
 unsigned HostStateHash(unsigned * parts);                               // src/JSRF/Player/CPlayer.cpp
 #ifdef _WIN32
@@ -187,12 +195,12 @@ bool Same(const std::vector<Region> & a, const std::vector<Region> & b) {
 		if (a[i].at != b[i].at || a[i].bytes != b[i].bytes) return false;
 	return true;
 }
-size_t Pages(bool back) {
+size_t Pages(const std::vector<Region> & regions, bool back) {
 	struct Piece { char * at, * saved; size_t bytes; };
 	static std::vector<Piece> pieces;
 	pieces.clear();
 	const size_t PIECE = 64 * PAGE;
-	for (const Region & r : s_regions)
+	for (const Region & r : regions)
 		for (size_t at = 0; at < r.bytes; at += PIECE) pieces.push_back({ r.at + at, r.saved + at, r.bytes - at < PIECE ? r.bytes - at : PIECE });
 	std::atomic<size_t> next{0}, written{0};
 	auto work = [&] {
@@ -226,23 +234,23 @@ void Save() {
 	}
 }
 
-// Puts the game back as it was saved: each page that differs. The runs taken since are given back and those given
-// back are taken again. Returns the pages written
-size_t Restore(size_t * bytesChanged, int * taken, int * given) {
+// Puts the game back as it was saved (in those regions): each page that differs. The runs taken since are given back
+// and those given back are taken again. Returns the pages written
+size_t RestoreRegions(std::vector<Region> & saved, size_t * bytesChanged, int * taken, int * given) {
 	std::vector<Region> now;
 	Regions(now);
 	*taken = *given = 0;
-	bool same = Same(now, s_regions);
+	bool same = Same(now, saved);
 	char * last = nullptr;
 	if (!same) for (const Region & n : now) {
 		if (!n.run || Base(n) == last) continue;
 		last = Base(n);
 		bool was = false;
-		for (const Region & r : s_regions) was |= r.run && Base(r) == Base(n);
+		for (const Region & r : saved) was |= r.run && Base(r) == Base(n);
 		if (!was) HostStateGive(Base(n)), ++*taken;
 	}
 	last = nullptr;
-	if (!same) for (const Region & r : s_regions) {
+	if (!same) for (const Region & r : saved) {
 		if (!r.run || Base(r) == last) continue;
 		last = Base(r);
 		bool is = false;
@@ -254,21 +262,21 @@ size_t Restore(size_t * bytesChanged, int * taken, int * given) {
 	}
 #ifdef _WIN32
 	// each run of the saved game has committed what it had then, and no more
-	if (!same) for (size_t i = 0; i < s_regions.size();) {
-		if (!s_regions[i].run) { i++; continue; }
+	if (!same) for (size_t i = 0; i < saved.size();) {
+		if (!saved[i].run) { i++; continue; }
 		static std::vector<void *> ats;
 		static std::vector<size_t> sizes;
 		ats.clear(), sizes.clear();
 		size_t first = i;
-		for (; i < s_regions.size() && s_regions[i].run && s_regions[i].base == s_regions[first].base; i++)
-			if (s_regions[i].bytes) ats.push_back(s_regions[i].at), sizes.push_back(s_regions[i].bytes);
-		HostStateShape(s_regions[first].base, s_regions[first].whole, ats.data(), sizes.data(), (int)ats.size());
+		for (; i < saved.size() && saved[i].run && saved[i].base == saved[first].base; i++)
+			if (saved[i].bytes) ats.push_back(saved[i].at), sizes.push_back(saved[i].bytes);
+		HostStateShape(saved[first].base, saved[first].whole, ats.data(), sizes.data(), (int)ats.size());
 	}
 #endif
 	size_t pages = 0;
 	*bytesChanged = 0;
-	if (s_quick) pages = Pages(true);
-	else for (const Region & r : s_regions) {
+	if (s_quick) pages = Pages(saved, true);
+	else for (const Region & r : saved) {
 		for (size_t at = 0; at < r.bytes; at += PAGE) {
 			size_t n = r.bytes - at < PAGE ? r.bytes - at : PAGE;
 			if (!memcmp(r.at + at, r.saved + at, n)) continue;
@@ -277,6 +285,10 @@ size_t Restore(size_t * bytesChanged, int * taken, int * given) {
 			pages++;
 		}
 	}
+	return pages;
+}
+size_t Restore(size_t * bytesChanged, int * taken, int * given) {
+	size_t pages = RestoreRegions(s_regions, bytesChanged, taken, given);
 	HostStateBlocksBack();
 	HostStateBack();
 	return pages;
@@ -411,7 +423,7 @@ void HostStateSave() {
 	Regions(now);
 	if (!s_regions.empty() && Same(now, s_regions)) {
 		HostStateMark();
-		Pages(false);
+		Pages(s_regions, false);
 		return;
 	}
 	Forget();
@@ -494,3 +506,327 @@ int HostRollbackTick(unsigned long * ticks, double since) {
 	Begin();
 	return 0;
 }
+
+// ---- the game kept before each tick that may be played again (a race session: host/online.cpp) ---------------------
+//
+// As a game that rewinds keeps it (GGPO's way): before every tick that is run on a guess, and put back to any of those
+// kept, to the first whose guess was wrong. The newest kept is a whole copy of the regions (s_shadow); each one before
+// it is the pages that differ between it and the one after it, so that going back is putting those back, newest
+// first. A keep looks only at the pages written since the last: every page whole inside a region is kept from writes,
+// and the first write to one (HostStateWritten, from the crash handler: host/log.cpp) makes it writable and notes it.
+// What is not whole pages (a region's ends, the small ones) is compared at each keep. Regions taken or given back
+// between two keeps (another layout: rare, a run of the arena) are kept whole for the one before.
+namespace {
+size_t s_osPage;
+size_t OsPage() {
+	if (!s_osPage) {
+#ifdef _WIN32
+		SYSTEM_INFO info;
+		GetSystemInfo(&info);
+		s_osPage = info.dwPageSize;
+#else
+		s_osPage = (size_t)sysconf(_SC_PAGESIZE);
+#endif
+	}
+	return s_osPage;
+}
+void Writable(char * at, size_t bytes, bool writable) {
+#ifdef _WIN32
+	DWORD was;
+	VirtualProtect(at, bytes, writable ? PAGE_READWRITE : PAGE_READONLY, &was);
+#else
+	mprotect(at, bytes, writable ? PROT_READ | PROT_WRITE : PROT_READ);
+#endif
+}
+
+// The pages kept from writes, sorted, each with its region; and which were written since the last keep. Made anew
+// when the regions change: the old is not freed while a session keeps (a thread's fault may be looking at it)
+struct Table {
+	size_t bytes = 0, count = 0;
+	char ** pages = nullptr;
+	uint32_t * region = nullptr;
+	std::atomic<uint8_t> * written = nullptr;
+	size_t * list = nullptr;              // the pages written, by index, in the order they were
+	std::atomic<size_t> listed{0};
+};
+std::atomic<Table *> s_table{nullptr};
+std::vector<Table *> s_tables;            // every one made, freed at the session's end
+std::atomic_flag s_listing = ATOMIC_FLAG_INIT;   // held to look at the table or change it (a fault's, on any thread)
+struct Listing {
+	Listing() { while (s_listing.test_and_set(std::memory_order_acquire)) {} }
+	~Listing() { s_listing.clear(std::memory_order_release); }
+};
+bool s_untracked;                         // pages were kept from writes, and are not now
+struct Loose { uint32_t region; size_t offset, bytes; };
+std::vector<Loose> s_loose;               // what is not whole pages, compared at each keep
+
+struct Patch { uint32_t region; bool page; size_t offset, bytes, at; };   // page: a page kept from writes
+struct Kept {
+	uint32_t tick;
+	// how this one is had from the next kept (none for the newest): its pages put back, or its regions whole
+	std::vector<Patch> patches;
+	std::vector<char> data;
+	std::vector<Region> whole;
+};
+std::deque<Kept> s_ring;
+std::vector<Region> s_shadow;
+unsigned long s_ringKeeps, s_ringPages, s_ringWholes;
+
+void FreeRegions(std::vector<Region> & regions) {
+	for (Region & r : regions) {
+#ifdef _WIN32
+		if (r.saved) VirtualFree(r.saved, 0, MEM_RELEASE);
+#else
+		if (r.saved) munmap(r.saved, r.bytes ? r.bytes : 1);
+#endif
+		r.saved = nullptr;
+	}
+	regions.clear();
+}
+
+// Every page of the regions that is whole inside one is noted in a new table, and then kept from writes
+void Track(const std::vector<Region> & regions) {
+	size_t page = OsPage();
+	std::vector<std::pair<char *, uint32_t>> pages;
+	std::vector<std::pair<char *, size_t>> stretches;
+	s_loose.clear();
+	for (uint32_t r = 0; r < regions.size(); r++) {
+		char * at = regions[r].at, * end = at + regions[r].bytes;
+		char * first = (char *)(((uintptr_t)at + page - 1) & ~(uintptr_t)(page - 1));
+		char * last = (char *)((uintptr_t)end & ~(uintptr_t)(page - 1));
+		if (first >= last) {
+			if (end > at) s_loose.push_back({ r, 0, regions[r].bytes });
+			continue;
+		}
+		if (first > at) s_loose.push_back({ r, 0, (size_t)(first - at) });
+		if (end > last) s_loose.push_back({ r, (size_t)(last - at), (size_t)(end - last) });
+		for (char * p = first; p < last; p += page) pages.push_back({ p, r });
+		stretches.push_back({ first, (size_t)(last - first) });
+	}
+	std::sort(pages.begin(), pages.end());
+	// (in memory of the system's own, which no page kept from writes can be: the fault handler writes to it)
+	size_t count = pages.size(), bytes = sizeof(Table) + (count + 1) * (sizeof(char *) + sizeof(uint32_t) + sizeof(size_t) + 1) + 64;
+	char * room = Room(bytes);
+	if (!room) HostFatal("rollback: no room for the table of %zu pages", count);
+	Table * t = new (room) Table;
+	t->bytes = bytes;
+	t->count = count;
+	t->pages = (char **)(room + ((sizeof(Table) + 15) & ~(size_t)15));
+	t->list = (size_t *)(t->pages + count + 1);
+	t->region = (uint32_t *)(t->list + count + 1);
+	t->written = (std::atomic<uint8_t> *)(t->region + count + 1);
+	for (size_t i = 0; i < count; i++) t->pages[i] = pages[i].first, t->region[i] = pages[i].second, t->written[i].store(0);
+	s_tables.push_back(t);
+	{
+		Listing listing;
+		s_table.store(t);
+	}
+	for (const auto & stretch : stretches) Writable(stretch.first, stretch.second, false);
+}
+// No page is kept from writes any more
+void Untrack() {
+	Listing listing;
+	Table * t = s_table.exchange(nullptr);
+	if (!t) return;
+	s_untracked = true;
+	size_t page = OsPage();
+	for (size_t i = 0; i < t->count;) {   // (in stretches of pages one after another)
+		size_t j = i + 1;
+		while (j < t->count && t->pages[j] == t->pages[j - 1] + page) j++;
+		Writable(t->pages[i], (size_t)(t->pages[j - 1] + page - t->pages[i]), true);
+		i = j;
+	}
+}
+
+// The pages written since the last keep, each to that (on the game's thread), and kept from writes again: before
+// it is looked at, when it is only read (keep: another thread's write to it meanwhile waits for the lock,
+// HostStateWritten, and is noted after), or after, when it is written (put back)
+template <typename Each> size_t Drain(Table * t, bool reading, Each each) {
+	Listing listing;
+	size_t listed = t->listed.load(), page = OsPage();
+	for (size_t i = 0; i < listed; i++) {
+		size_t index = t->list[i];
+		t->written[index].store(0);
+		if (reading) Writable(t->pages[index], page, false);
+		each(index);
+		if (!reading) Writable(t->pages[index], page, false);
+	}
+	t->listed.store(0);
+	return listed;
+}
+
+void Keep(uint32_t tick) {
+	std::vector<Region> now;
+	Regions(now);
+	Kept * last = s_ring.empty() ? nullptr : &s_ring.back();
+	Table * t = s_table.load();
+	if (!t || !Same(now, s_shadow)) {   // the first keep, or another layout: every region whole
+		Untrack();
+		if (last) last->whole = std::move(s_shadow);
+		else FreeRegions(s_shadow);
+		s_shadow = now;
+		for (Region & r : s_shadow) {
+			r.saved = Room(r.bytes);
+			if (!r.saved) HostFatal("rollback: no room to keep %zu bytes", r.bytes);
+			memcpy(r.saved, r.at, r.bytes);
+		}
+		Track(s_shadow);
+		s_ringWholes++;
+	} else {
+		auto patch = [&](uint32_t r, bool page, size_t offset, size_t bytes) {
+			Region & region = s_shadow[r];
+			if (!memcmp(region.at + offset, region.saved + offset, bytes)) return;
+			if (last) {
+				last->patches.push_back({ r, page, offset, bytes, last->data.size() });
+				last->data.insert(last->data.end(), region.saved + offset, region.saved + offset + bytes);
+			}
+			memcpy(region.saved + offset, region.at + offset, bytes);
+		};
+		size_t page = OsPage();
+		s_ringPages += Drain(t, true, [&](size_t index) {
+			uint32_t r = t->region[index];
+			patch(r, true, (size_t)(t->pages[index] - s_shadow[r].at), page);
+		});
+		for (const Loose & l : s_loose) patch(l.region, false, l.offset, l.bytes);
+	}
+	s_ring.push_back({ tick, {}, {}, {} });
+	HostStateMarkPush();
+	s_ringKeeps++;
+}
+
+bool BackTo(uint32_t tick) {
+	size_t j = 0;
+	while (j < s_ring.size() && s_ring[j].tick != tick) j++;
+	if (j == s_ring.size()) return false;
+	size_t page = OsPage();
+	// back to the newest keep: what was written since, as it was then (or every region, when they changed since)
+	std::vector<Region> now;
+	Regions(now);
+	Table * t = s_table.load();
+	if (!t || !Same(now, s_shadow)) {
+		Untrack();
+		size_t bytes = 0;
+		int taken = 0, given = 0;
+		RestoreRegions(s_shadow, &bytes, &taken, &given);
+		Track(s_shadow);
+	} else {
+		Drain(t, false, [&](size_t index) {
+			const Region & region = s_shadow[t->region[index]];
+			memcpy(t->pages[index], region.saved + (t->pages[index] - region.at), page);
+		});
+		for (const Loose & l : s_loose) {
+			const Region & region = s_shadow[l.region];
+			if (memcmp(region.at + l.offset, region.saved + l.offset, l.bytes)) memcpy(region.at + l.offset, region.saved + l.offset, l.bytes);
+		}
+	}
+	// back through the keeps, the newest first
+	for (size_t i = s_ring.size() - 1; i-- > j;) {
+		Kept & k = s_ring[i];
+		if (!k.whole.empty()) {
+			Untrack();
+			FreeRegions(s_shadow);
+			s_shadow = std::move(k.whole);
+			size_t bytes = 0;
+			int taken = 0, given = 0;
+			RestoreRegions(s_shadow, &bytes, &taken, &given);
+			Track(s_shadow);
+			continue;
+		}
+		for (const Patch & p : k.patches) {
+			Region & region = s_shadow[p.region];
+			memcpy(region.saved + p.offset, k.data.data() + p.at, p.bytes);
+			if (p.page) Writable(region.at + p.offset, p.bytes, true);
+			memcpy(region.at + p.offset, k.data.data() + p.at, p.bytes);
+			if (p.page) Writable(region.at + p.offset, p.bytes, false);
+		}
+	}
+	s_ring.erase(s_ring.begin() + (long)j + 1, s_ring.end());
+	s_ring[j].patches.clear(), s_ring[j].data.clear();
+	FreeRegions(s_ring[j].whole);
+	HostStateBlocksBack();
+	HostStateMarkBack((int)j);
+	return true;
+}
+
+void ForgetBefore(uint32_t tick) {
+	int dropped = 0;
+	while (!s_ring.empty() && s_ring.front().tick < tick) {
+		FreeRegions(s_ring.front().whole);
+		s_ring.pop_front();
+		dropped++;
+	}
+	if (dropped) HostStateMarkForget(dropped);
+}
+
+void RingEnd() {
+	Untrack();
+	for (Kept & k : s_ring) FreeRegions(k.whole);
+	s_ring.clear();
+	FreeRegions(s_shadow);
+	s_loose.clear();
+	HostStateMarkEnd();
+	Listing listing;
+	for (Table * t : s_tables) {
+		size_t bytes = t->bytes;
+		t->~Table();
+#ifdef _WIN32
+		VirtualFree(t, 0, MEM_RELEASE);
+		(void)bytes;
+#else
+		munmap(t, bytes);
+#endif
+	}
+	s_tables.clear();
+}
+}   // namespace
+
+// A write to a page kept from writes (the crash handlers': host/log.cpp, on any thread): it is let be written and
+// noted. False: the address is in no such page
+bool HostStateWritten(void * address) {
+	if (!s_osPage) return false;   // (no page was ever kept from writes)
+	char * page = (char *)((uintptr_t)address & ~(uintptr_t)(s_osPage - 1));
+	{
+		Listing listing;
+		Table * t = s_table.load();
+		size_t low = 0, high = t ? t->count : 0;
+		while (low < high) {
+			size_t middle = (low + high) / 2;
+			if (t->pages[middle] < page) low = middle + 1;
+			else high = middle;
+		}
+		if (t && low < t->count && t->pages[low] == page) {
+			if (!t->written[low].exchange(1)) t->list[t->listed.fetch_add(1)] = low;
+			Writable(page, s_osPage, true);
+			return true;
+		}
+	}
+	// a page that was kept from writes when it was written may have been let be written since, before this thread
+	// came here (the session over, or its regions changed): the write is tried again, once
+	static thread_local char * again;
+	if (s_untracked && again != page) {
+		again = page;
+		return true;
+	}
+	again = nullptr;
+	return false;
+}
+// Pages that the system has made anew (a run given back, posix/memory.cpp; committed again, lowmem.cpp) are noted as
+// written: they may be writable now without a fault
+void HostStateWriting(void * at, size_t bytes) {
+	if (!s_table.load() || !bytes) return;
+	char * first = (char *)((uintptr_t)at & ~(uintptr_t)(s_osPage - 1));
+	for (char * p = first; p < (char *)at + bytes; p += s_osPage) HostStateWritten(p);
+}
+
+// For a race session (host/online.cpp): the game as it is before a tick is kept (after the last kept: a tick later
+// than it), the game is put back to as it was before a tick kept (false: none was), and what was kept before a tick
+// is let go of; and at the session's end every page is let be written again
+void HostStateKeep(uint32_t tick) { Keep(tick); }
+bool HostStateBackTo(uint32_t tick) { return BackTo(tick); }
+void HostStateForgetBefore(uint32_t tick) { ForgetBefore(tick); }
+void HostStateEnd() {
+	if (s_ringKeeps) HostLog("rollback: %lu keeps, %.1f pages of %zu KB written in each, %lu of every region whole", s_ringKeeps, (double)s_ringPages / s_ringKeeps, OsPage() / 1024, s_ringWholes);
+	s_ringKeeps = s_ringPages = s_ringWholes = 0;
+	RingEnd();
+}
+size_t HostStateKeptCount() { return s_ring.size(); }

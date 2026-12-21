@@ -32,6 +32,7 @@ BOOL NetGhostIs(const CPlayer * player);   // NetGhost.cpp: another player of a 
 void NetGhostPose(CPlayer * player);
 void NetGhostMeet(CPlayer * player);
 void NetGhostNameplate(CPlayer * player);
+void NetSessionNameplate(CPlayer * player);   // NetGhost.cpp: a race session's other racer's name
 void NetGhostPlainModels(CPlayer * player);
 
 #define ABS(x) ((x) < 0 ? -(x) : (x))
@@ -1325,6 +1326,7 @@ void CPlayer::DrawListDefault(unsigned phase) {
 		// port: a spectator of an event of the online world is not there to be seen, in their own game either
 		if (NetGhostIs(this) || this->controllerIndex != 0 || !NetRaceWatching()) this->DrawPlayer(phase);
 		if (phase == 5 && NetGhostIs(this)) NetGhostNameplate(this);   // port: the other player's name over them
+		else if (phase == 5) NetSessionNameplate(this);
 	}
 	if (phase == 5) NetGhostPlainModels(this);   // port: the other players shown as plain models
 }

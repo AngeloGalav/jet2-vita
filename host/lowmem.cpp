@@ -9,7 +9,36 @@
 
 extern "C" {
 __declspec(dllimport) void * __stdcall RtlCreateHeap(ULONG flags, void * base, SIZE_T reserve, SIZE_T commit, void * lock, void * parameters);
-void HostCallOnStack(void * top, DWORD (WINAPI * routine)(void *), void * parameter, DWORD * result);   // host/stack.asm
+// HostCallOnStack(top, routine, parameter, result): runs routine(parameter) on the stack ending at top and stores what
+// it returns. For the game's threads, whose stacks are the game's memory.
+extern "C" void HostCallOnStack(void * top, DWORD (WINAPI * routine)(void *), void * parameter, DWORD * result);
+__asm__(R"(
+	.intel_syntax noprefix
+	.text
+	.globl HostCallOnStack
+	.def HostCallOnStack; .scl 2; .type 32; .endef
+	.seh_proc HostCallOnStack
+HostCallOnStack:
+	push rbp
+	.seh_pushreg rbp
+	push rbx
+	.seh_pushreg rbx
+	mov rbp, rsp
+	.seh_setframe rbp, 0
+	.seh_endprologue
+	mov rbx, r9
+	mov rsp, rcx
+	and rsp, -16
+	sub rsp, 32
+	mov rcx, r8
+	call rdx
+	mov dword ptr [rbx], eax
+	mov rsp, rbp
+	pop rbx
+	pop rbp
+	ret
+	.seh_endproc
+)");
 }
 
 // The free space below 4 GB is held from the start of the renderer on (host/device.cpp), so that nothing the game is
@@ -55,7 +84,10 @@ Run * RunAt(void * base) {
 }
 }
 
-// VirtualAlloc, above 4 GB when Windows chooses the address.
+void HostStateWriting(void * at, size_t bytes);   // rollback.cpp
+
+// VirtualAlloc, above 4 GB when Windows chooses the address. (Pages committed again are made anew: rollback.cpp's ring
+// of a race session is to look at them at its next keep, HostStateWriting.)
 extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD protect) {
 	if (!address && (type & MEM_RESERVE)) {
 		AcquireSRWLockExclusive(&s_runLock);
@@ -64,6 +96,7 @@ extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD p
 		for (Run & run : *s_runs) {
 			if (run.live || run.bytes != Whole(bytes) || run.watch != watch) continue;
 			if ((type & MEM_COMMIT) && !VirtualAlloc(run.base, bytes, MEM_COMMIT, protect)) break;
+			if (type & MEM_COMMIT) HostStateWriting(run.base, bytes);
 			run.live = true, run.stack = stack, run.heap = nullptr;
 			s_stackNext = false;
 			void * got = run.base;
@@ -100,21 +133,29 @@ extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD p
 		return got;
 	}
 	void * got = VirtualAlloc(address, bytes, type, protect);
+	if (got && (type & MEM_COMMIT)) HostStateWriting(got, bytes);
 	NoteLowest(got, bytes);
 	return got;
 }
 
-// A whole allocation of HostLowAlloc's let go
+// A whole allocation of HostLowAlloc's let go. One let go already is not let go again, as Windows (and the Xbox)
+// refuses to: the game does let one go twice (FileManager's tag file, in CopyTagToImage and again in
+// WriteCombinedImage0 and 1). Released to Windows, a parked run's address was handed out anew while the run still had
+// it, and so handed out by both: two blocks at one address, which crashed 0.9.17 as the character select was let go.
 extern "C" BOOL HostLowFree(void * base) {
 	AcquireSRWLockExclusive(&s_runLock);
 	Run * run = RunAt(base);
-	if (run && run->live) {
+	bool live = run && run->live;
+	if (live) {
 		VirtualFree(run->base, run->bytes, MEM_DECOMMIT);
 		run->live = false;
-		ReleaseSRWLockExclusive(&s_runLock);
-		return TRUE;
 	}
 	ReleaseSRWLockExclusive(&s_runLock);
+	if (live) return TRUE;
+	if (run) {
+		SetLastError(ERROR_INVALID_ADDRESS);
+		return FALSE;
+	}
 	return VirtualFree(base, 0, MEM_RELEASE);
 }
 
@@ -199,7 +240,8 @@ extern "C" {
 __declspec(dllimport) void * __stdcall RtlDestroyHeap(void * heap);
 
 // For host/rollback.cpp. What the game has in its runs now, but its threads' stacks: each stretch of a run that is
-// committed to read and write (one of no bytes for a run that has none), with the run it is of. Returns how many
+// committed to read and write, or to read (rollback.cpp's ring keeps pages from writes), one of no bytes for a run that
+// has none, with the run it is of. Returns how many
 int HostStateSpans(void ** bases, size_t * wholes, void ** ats, size_t * sizes, int most) {
 	AcquireSRWLockShared(&s_runLock);
 	int count = 0;
@@ -209,7 +251,7 @@ int HostStateSpans(void ** bases, size_t * wholes, void ** ats, size_t * sizes, 
 		MEMORY_BASIC_INFORMATION m;
 		for (char * p = run.base; p < run.base + run.bytes && VirtualQuery(p, &m, sizeof m); p = (char *)m.BaseAddress + m.RegionSize) {
 			char * end = (char *)m.BaseAddress + m.RegionSize < run.base + run.bytes ? (char *)m.BaseAddress + m.RegionSize : run.base + run.bytes;
-			if (m.State != MEM_COMMIT || m.Protect != PAGE_READWRITE) continue;
+			if (m.State != MEM_COMMIT || (m.Protect != PAGE_READWRITE && m.Protect != PAGE_READONLY)) continue;
 			if (count > before && count <= most && (char *)ats[count - 1] + sizes[count - 1] == p) {
 				sizes[count - 1] += (size_t)(end - p);
 				continue;
@@ -257,7 +299,7 @@ void HostStateShape(void * base, size_t whole, void ** ats, size_t * sizes, int 
 		char * to = i < count ? (char *)ats[i] : (char *)base + whole;
 		for (char * p = from; p < to && VirtualQuery(p, &m, sizeof m); p = (char *)m.BaseAddress + m.RegionSize) {
 			char * end = (char *)m.BaseAddress + m.RegionSize < to ? (char *)m.BaseAddress + m.RegionSize : to;
-			if (m.State == MEM_COMMIT && m.Protect == PAGE_READWRITE) VirtualFree(p, (SIZE_T)(end - p), MEM_DECOMMIT);
+			if (m.State == MEM_COMMIT && (m.Protect == PAGE_READWRITE || m.Protect == PAGE_READONLY)) VirtualFree(p, (SIZE_T)(end - p), MEM_DECOMMIT);
 		}
 		if (i < count) {
 			if (sizes[i] && !VirtualAlloc(ats[i], sizes[i], MEM_COMMIT, PAGE_READWRITE)) HostFatal("rollback: %zu bytes of a run could not be committed again", sizes[i]);
@@ -268,6 +310,10 @@ void HostStateShape(void * base, size_t whole, void ** ats, size_t * sizes, int 
 // (the other systems' arena has these to keep: host/posix/memory.cpp, kernel.cpp)
 void HostStateMark(void) {}
 void HostStateBack(void) {}
+void HostStateMarkPush(void) {}
+void HostStateMarkBack(int) {}
+void HostStateMarkForget(int) {}
+void HostStateMarkEnd(void) {}
 void HostStateHeap(void ** lists, size_t * listsBytes, void ** listed, size_t * listedBytes) { *lists = *listed = nullptr, *listsBytes = *listedBytes = 0; }
 int HostStateRuns(void **, size_t *, int) { return 0; }
 int HostStateStacks(void **, int) { return 0; }

@@ -66,15 +66,17 @@ static void Fresh(CPlayer * me) {
 	}
 }
 
-// A race's line has the four places the game's own race has. The racers past the fourth, and the game's own, begin in
-// them too, one inside another: nobody meets another's body on the line, nor for the first five seconds of the race
+// A race's line has the four places the game's own race has. The racers past the fourth begin in them too, one inside
+// another: nobody meets another's body on the line, nor for the first five seconds of the race
 // (CPlayer::SetupSphereQuery and the stand-ins' NetGhostMeet ask)
 BOOL NetSessionActive();   // Player/NetGhost.cpp: a race session, where it is by the session's ticks, the same on every machine
+CPlayer * NetSessionMinePlayer();   // its racer of this machine, or NULL
 extern "C" int HostRaceTick(void);
+extern "C" int HostRaceRate(void);   // the session's ticks a second
 extern "C" int HostRaceGo(void);
 unsigned NetSessionTime();
 BOOL NetRaceApart() {
-	if (NetSessionActive()) return HostRaceTick() < HostRaceGo() + 5 * 120;
+	if (NetSessionActive()) return HostRaceTick() < HostRaceGo() + 5 * HostRaceRate();
 	return s_apart && HostNetState() == 3 && HostGameSeconds() - s_apartAt < 0.5;
 }
 
@@ -174,6 +176,10 @@ void NetItemsTick(CPlayer * me);   // NetItems.cpp
 BOOL NetSessionTick();     // Player/NetGhost.cpp: a race session
 BOOL NetSessionReady();
 int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
+	// (in a race session the mission's player is racer 0, whoever's that is: this machine's is another, maybe, and
+	// what is asked here is of it. Nothing here does anything to a racer, which would be done in this game alone)
+	CPlayer * own = me;
+	if (NetSessionActive() && NetSessionMinePlayer() != NULL) me = NetSessionMinePlayer();
 	NetItemsTick(me);
 	int track, racers, mine;
 	float left;
@@ -246,7 +252,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 			s_back.mission = to;
 			memcpy(s_back.at, at, sizeof at);
 			s_back.angle = (int)me->angleY;
-			me->setQuantities(-1, 100, -1);   // (and the health the next stage's player is made with: all of it)
+			own->setQuantities(-1, 100, -1);   // (and the health the next stage's player is made with: all of it. The game goes from here)
 			since = 0.0, went = now;
 			s_apart = FALSE;
 			*place = 0;
@@ -264,7 +270,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 		static int moves;
 		if (mission != in) in = mission, since = HostGameSeconds(), from = me->position, moves = 0;
 		float dx = me->position.x - from.x, dz = me->position.z - from.z;
-		if (!HostNetTrack((int)mission) && moves < 3 && HostGameSeconds() - since < 3.0 && dx * dx + dz * dz < 36.0f &&
+		if (!HostNetTrack((int)mission) && !NetSessionActive() && moves < 3 && HostGameSeconds() - since < 3.0 && dx * dx + dz * dz < 36.0f &&
 		    NetGhostNear(&me->position, 6.0f, FALSE) >= 0) {
 			for (int n = 0; n < 24; n++) {
 				int turn = ((HostNetGraffitiId() * 3 + n) % 8) * 8192;
@@ -486,7 +492,7 @@ void NetRaceHud() {
 	BOOL counted = NetSessionActive() && phase >= COUNT && phase <= PLAY;
 	if (counted) {
 		int to = HostRaceGo() - HostRaceTick();
-		left = to > 0 ? to / 120.0f : 0.0f;
+		left = to > 0 ? (float)to / (float)HostRaceRate() : 0.0f;
 		phase = to > 0 ? COUNT : PLAY;
 	}
 	if (phase == COUNT) {
@@ -496,7 +502,7 @@ void NetRaceHud() {
 		return;
 	}
 	// (a race session's clock is its ticks since the start, and its racer's time the session's: Player/NetGhost.cpp)
-	double run = (HostRaceTick() - HostRaceGo()) / 120.0;
+	double run = (double)(HostRaceTick() - HostRaceGo()) / HostRaceRate();
 	unsigned done = NetSessionTime();
 	if (phase == PLAY && run >= 0.0 && run < 1.2) {
 		strcpy(text, "GO!");

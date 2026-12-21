@@ -10,6 +10,8 @@
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <deque>
+#include <vector>
 #include "host.h"
 #include "p32.h"
 #if defined(__GLIBC__) || defined(__APPLE__)
@@ -18,6 +20,7 @@
 
 // src/JSRF/Files/WideFiles.cpp: frees what the data-file loaders built from the block [block, block + size)
 void WideBlockFreed(void * block, size_t size);
+void HostStateWriting(void * at, size_t bytes);   // rollback.cpp
 
 extern "C" {
 char * g_image;   // where the program is loaded (log.cpp)
@@ -183,6 +186,7 @@ bool GivePages(void * base) {
 	Locked locked(&s_pagesLock);
 	size_t bytes = RunBytes(base);
 	if (!bytes) return false;
+	HostStateWriting(base, bytes);   // (its pages are made anew: rollback.cpp's ring is to look at them at its next keep)
 	uint64_t piece = (uint64_t)(uintptr_t)base >> 16;
 	SetBits(s_first, piece, 1, false);
 	SetBits(s_taken, piece, bytes / PIECE, false);
@@ -442,6 +446,42 @@ void HostStateBack(void) {
 	for (int i = 0; i < s_pool.count; i++) s_fresh.Add(s_pool.runs[i]);   // (those the play before did not get to)
 	s_pool = s_fresh;
 	s_fresh.count = 0;
+}
+// The same for a session that keeps the game before each tick it may play again (rollback.cpp's ring): a mark of
+// each keep, the oldest first, with the runs parked then and how many fresh ones there were. Put back to one of them,
+// the runs asked of the system since are the ones taken again, in their order
+struct Mark { std::vector<Run> parked; int fresh; };
+static std::deque<Mark> s_marks;
+void HostStateMarkPush(void) {
+	Locked locked(&s_pagesLock);
+	s_marks.push_back({ std::vector<Run>(s_parked.runs, s_parked.runs + s_parked.count), s_fresh.count });
+}
+void HostStateMarkBack(int index) {
+	Locked locked(&s_pagesLock);
+	if (index < 0 || index >= (int)s_marks.size()) return;
+	const Mark & mark = s_marks[index];
+	s_parked.count = 0;
+	for (const Run & run : mark.parked) s_parked.Add(run);
+	static Runs pool;
+	pool.count = 0;
+	for (int i = mark.fresh; i < s_fresh.count; i++) pool.Add(s_fresh.runs[i]);
+	for (int i = 0; i < s_pool.count; i++) pool.Add(s_pool.runs[i]);
+	s_pool = pool;
+	s_fresh.count = mark.fresh;
+	s_marks.erase(s_marks.begin() + index + 1, s_marks.end());
+}
+void HostStateMarkForget(int count) {
+	Locked locked(&s_pagesLock);
+	while (count-- > 0 && !s_marks.empty()) s_marks.pop_front();
+	int drop = s_marks.empty() ? s_fresh.count : s_marks.front().fresh;   // (the fresh runs before the oldest mark are no longer to be taken again)
+	for (int i = drop; i < s_fresh.count; i++) s_fresh.runs[i - drop] = s_fresh.runs[i];
+	s_fresh.count -= drop;
+	for (Mark & mark : s_marks) mark.fresh -= drop;
+}
+void HostStateMarkEnd(void) {
+	Locked locked(&s_pagesLock);
+	s_marks.clear();
+	s_fresh.count = s_pool.count = 0;
 }
 // What the arena's heap keeps outside the arena: its lists
 void HostStateHeap(void ** lists, size_t * listsBytes, void ** listed, size_t * listedBytes) {

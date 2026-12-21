@@ -1269,34 +1269,6 @@ void NetDoorsName(int kind, float alpha) {
 	drawText(RIGHT - TextStringWidth(SCALE, text), TOP, 1.1f, (DWORD)((alpha > 1.0f ? 1.0f : alpha) * 255.0f) << 24 | 0x0C4470, SCALE, SCALE, text);
 }
 
-// Whether this game's player is on a race's track, which only a race leads to
-// The route of one of the game's own racers over the track this game is on (Player/NetGhost.cpp makes them), or NULL
-// when the track has none. A City Rush's is not in its own file, whose one route is for a player who is done: it
-// is the second route of the file of the same race against the game (chapter 21), which is read for it and kept. The race
-// down Dogenzaka Hill has three, one for each of the three it is run against.
-extern "C" void * HostDiscFileWhole(const char * name, unsigned * size);   // host/files.cpp
-void * NetDoorsRivalRoute(int index) {
-	CMission * mission = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
-	int arena = mission != NULL ? ArenaOf(mission->missionId) : -1;
-	if (arena < 0) return NULL;
-	if (s_arenas[arena].chapter != 20) {
-		UINT count = mission->layout->playerPaths.count;
-		return s_arenas[arena].chapter == 9 && count > 0 ? (Route *)mission->layout->playerPaths.offset.p + index % count : NULL;
-	}
-	static MissionBin * against[ARENAS];
-	static BOOL tried[ARENAS];
-	if (!tried[arena]) {
-		tried[arena] = TRUE;
-		char path[64];
-		sprintf(path, "D:\\Media\\Mission\\mssn21%02u.bin", s_arenas[arena].versus);
-		void * block = HostDiscFileWhole(path, NULL);
-		against[arena] = block != NULL ? WideLoadMission(block) : NULL;
-		HostLog("doors: the game's own racer of this track has %s", against[arena] != NULL && against[arena]->playerPaths.count > 1 ? "its route" : "no route");
-	}
-	MissionBin * bin = against[arena];
-	return bin != NULL && bin->playerPaths.count > 1 ? (Route *)bin->playerPaths.offset.p + 1 : NULL;
-}
-
 // Whether a player with no health left is the online world's to put back (NetRace.cpp), and the mission's own game
 // over is not shown (CMission::startBlockingCall)
 BOOL NetDoorsRespawns(UINT missionId) { return Online() && missionId >> 16 == CHAPTER; }
