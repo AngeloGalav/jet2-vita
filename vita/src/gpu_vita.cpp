@@ -1,41 +1,718 @@
-// The GPU under the Xbox device, on the Vita: a first shape of it over vitaGL, drawing nothing yet — enough for the
-// game to start, mix its sound and move its clocks while the real renderer comes. The interface is host/gpu.h.
+// The GPU under the Xbox device, on the Vita: vitaGL — GL ES 1.00 on the SGX543. The interface is host/gpu.h.
+//
+// The game's HLSL arrives as source (host/shaders.cpp writes it); hlsl2glsl turns it to GLSL and says where each
+// cbuffer member sits in the blob a draw sends, and the draw uploads what changed. The cbuffers are the only
+// constants and the draws are always indexed, which keeps the GL side simple: one program per vertex+pixel pair,
+// linked lazily when a pair first draws.
+//
+// The y: the HLSL already flips it (its ndc.y is 1 - the guest's), so the clip space it writes is GL's own and the
+// picture stands upright in a GL framebuffer — with the winding that came with the flip, which is why the front
+// is set to GL_CW. Viewports and scissors, which the game gives top-down, are the two places that still flip.
+//
+// Memory: textures are uploaded to vitaGL's own pools (DXT stays DXT — the SGX decodes it in hardware), so a
+// texture costs its disc size twice: once in the game's arena, once here. The init (window_vita.cpp) sizes the
+// pools with that in mind.
 #include "gpu.h"
+#include "hlsl2glsl.h"
 
 #include <vitaGL.h>
 
+#include <stdio.h>
+#include <string.h>
+#include <algorithm>
+#include <map>
+#include <utility>
+#include <vector>
+
+#include "host.h"
+
 namespace gpu {
 
-struct Texture {};
-struct Shader {};
-struct Geometry {};
+struct gpu::Texture {
+	GLuint tex = 0;      // the GL texture; 0 for a depth surface, which is a renderbuffer
+	GLuint rb = 0;       // that renderbuffer
+	GLuint fbo = 0;      // its framebuffer, made when it is first drawn to or cleared
+	GLuint attachedDepth = 0;   // of a colour target: the renderbuffer attached as its depth
+	GLuint width = 1, height = 1, depth = 1;
+	GLenum target = GL_TEXTURE_2D;
+	Format format = FORMAT_BGRA8;
+	Kind kind = KIND_2D;
+};
+
+struct gpu::Shader {
+	GLuint shader = 0;   // compiled, not yet linked: a program needs both halves
+	bool vertex = false;
+	std::vector<hlsl2glsl::Constant> constants;
+	uint16_t attributes = 0;
+	bool vertexId = false;
+	std::vector<hlsl2glsl::Texture> textures;   // what it samples, so LinkFor can bind and size them
+};
+
+struct gpu::Geometry {
+	GLuint vbo = 0, ibo = 0;
+	UINT stride = 0, vertexCount = 0, indexCount = 0;
+	GLenum indexType = GL_UNSIGNED_SHORT;
+};
 
 namespace {
 
+// A vertex and a pixel shader, linked: what GL draws with, and what to upload for each draw.
+struct Linked {
+	GLuint program = 0;
+	struct Upload {
+		GLint loc;
+		uint32_t offset;
+		uint32_t slots;
+		bool matrix;
+		bool pixel;   // from the pixel constants, else the vertex ones
+	};
+	std::vector<Upload> uploads;
+	GLint attr[16];
+	GLint vertexId = -1;
+	GLint slices[4] = { -1, -1, -1, -1 }, texel[4] = { -1, -1, -1, -1 };
+};
+
+const GLenum comparisons[8] = { GL_NEVER, GL_LESS, GL_EQUAL, GL_LEQUAL, GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS };
+const GLenum blends[13] = { GL_ZERO, GL_ONE, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+                            GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA, GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR,
+                            GL_SRC_ALPHA_SATURATE, GL_ONE, GL_ZERO };   // the last two: the constant factor, which
+                                                            // the SGX has no way to blend by — it acts as white
+const GLenum blendOps[5] = { GL_FUNC_ADD, GL_FUNC_SUBTRACT, GL_FUNC_REVERSE_SUBTRACT, GL_MIN, GL_MAX };
+const GLenum stencilOps[8] = { GL_KEEP, GL_ZERO, GL_REPLACE, GL_INCR, GL_DECR, GL_INVERT, GL_INCR_WRAP, GL_DECR_WRAP };
+const GLenum topologies[5] = { GL_POINTS, GL_LINES, GL_LINE_STRIP, GL_TRIANGLES, GL_TRIANGLE_STRIP };
+const GLenum wraps[4] = { GL_REPEAT, GL_MIRRORED_REPEAT, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE };   // BORDER clamps
+
+const char * SolidVertexSource =
+	"precision highp float;\nattribute vec2 aPos;\nvoid main() { gl_Position = vec4(aPos, 0.0, 1.0); }\n";
+const char * SolidFragmentSource =
+	"precision highp float;\nuniform vec4 uColour;\nvoid main() { gl_FragColor = uColour; }\n";
+const char * BlitVertexSource =
+	"precision highp float;\nattribute vec2 aPos, aUv;\nvarying vec2 vUv;\n"
+	"void main() { vUv = aUv; gl_Position = vec4(aPos, 0.0, 1.0); }\n";
+const char * BlitFragmentSource =
+	"precision highp float;\nvarying vec2 vUv;\nuniform sampler2D uTex;\n"
+	"void main() { gl_FragColor = texture2D(uTex, vUv); }\n";
+
+GLuint MakeProgram(const char * vertex, const char * fragment, const char * what) {
+	auto compile = [&](GLenum type, const char * source) {
+		GLuint sh = glCreateShader(type);
+		glShaderSource(sh, 1, &source, nullptr);
+		glCompileShader(sh);
+		GLint ok = 0;
+		glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+		if (!ok) {
+			char log[2048];
+			glGetShaderInfoLog(sh, sizeof log, nullptr, log);
+			HostLog("vitaGL: %s %s: %s", what, type == GL_VERTEX_SHADER ? "vertex" : "fragment", log);
+			glDeleteShader(sh);
+			return (GLuint)0;
+		}
+		return sh;
+	};
+	GLuint vs = compile(GL_VERTEX_SHADER, vertex), fs = compile(GL_FRAGMENT_SHADER, fragment);
+	if (!vs || !fs) return 0;
+	GLuint prog = glCreateProgram();
+	glAttachShader(prog, vs);
+	glAttachShader(prog, fs);
+	glLinkProgram(prog);
+	glDeleteShader(vs);
+	glDeleteShader(fs);
+	GLint ok = 0;
+	glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+	if (!ok) {
+		char log[2048];
+		glGetProgramInfoLog(prog, sizeof log, nullptr, log);
+		HostLog("vitaGL: %s link: %s", what, log);
+		glDeleteProgram(prog);
+		return 0;
+	}
+	return prog;
+}
+
 class Vita : public Device {
 public:
+	Vita() {
+		glFrontFace(GL_CW);   // D3D's front, and the shaders' y flip leaves it that way in GL's window
+		glDisable(GL_CULL_FACE);
+		glEnable(GL_SCISSOR_TEST);
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+		glPixelStorei(GL_PACK_ALIGNMENT, 1);
+
+		GLuint quad[16] = { 0 };
+		glGenBuffers(1, &quad[0]);
+		glBindBuffer(GL_ARRAY_BUFFER, quad[0]);
+		const float corners[] = { -1, -1, 0, 0,  -1, 1, 0, 1,  1, -1, 1, 0,  1, 1, 1, 1 };
+		glBufferData(GL_ARRAY_BUFFER, sizeof corners, corners, GL_STATIC_DRAW);
+		quadVbo = quad[0];
+
+		solid = MakeProgram(SolidVertexSource, SolidFragmentSource, "solid");
+		blit = MakeProgram(BlitVertexSource, BlitFragmentSource, "blit");
+		if (blit) {
+			glUseProgram(blit);
+			glUniform1i(glGetUniformLocation(blit, "uTex"), 0);
+		}
+		solidColour = solid ? glGetUniformLocation(solid, "uColour") : -1;
+		solidPos = solid ? glGetAttribLocation(solid, "aPos") : -1;
+		blitPos = blit ? glGetAttribLocation(blit, "aPos") : -1;
+		blitUv = blit ? glGetAttribLocation(blit, "aUv") : -1;
+
+		GLuint white[1] = { 0xFFFFFFFF };
+		glGenTextures(1, &blank);
+		glBindTexture(GL_TEXTURE_2D, blank);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+	 GLint maxVertexUniform = 0, maxFragmentUniform = 0, maxTexture = 0, maxAttribs = 0;
+		glGetIntegerv(GL_MAX_VERTEX_UNIFORM_VECTORS, &maxVertexUniform);
+		glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_VECTORS, &maxFragmentUniform);
+		glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexture);
+		glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &maxAttribs);
+		HostLog("vitaGL: %s, %s; uniforms %d vertex %d fragment, textures to %d, %d attributes",
+		        (const char *)glGetString(GL_VERSION), (const char *)glGetString(GL_RENDERER),
+		        maxVertexUniform, maxFragmentUniform, maxTexture, maxAttribs);
+	}
+
 	const char * Name() override { return "vitaGL"; }
 
-	Texture * CreateTexture(const TextureDesc & desc, const SubData *) override { return new Texture; }
-	void Release(Texture * texture) override { delete texture; }
-	void ClearColour(Texture *, const float[], const RECT *, UINT) override {}
-	void ClearDepth(Texture *, bool, bool, float, uint8_t) override {}
-	void Copy(Texture *, Texture *) override {}
-	bool Read(Texture *, std::vector<uint8_t> &, UINT &, UINT &) override { return false; }
+	// ---- textures ---------------------------------------------------------------------------------------------
 
-	Shader * CreateShader(Stage, const std::string &, uint16_t) override { return nullptr; }
-	bool ShaderCached(Stage, const std::string &) override { return false; }
+	Texture * CreateTexture(const TextureDesc & d, const SubData * initial) override {
+		Texture * t = new Texture;
+		t->width = d.width;
+		t->height = d.height;
+		t->depth = d.depth;
+		t->format = d.format;
+		t->kind = d.kind;
+		if (d.format == FORMAT_DEPTH) {   // a depth surface is a renderbuffer: GL ES 1 has no depth textures here
+			glGenRenderbuffers(1, &t->rb);
+			glBindRenderbuffer(GL_RENDERBUFFER, t->rb);
+			glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, d.width, d.height);
+			glBindRenderbuffer(GL_RENDERBUFFER, 0);
+			return t;
+		}
+		glGenTextures(1, &t->tex);
+		t->target = d.kind == KIND_CUBE ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
+		glBindTexture(t->target, t->tex);
+		glTexParameteri(t->target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(t->target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(t->target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(t->target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
-	Geometry * CreateGeometry(const float *, UINT, UINT, const uint32_t *, UINT) override { return new Geometry; }
-	void Release(Geometry * geometry) override { delete geometry; }
+		bool compressed = d.format >= FORMAT_BC1 && d.format <= FORMAT_BC3;
+		UINT blockBytes = d.format == FORMAT_BC1 ? 8 : 16;
+		GLenum internal = GL_RGBA8, format = GL_BGRA, type = GL_UNSIGNED_BYTE;
+		if (compressed) internal = d.format == FORMAT_BC1 ? GL_COMPRESSED_RGBA_S3TC_DXT1_EXT
+		                 : d.format == FORMAT_BC2 ? GL_COMPRESSED_RGBA_S3TC_DXT3_EXT : GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
+		else if (d.format == FORMAT_FLOAT16) internal = GL_RGBA16F, format = GL_RGBA, type = GL_HALF_FLOAT;
+		UINT levels = d.generateMips ? 1 : d.levels;
+		UINT faces = d.kind == KIND_CUBE ? 6 : 1;
+		for (UINT face = 0; face < faces; face++)
+			for (UINT level = 0; level < levels; level++) {
+				UINT w = std::max(d.width >> level, 1u), h = std::max(d.height >> level, 1u);
+				UINT z = d.kind == KIND_3D ? std::max(d.depth >> level, 1u) : 1;
+				GLenum faceTarget = d.kind == KIND_CUBE ? GLenum(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face) : t->target;
+				const void * data = nullptr;
+				std::vector<uint8_t> packed;
+				if (initial && initial[face * levels + level].data) {
+					const SubData & s = initial[face * levels + level];
+					UINT rowBytes = compressed ? (w + 3) / 4 * blockBytes : w * 4;
+					UINT rows = compressed ? (h + 3) / 4 : h;
+					packed.resize(size_t(rowBytes) * rows * z);
+					for (UINT k = 0; k < z; k++)
+						for (UINT y = 0; y < rows; y++)
+							memcpy(&packed[size_t(k) * rows * rowBytes + size_t(y) * rowBytes],
+							       (const BYTE *)s.data + size_t(k) * s.slicePitch + size_t(y) * s.rowPitch, rowBytes);
+					data = packed.data();
+				}
+				UINT texH = h * z;   // a 3D texture is its slices stacked in one tall 2D one
+				if (compressed)
+					glCompressedTexImage2D(faceTarget, level, internal, w, texH, 0, GLsizei(packed.size()), data);
+				else
+					glTexImage2D(faceTarget, level, GLint(internal), GLsizei(w), GLsizei(texH), 0, format, type, data);
+			}
+		if (d.generateMips) glGenerateMipmap(t->target);
+		glBindTexture(t->target, 0);
+		if (glGetError() != GL_NO_ERROR) HostLog("vitaGL: texture %ux%u x%u kind %d format %d had an error", d.width, d.height, d.depth, d.kind, d.format);
+		return t;
+	}
 
-	void Submit(const Draw &) override {}
+	void Release(Texture * t) override {
+		if (!t) return;
+		if (t->fbo) {
+			if (boundFbo == t->fbo) boundFbo = 0;
+			glDeleteFramebuffers(1, &t->fbo);
+		}
+		if (t->tex) {
+			for (int i = 0; i < 4; i++)
+				if (boundTex[i] == t->tex) boundTex[i] = 0;
+			glDeleteTextures(1, &t->tex);
+		}
+		if (t->rb) glDeleteRenderbuffers(1, &t->rb);
+		delete t;
+	}
 
-	UINT Samples(UINT wanted) override { return 1; }
-	void EndFrame(Texture *, UINT, UINT) override {}
-	void Present() override { vglSwapBuffers(GL_FALSE); }
-	void SetVSync(bool) override {}
+	void ClearColour(Texture * target, const float rgba[4], const RECT * rects, UINT count) override {
+		glBindFramebuffer(GL_FRAMEBUFFER, TargetFbo(target));
+		boundFbo = target->fbo;
+		glViewport(0, 0, GLsizei(target->width), GLsizei(target->height));
+		if (!rects) {
+			glClearColor(rgba[0], rgba[1], rgba[2], rgba[3]);
+			glClear(GL_COLOR_BUFFER_BIT);
+			return;
+		}
+		for (UINT i = 0; i < count; i++) FillRect(target, rects[i], rgba);
+	}
+
+	void ClearDepth(Texture * target, bool depth, bool stencil, float z, uint8_t s) override {
+		if (!depth && !stencil) return;
+		glBindFramebuffer(GL_FRAMEBUFFER, TargetFbo(target));
+		boundFbo = target->fbo;
+		glViewport(0, 0, GLsizei(target->width), GLsizei(target->height));
+		glClearDepthf(z);
+		glClearStencil(s);
+		glClear((depth ? GL_DEPTH_BUFFER_BIT : 0) | (stencil ? GL_STENCIL_BUFFER_BIT : 0));
+	}
+
+	void Copy(Texture * to, Texture * from) override {
+		glBindFramebuffer(GL_FRAMEBUFFER, TargetFbo(to));
+		boundFbo = to->fbo;
+		glViewport(0, 0, GLsizei(to->width), GLsizei(to->height));
+		DrawQuad(from->tex, GL_NEAREST);
+	}
+
+	bool Read(Texture * texture, std::vector<uint8_t> & pixels, UINT & width, UINT & height) override {
+		glBindFramebuffer(GL_FRAMEBUFFER, TargetFbo(texture));
+		boundFbo = texture->fbo;
+		width = texture->width;
+		height = texture->height;
+		glFinish();
+		if (texture->format == FORMAT_FLOAT16) {
+			std::vector<float> halfs(size_t(width) * height * 4);
+			glReadPixels(0, 0, GLsizei(width), GLsizei(height), GL_RGBA, GL_FLOAT, halfs.data());
+			FloatToBgra(halfs.data(), width * 16, width, height, pixels);
+			FlipRows(pixels, width * 4, height);
+			return true;
+		}
+		pixels.resize(size_t(width) * height * 4);
+		glReadPixels(0, 0, GLsizei(width), GLsizei(height), GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+		FlipRows(pixels, width * 4, height);
+		for (size_t i = 0; i + 3 < pixels.size(); i += 4)   // GL's RGBA to the BGRA the game reads
+			std::swap(pixels[i], pixels[i + 2]);
+		return true;
+	}
+
+	// ---- shaders ----------------------------------------------------------------------------------------------
+
+	Shader * CreateShader(Stage stage, const std::string & source, uint16_t attributes) override {
+		hlsl2glsl::Program p = hlsl2glsl::Translate(source, stage == STAGE_VERTEX);
+		if (!p.ok) {
+			HostLog("vitaGL: %s: %s", stage == STAGE_VERTEX ? "vertex shader" : "pixel shader", p.error.c_str());
+			HostLog("---- HLSL ----\n%s---- GLSL ----\n%s", source.c_str(), p.glsl.c_str());
+			return nullptr;
+		}
+		GLuint sh = glCreateShader(stage == STAGE_VERTEX ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER);
+		const char * text = p.glsl.c_str();
+		glShaderSource(sh, 1, &text, nullptr);
+		glCompileShader(sh);
+		GLint ok = 0;
+		glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+		if (!ok) {
+			char log[4096];
+			glGetShaderInfoLog(sh, sizeof log, nullptr, log);
+			HostLog("vitaGL: %s would not compile: %s", stage == STAGE_VERTEX ? "vertex" : "pixel", log);
+			HostLog("---- GLSL ----\n%s", p.glsl.c_str());
+			glDeleteShader(sh);
+			return nullptr;
+		}
+		Shader * s = new Shader;
+		s->shader = sh;
+		s->vertex = stage == STAGE_VERTEX;
+		s->constants = p.constants;
+		s->attributes = p.attributes;
+		s->vertexId = p.vertexId;
+		s->textures = p.textures;
+		return s;
+	}
+
+	bool ShaderCached(Stage, const std::string &) override { return true; }   // made here, now, on this thread
+
+	// ---- geometry ---------------------------------------------------------------------------------------------
+
+	Geometry * CreateGeometry(const float * vertices, UINT stride, UINT vertexCount, const uint32_t * indices,
+	                          UINT indexCount) override {
+		Geometry * g = new Geometry;
+		g->stride = stride;
+		g->vertexCount = vertexCount;
+		g->indexCount = indexCount;
+		if (indexCount) {
+			glGenBuffers(1, &g->ibo);
+			glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g->ibo);
+			if (vertexCount < 0x10000) {
+				static std::vector<uint16_t> narrow;
+				narrow.resize(indexCount);
+				for (UINT i = 0; i < indexCount; i++) narrow[i] = uint16_t(indices[i]);
+				glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizei(indexCount * 2), narrow.data(), GL_STATIC_DRAW);
+				g->indexType = GL_UNSIGNED_SHORT;
+			} else {
+				glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizei(indexCount * 4), indices, GL_STATIC_DRAW);
+				g->indexType = GL_UNSIGNED_INT;
+			}
+		}
+		if (vertexCount && stride) {
+			glGenBuffers(1, &g->vbo);
+			glBindBuffer(GL_ARRAY_BUFFER, g->vbo);
+			glBufferData(GL_ARRAY_BUFFER, GLsizei(size_t(vertexCount) * stride), vertices, GL_STATIC_DRAW);
+		}
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+		boundVbo = boundIbo = 0;
+		return g;
+	}
+
+	void Release(Geometry * g) override {
+		if (!g) return;
+		if (g->vbo == boundVbo) boundVbo = 0;
+		if (g->ibo == boundIbo) boundIbo = 0;
+		if (g->vbo) glDeleteBuffers(1, &g->vbo);
+		if (g->ibo) glDeleteBuffers(1, &g->ibo);
+		delete g;
+	}
+
+	// ---- drawing ----------------------------------------------------------------------------------------------
+
+	void Submit(const Draw & r) override {
+		if (!r.colour || !r.vertexShader || !r.pixelShader) return;
+		RECT s = r.scissor;
+		s.left = std::max(s.left, LONG(0));
+		s.top = std::max(s.top, LONG(0));
+		s.right = std::min(s.right, (LONG)r.colour->width);
+		s.bottom = std::min(s.bottom, (LONG)r.colour->height);
+		UINT indexCount = r.geometry ? r.geometry->indexCount : r.indexCount;
+		if (s.right <= s.left || s.bottom <= s.top || !indexCount) return;
+		Linked * l = LinkFor(r.vertexShader, r.pixelShader);
+		if (!l) return;
+		if (l->program != boundProgram) {
+			glUseProgram(l->program);
+			boundProgram = l->program;
+			haveConstants = false;
+		}
+
+		glBindFramebuffer(GL_FRAMEBUFFER, TargetFbo(r.colour));
+		if (r.colour->fbo != boundFbo || r.colour->attachedDepth != (r.depth ? r.depth->rb : 0)) {
+			glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, r.depth ? r.depth->rb : 0);
+			glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, r.depth ? r.depth->rb : 0);
+			r.colour->attachedDepth = r.depth ? r.depth->rb : 0;
+			boundFbo = r.colour->fbo;
+		}
+
+		GLuint H = r.colour->height;
+		glViewport(GLint(r.viewport[0]), GLint(H - r.viewport[1] - r.viewport[3]), GLint(r.viewport[2]), GLint(r.viewport[3]));
+		glScissor(s.left, GLint(H - s.bottom), GLint(s.right - s.left), GLint(s.bottom - s.top));
+		ApplyState(r);
+
+		for (int i = 0; i < 4; i++) {
+			glActiveTexture(GL_TEXTURE0 + i);
+			Texture * t = r.textures[i];
+			GLuint tex = t && t->tex ? t->tex : blank;
+			GLenum target = t && t->kind == KIND_CUBE ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
+			if (boundTex[i] != tex) {
+				glBindTexture(target, tex);
+				boundTex[i] = tex;
+				boundSampler[i][0] = ~0;   // make it apply the sampler again
+			}
+			if (t) {
+				if (memcmp(boundSampler[i], &r.samplers[i], sizeof(Sampler)) != 0) {
+					memcpy(boundSampler[i], &r.samplers[i], sizeof(Sampler));
+					ApplySampler(target, r.samplers[i]);
+				}
+				if (l->slices[i] >= 0) {
+					glUniform1f(l->slices[i], GLfloat(t->depth));
+					glUniform1f(l->texel[i], 1.0f / GLfloat(t->height));
+				}
+			}
+		}
+		glActiveTexture(GL_TEXTURE0);
+
+		UploadConstants(l, r);
+
+		GLuint vbo = 0, ibo = 0;
+		UINT stride = r.stride;
+		if (r.geometry) {
+			vbo = r.geometry->vbo;
+			ibo = r.geometry->ibo;
+			stride = r.geometry->stride;
+		} else {
+			if (!dynVbo) glGenBuffers(1, &dynVbo);
+			if (!dynIbo) glGenBuffers(1, &dynIbo);
+			vbo = dynVbo;
+			ibo = dynIbo;
+			glBindBuffer(GL_ARRAY_BUFFER, vbo);
+			glBufferData(GL_ARRAY_BUFFER, GLsizei(size_t(r.vertexCount) * r.stride), r.vertices, GL_DYNAMIC_DRAW);
+			glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+			glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizei(size_t(r.indexCount) * 4), r.indices, GL_DYNAMIC_DRAW);
+		}
+		if (vbo != boundVbo) glBindBuffer(GL_ARRAY_BUFFER, vbo), boundVbo = vbo;
+		if (ibo != boundIbo) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo), boundIbo = ibo;
+
+		uint16_t attributes = r.vertexShader->attributes;
+		int want = 0;
+		for (int i = 0, dense = 0; i < 16; i++) {
+			if (!(attributes & (1 << i))) continue;
+			GLint loc = l->attr[i];
+			if (loc < 0) continue;
+			glEnableVertexAttribArray(GLuint(loc));
+			glVertexAttribPointer(GLuint(loc), 4, GL_FLOAT, GL_FALSE, GLint(stride), (const void *)(uintptr_t)(dense * 16));
+			want |= 1 << loc;
+			dense++;
+		}
+		if (l->vertexId >= 0) {
+			EnsureRamp(r.geometry ? r.geometry->vertexCount : r.vertexCount);
+			glBindBuffer(GL_ARRAY_BUFFER, ramp);
+			glEnableVertexAttribArray(GLuint(l->vertexId));
+			glVertexAttribPointer(GLuint(l->vertexId), 1, GL_FLOAT, GL_FALSE, 0, nullptr);
+			want |= 1 << l->vertexId;
+			glBindBuffer(GL_ARRAY_BUFFER, vbo);
+		}
+		for (int b = 0; b < 16; b++)
+			if ((enabled & ~want) & (1 << b)) glDisableVertexAttribArray(GLuint(b));
+		enabled = want;
+
+		glDrawElements(topologies[r.state.topology], GLint(indexCount),
+		               r.geometry ? r.geometry->indexType : GL_UNSIGNED_INT, nullptr);
+	}
+
+	void EndFrame(Texture * back, UINT pictureWidth, UINT pictureHeight) override {
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		boundFbo = 0;
+		glViewport(0, 0, 960, 544);
+		glDisable(GL_SCISSOR_TEST);
+		glDisable(GL_DEPTH_TEST);
+		glDisable(GL_STENCIL_TEST);
+		glDisable(GL_BLEND);
+		glDepthMask(GL_FALSE);
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+		glClearColor(0, 0, 0, 1);
+		glClear(GL_COLOR_BUFFER_BIT);
+		if (back && back->tex) {
+			float scale = std::min(960.0f / pictureWidth, 544.0f / pictureHeight);
+			UINT w = UINT(pictureWidth * scale), h = UINT(pictureHeight * scale);
+			UINT x = (960 - w) / 2, y = (544 - h) / 2;
+			glViewport(GLint(x), GLint(544 - y - h), GLsizei(w), GLsizei(h));
+			DrawQuad(back->tex, GL_LINEAR);
+		}
+		glEnable(GL_SCISSOR_TEST);
+	}
+
+	void Present() override { vglSwapBuffers(vsync ? GL_TRUE : GL_FALSE); }
+	void SetVSync(bool on) override { vsync = on; }
 	void Resize(UINT, UINT) override {}
+	UINT Samples(UINT) override { return 1; }
+
+private:
+	GLuint blank = 0, quadVbo = 0, solid = 0, blit = 0, ramp = 0;
+	GLuint rampCount = 0;
+	GLint solidColour = -1, solidPos = -1, blitPos = -1, blitUv = -1;
+	GLuint boundFbo = ~0u, boundProgram = ~0u, boundVbo = ~0u, boundIbo = ~0u;
+	GLuint boundTex[4] = { 0, 0, 0, 0 };
+	char boundSampler[4][sizeof(Sampler)];
+	int enabled = 0;
+	bool vsync = true;
+	GLuint dynVbo = 0, dynIbo = 0;
+	std::vector<float> lastVertex, lastPixel;
+	bool haveConstants = false;
+	std::map<std::pair<GLuint, GLuint>, Linked *> linked;
+
+	GLuint TargetFbo(Texture * t) {
+		if (!t->fbo) {
+			glGenFramebuffers(1, &t->fbo);
+			glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
+			if (t->tex) glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->tex, 0);
+			else glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, t->rb),
+				glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, t->rb);
+			if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+				HostLog("vitaGL: framebuffer of a %ux%u target is not complete", t->width, t->height);
+		}
+		return t->fbo;
+	}
+
+	void ApplySampler(GLenum target, const Sampler & s) {
+		GLenum minFilter;
+		if (s.maxLod == 0) minFilter = s.minLinear ? GL_LINEAR : GL_NEAREST;   // the first level only
+		else minFilter = (s.minLinear ? GL_LINEAR : GL_NEAREST) + (s.mipLinear ? 2 : 1);
+		glTexParameteri(target, GL_TEXTURE_MIN_FILTER, minFilter);
+		glTexParameteri(target, GL_TEXTURE_MAG_FILTER, s.magLinear ? GL_LINEAR : GL_NEAREST);
+		glTexParameteri(target, GL_TEXTURE_WRAP_S, wraps[s.address[0] & 3]);
+		glTexParameteri(target, GL_TEXTURE_WRAP_T, wraps[s.address[1] & 3]);
+		glTexParameterf(target, GL_TEXTURE_LOD_BIAS, s.lodBias);
+		if (s.anisotropic && s.maxAnisotropy > 1) glTexParameterf(target, GL_TEXTURE_MAX_ANISOTROPY_EXT, s.maxAnisotropy);
+	}
+
+	void ApplyState(const Draw & r) {
+		const State & s = r.state;
+		if (s.blendEnable) {
+			glEnable(GL_BLEND);
+			glBlendFuncSeparate(blends[s.srcColour % 13], blends[s.dstColour % 13],
+			                    blends[s.srcAlpha % 13], blends[s.dstAlpha % 13]);
+			glBlendEquationSeparate(blendOps[s.blendOp % 5], blendOps[s.blendOp % 5]);
+		} else glDisable(GL_BLEND);
+		glColorMask(s.writeMask & 1, s.writeMask & 2, s.writeMask & 4, s.writeMask & 8);
+		if (s.depthEnable) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+		glDepthFunc(comparisons[s.depthFunc & 7]);
+		glDepthMask(s.depthWrite);
+		if (s.stencilEnable) glEnable(GL_STENCIL_TEST); else glDisable(GL_STENCIL_TEST);
+		glStencilFunc(comparisons[s.stencilFunc & 7], r.stencilRef, s.stencilRead);
+		glStencilOp(stencilOps[s.stencilFail & 7], stencilOps[s.stencilDepthFail & 7], stencilOps[s.stencilPass & 7]);
+		if (s.cull == CULL_NONE) glDisable(GL_CULL_FACE);
+		else {
+			glEnable(GL_CULL_FACE);
+			glCullFace(s.cull == CULL_FRONT ? GL_FRONT : GL_BACK);
+		}
+		glPolygonMode(GL_FRONT_AND_BACK, s.wireframe ? GL_LINE : GL_FILL);
+		if (s.depthBias) {
+			glEnable(GL_POLYGON_OFFSET_FILL);
+			glPolygonOffset(0.0f, GLfloat(s.depthBias));
+		} else glDisable(GL_POLYGON_OFFSET_FILL);
+	}
+
+	void UploadConstants(Linked * l, const Draw & r) {
+		if (!haveConstants || lastVertex.size() != r.vertexConstantBytes / 4 ||
+		    memcmp(lastVertex.data(), r.vertexConstants, r.vertexConstantBytes) != 0) {
+			lastVertex.assign((const float *)r.vertexConstants, (const float *)r.vertexConstants + r.vertexConstantBytes / 4);
+			for (const Linked::Upload & u : l->uploads) {
+				if (u.pixel || u.loc < 0 || size_t(u.offset) + size_t(u.slots) * 16 > r.vertexConstantBytes) continue;
+				const float * at = (const float *)r.vertexConstants + u.offset / 4;
+				if (u.matrix) glUniformMatrix4fv(u.loc, GLint(u.slots / 4), GL_FALSE, at);
+				else glUniform4fv(u.loc, GLint(u.slots), at);
+			}
+		}
+		if (!haveConstants || lastPixel.size() != r.pixelConstantBytes / 4 ||
+		    memcmp(lastPixel.data(), r.pixelConstants, r.pixelConstantBytes) != 0) {
+			lastPixel.assign((const float *)r.pixelConstants, (const float *)r.pixelConstants + r.pixelConstantBytes / 4);
+			for (const Linked::Upload & u : l->uploads) {
+				if (!u.pixel || u.loc < 0 || size_t(u.offset) + size_t(u.slots) * 16 > r.pixelConstantBytes) continue;
+				const float * at = (const float *)r.pixelConstants + u.offset / 4;
+				if (u.matrix) glUniformMatrix4fv(u.loc, GLint(u.slots / 4), GL_FALSE, at);
+				else glUniform4fv(u.loc, GLint(u.slots), at);
+			}
+		}
+		haveConstants = true;
+	}
+
+	Linked * LinkFor(Shader * vs, Shader * ps) {
+		auto key = std::make_pair(vs->shader, ps->shader);
+		auto it = linked.find(key);
+		if (it != linked.end()) return it->second;
+		GLuint prog = glCreateProgram();
+		glAttachShader(prog, vs->shader);
+		glAttachShader(prog, ps->shader);
+		glLinkProgram(prog);
+		GLint ok = 0;
+		glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+		if (!ok) {
+			char log[4096];
+			glGetProgramInfoLog(prog, sizeof log, nullptr, log);
+			HostLog("vitaGL: link failed: %s", log);
+			glDeleteProgram(prog);
+			linked[key] = nullptr;
+			return nullptr;
+		}
+		Linked * l = new Linked;
+		l->program = prog;
+		for (const hlsl2glsl::Constant & c : vs->constants)
+			l->uploads.push_back({ glGetUniformLocation(prog, c.name.c_str()), c.offset, c.slots, c.matrix, false });
+		for (const hlsl2glsl::Constant & c : ps->constants)
+			l->uploads.push_back({ glGetUniformLocation(prog, c.name.c_str()), c.offset, c.slots, c.matrix, true });
+		for (int i = 0; i < 16; i++) {
+			char name[8];
+			snprintf(name, sizeof name, "attr%d", i);
+			l->attr[i] = glGetAttribLocation(prog, name);
+		}
+		l->vertexId = glGetAttribLocation(prog, "aVertexId");
+		glUseProgram(prog);
+		auto bindTextures = [&](const Shader * s) {
+			for (const hlsl2glsl::Texture & t : s->textures) {
+				glUniform1i(glGetUniformLocation(prog, t.name.c_str()), t.stage);
+				if (!t.slices.empty()) {   // a 3D texture sampled as a stack: the device says how deep it is
+					l->slices[t.stage] = glGetUniformLocation(prog, t.slices.c_str());
+					l->texel[t.stage] = glGetUniformLocation(prog, t.texel.c_str());
+				}
+			}
+		};
+		bindTextures(vs);
+		bindTextures(ps);
+		linked[key] = l;
+		haveConstants = false;
+		return l;
+	}
+
+	void EnsureRamp(UINT count) {
+		if (count <= rampCount) return;
+		rampCount = std::max(count, 4096u);
+		std::vector<float> ids(rampCount);
+		for (UINT i = 0; i < rampCount; i++) ids[i] = float(i);
+		if (!ramp) glGenBuffers(1, &ramp);
+		glBindBuffer(GL_ARRAY_BUFFER, ramp);
+		glBufferData(GL_ARRAY_BUFFER, GLsizei(rampCount * 4), ids.data(), GL_STATIC_DRAW);
+	}
+
+	// A rectangle of the target, in the game's top-down coordinates, filled with a colour: GL's glClear ignores
+	// the scissor, so a partial clear is a quad drawn into a viewport the size of the rectangle.
+	void FillRect(Texture * target, const RECT & r, const float rgba[4]) {
+		LONG left = std::max(r.left, LONG(0)), top = std::max(r.top, LONG(0));
+		LONG right = std::min(r.right, (LONG)target->width), bottom = std::min(r.bottom, (LONG)target->height);
+		if (right <= left || bottom <= top) return;
+		glViewport(GLint(left), GLint(target->height - bottom), GLint(right - left), GLint(bottom - top));
+		glUseProgram(solid);
+		glUniform4f(solidColour, rgba[0], rgba[1], rgba[2], rgba[3]);
+		DrawQuad(0, GL_NEAREST);
+	}
+
+	// A full-viewport quad: textured with the blit program when tex is one, plain with the solid program the
+	// caller already made current when it is not. Whatever the game's draw had enabled is disabled here.
+	void DrawQuad(GLuint tex, GLenum filter) {
+		glDisable(GL_DEPTH_TEST);
+		glDisable(GL_STENCIL_TEST);
+		glDisable(GL_BLEND);
+		glDepthMask(GL_FALSE);
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+		glBindBuffer(GL_ARRAY_BUFFER, quadVbo);
+		GLint pos = blitPos, uv = -1;
+		if (tex) {
+			glUseProgram(blit);
+			glBindTexture(GL_TEXTURE_2D, tex);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+			uv = blitUv;
+		} else pos = solidPos;
+		int want = 0;
+		if (pos >= 0) {
+			glEnableVertexAttribArray(GLuint(pos));
+			glVertexAttribPointer(GLuint(pos), 2, GL_FLOAT, GL_FALSE, 16, (const void *)uintptr_t(0));
+			want |= 1 << pos;
+		}
+		if (uv >= 0) {
+			glEnableVertexAttribArray(GLuint(uv));
+			glVertexAttribPointer(GLuint(uv), 2, GL_FLOAT, GL_FALSE, 16, (const void *)uintptr_t(8));
+			want |= 1 << uv;
+		}
+		for (int b = 0; b < 16; b++)
+			if ((enabled & ~want) & (1 << b)) glDisableVertexAttribArray(GLuint(b));
+		enabled = want;
+		boundVbo = quadVbo;
+		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		boundProgram = ~0u;   // the caller's program is not current any more
+		haveConstants = false;
+	}
+
+	static void FlipRows(std::vector<uint8_t> & pixels, UINT rowBytes, UINT height) {
+		std::vector<uint8_t> row(rowBytes);
+		for (UINT y = 0; y < height / 2; y++) {
+			memcpy(row.data(), &pixels[size_t(y) * rowBytes], rowBytes);
+			memcpy(&pixels[size_t(y) * rowBytes], &pixels[size_t(height - 1 - y) * rowBytes], rowBytes);
+			memcpy(&pixels[size_t(height - 1 - y) * rowBytes], row.data(), rowBytes);
+		}
+	}
 };
 
 }  // namespace

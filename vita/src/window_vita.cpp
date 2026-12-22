@@ -5,9 +5,13 @@
 
 #include <psp2/apputil.h>
 #include <psp2/power.h>
+#include <psp2/kernel/sysmem.h>
 #include <vitaGL.h>
 
+#include <algorithm>
+
 #include "host.h"
+#include "video.h"
 
 struct SDL_Window;
 extern SDL_Window * g_window;   // (host/window.cpp: nothing here — vitaGL holds the display, not SDL)
@@ -27,7 +31,17 @@ void HostVitaInit() {
 }
 
 void HostCreateWindow() {
-	vglInit(800);   // (960x544, the Vita's own screen)
+	// The pools: the display's own pictures need 960x544 twice over with its depth; a third of what is free (at
+	// least 8 MB, at most 32) becomes vitaGL's texture pool — a texture costs its disc size twice, once in the
+	// game's arena and once here — and the rest is left for the arena itself (memory_vita.cpp).
+	SceKernelFreeMemorySizeInfo free = { int(sizeof free) };
+	sceKernelGetFreeMemorySize(&free);
+	int ramPool = std::min(32 << 20, std::max(8 << 20, free.size_user / 3));
+	vglInitWithCustomSizes(256 << 10, 960, 544, ramPool, 1 << 20, 1 << 20, 6 << 20, SCE_GXM_MULTISAMPLE_NONE);
+	HostLog("vitaGL: %d MB of its texture pool of the %d MB free", ramPool >> 20, free.size_user >> 20);
+	g_options.width = 960;
+	g_options.height = 544;
+	g_options.fullscreen = true;
 	glViewport(0, 0, 960, 544);
 }
 

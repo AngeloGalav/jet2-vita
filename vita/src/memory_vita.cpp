@@ -351,6 +351,12 @@ void HostVitaInit();   // vita/src/window_vita.cpp: the app util and the clocks
 // The game runs on a thread of its own, of a stack the game's recursion fits: the Vita's first thread's is small.
 int main() {
 	HostVitaInit();
+	// the disc's files, where mkdata.py unpacked them, and a save folder of its own (host/files.cpp's drives)
+	setenv("JSRF_DATA", "ux0:/data/jet2", 0);
+	setenv("JSRF_SAVE", "ux0:/data/jet2/save", 0);
+	SceKernelFreeMemorySizeInfo free = { int(sizeof free) };
+	sceKernelGetFreeMemorySize(&free);
+	HostLog("free memory at the start: %d MB", free.size_user >> 20);
 	pthread_attr_t attr;
 	pthread_attr_init(&attr);
 	pthread_attr_setstacksize(&attr, 8 << 20);
