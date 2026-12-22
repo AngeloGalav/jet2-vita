@@ -396,6 +396,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 	// An event is played in the versus game's mode of its kind, with the word of that game's own missions (City Rush
 	// 20xx, Tagger's Tag 28xx); the world in its stage's, with the markers of what a player locks on to (0x40000),
 	// which the Garage's has and the streets' have not: the other players are there to boost at.
+	// The versus modes leave out the speed meter (0x2000000), so it is added.
 	{
 		CMission * running = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
 		static UINT of = (UINT)-1, own;
@@ -403,7 +404,7 @@ int NetRaceGoes(UINT mission, CPlayer * me, int * place) {
 			if (running->missionId != of) of = running->missionId, own = running->layout->missionFlags[0];
 			BOOL here = (int)mission == track || (track == 0 && (mission == 94 || mission == 95 || mission == 97));
 			BOOL playing = racing && phase >= COUNT && here;
-			UINT want = !playing ? own | 0x40000 : HostNetEventKind() == 1 ? 0x8D640200 : 0x8DE70600;
+			UINT want = !playing ? own | 0x40000 : (HostNetEventKind() == 1 ? 0x8D640200 : 0x8DE70600) | 0x2000000;
 			// A can taken is back in two minutes in a stage of the world, as in the versus game's Tagger's Tag, where
 			// two to four play. Here any number do, each of whose games loses the can another took: in a Tagger's Tag
 			// of the world one is back in fifteen seconds (PickupList::Exec1Default, NetItems.cpp)

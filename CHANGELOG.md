@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.9.25 (2026-12-21)
+
+- **Fixed:** the speed meter did not show in online races and Tagger's Tag.
+- 0.9.24 players can still play with you.
+
 ## v0.9.24 (2026-12-21)
 
 - **Speed counter:** your speed in units a second, beside the speed meter.
