@@ -14,6 +14,7 @@ import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.util.Log;
 import android.widget.ProgressBar;
 import android.widget.Toast;
@@ -35,12 +36,13 @@ public class LauncherActivity extends Jet2Activity {
     }
 
     // A test starts the game through the launcher, the one activity another program can start (am start -n
-    // org.jet2set.jet2/.LauncherActivity --es JSRF_SCRIPT ...): JSRF_... of its intent are the game's.
+    // org.jet2set.jet2/.LauncherActivity --es JSRF_SCRIPT ...): JSRF_... of its intent are the game's. On a phone with
+    // USB debugging on alone: on any other the intent is another app's.
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         Bundle extras = getIntent().getExtras();
-        if (extras == null) return;
+        if (extras == null || Settings.Global.getInt(getContentResolver(), Settings.Global.ADB_ENABLED, 0) == 0) return;
         Intent intent = new Intent(this, GameActivity.class);
         for (String name : extras.keySet())
             if (name.startsWith("JSRF_")) intent.putExtra(name, String.valueOf(extras.get(name)));
