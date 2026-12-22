@@ -40,12 +40,19 @@ int  NetGhostNear(const D3DVECTOR * at, float within, BOOL bots);      // Player
 static const float TAKEN_WITHIN = 400.0f;
 
 // The projectiles that are another game's, made here on its word: what becomes of them is not told again
-static CProjectile * s_theirs[32];
+static CProjectile * s_theirs[64];
 static BOOL s_making;   // one of them is being made
 
 static BOOL Theirs(const CProjectile * projectile) {
 	for (CProjectile * one : s_theirs)
 		if (one == projectile) return TRUE;
+	return FALSE;
+}
+
+// (no more of them than that: a mine lies until someone skates into it)
+static BOOL Room() {
+	for (CProjectile * one : s_theirs)
+		if (one == NULL) return TRUE;
 	return FALSE;
 }
 
@@ -214,6 +221,7 @@ void NetItemsTick(CPlayer * me) {
 			break;
 		}
 		case MINE:
+			if (!Room()) break;
 			s_making = TRUE;
 			Keep(new CMine(mission, eACTID_NOTINDEXED, eACTFLAG_NONE, &place, &none));
 			HostLog("items: a mine of another player's is laid at %.0f %.0f %.0f", at[0], at[1], at[2]);
@@ -234,6 +242,7 @@ void NetItemsTick(CPlayer * me) {
 				close->state = 1;
 				break;
 			}
+			if (!Room()) break;
 			s_making = TRUE;
 			CProjectile * blast = new CFallingProjectile(mission, eACTID_NOTINDEXED, eACTFLAG_NONE, &place, &none);
 			s_making = FALSE;
