@@ -350,6 +350,8 @@ void HostVitaInit();   // vita/src/window_vita.cpp: the app util and the clocks
 
 // The game runs on a thread of its own, of a stack the game's recursion fits: the Vita's first thread's is small.
 int main() {
+	// The game writes its log (jsrf.log) to the working folder: make that its own, where it can be found and read.
+	chdir("ux0:/data/jet2");
 	HostVitaInit();
 	// the disc's files, where mkdata.py unpacked them, and a save folder of its own (host/files.cpp's drives)
 	setenv("JSRF_DATA", "ux0:/data/jet2", 0);
