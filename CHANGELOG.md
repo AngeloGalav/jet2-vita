@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.9.26 (2026-12-22)
+
+- **Fixed:** a device you just linked could start online with an empty character. It now starts as the one with the most cash.
+- **Fixed:** the game used more and more memory the more you changed stages.
+- **Mods:** an archive with links in it is not unpacked.
+- **Online:** fixes for pickups, mines and character mods.
+- **Online needs 0.9.26.** Open the launcher to update.
+
 ## v0.9.25 (2026-12-21)
 
 - **Fixed:** the speed meter did not show in online races and Tagger's Tag.
