@@ -27,6 +27,9 @@
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
+#ifdef __vita__
+#include <psp2/kernel/threadmgr.h>   // sceKernelGetTLSAddr, for t_self below
+#endif
 
 extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD protect);   // memory.cpp
 
@@ -85,14 +88,18 @@ pthread_cond_t s_changed;   // anything that can be waited for changed
 std::vector<Object *> s_handles;   // a handle is 4 * (index + 1)
 std::vector<Thread *> s_ended;     // threads to join, and their stacks to free
 std::atomic<DWORD> s_nextThreadId { 1000 };
-#ifdef __vita__   // (no thread-local storage on the Vita: vita-elf-create cannot relocate it — a C library key of the
-namespace {       // C library's stands in, read and written through this the way t_self was)
-pthread_key_t s_selfKey;
-pthread_once_t s_selfOnce = PTHREAD_ONCE_INIT;
-void MakeSelfKey() { pthread_key_create(&s_selfKey, nullptr); }
-struct SelfSlot {
-	operator Thread * () { pthread_once(&s_selfOnce, MakeSelfKey); return (Thread *)pthread_getspecific(s_selfKey); }
-	SelfSlot & operator=(Thread * thread) { pthread_once(&s_selfOnce, MakeSelfKey); pthread_setspecific(s_selfKey, thread); return *this; }
+#ifdef __vita__   // (no thread-local storage on the Vita: vita-elf-create cannot relocate it. A slot of the kernel's
+namespace {       // own thread-local storage stands in, read and written through this the way t_self was. It has to
+const int kSelfTlsKey = 0;   // (newlib's own slot is 137; the kernel gives 256, of the thread's, all zeros at first)
+struct SelfSlot {           // be the kernel's own slot and not a C library key: making a key allocates, and the
+	operator Thread * () {   // game's malloc is the program's (crt.cpp's, wrapped at the link), so making one asks
+		Thread * * slot = (Thread * *)sceKernelGetTLSAddr(kSelfTlsKey);   // the arena's lock, which asks who the
+		return slot ? *slot : nullptr;   // thread is, which would wait for itself forever.
+	}
+	SelfSlot & operator=(Thread * thread) {
+		if (Thread * * slot = (Thread * *)sceKernelGetTLSAddr(kSelfTlsKey)) *slot = thread;
+		return *this;
+	}
 };
 SelfSlot t_self;
 }  // namespace

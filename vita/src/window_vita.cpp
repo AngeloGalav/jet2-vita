@@ -25,9 +25,9 @@ void HostVitaInit() {
 	SceAppUtilBootParam boot = {};
 	sceAppUtilInit(&init, &boot);
 	scePowerSetArmClockFrequency(444);
-	scePowerSetBusClockFrequency(444);
+	scePowerSetBusClockFrequency(222);
 	scePowerSetGpuClockFrequency(222);
-	scePowerSetGpuXbarClockFrequency(111);
+	scePowerSetGpuXbarClockFrequency(166);
 }
 
 void HostCreateWindow() {
@@ -37,6 +37,13 @@ void HostCreateWindow() {
 	SceKernelFreeMemorySizeInfo free = { int(sizeof free) };
 	sceKernelGetFreeMemorySize(&free);
 	int ramPool = std::min(32 << 20, std::max(8 << 20, free.size_user / 3));
+	// The game chains many passes and draws in a frame and the command buffers' defaults (VDM 128 KB, vertex 2 MB,
+	// fragment 512 KB, USSE 16 KB) do not fit one: an overflow is a data abort inside sceGxm, as sh2-vita found.
+	vglSetVDMBufferSize(1 << 20);
+	vglSetVertexBufferSize(4 << 20);
+	vglSetFragmentBufferSize(1 << 20);
+	vglSetUSSEBufferSize(2048 * 1024);
+	vglSetupRenderTargetScenesNum(1, 4);   // more scenes per surface, for a frame split between them
 	vglInitWithCustomSizes(256 << 10, 960, 544, ramPool, 1 << 20, 1 << 20, 6 << 20, SCE_GXM_MULTISAMPLE_NONE);
 	HostLog("vitaGL: %d MB of its texture pool of the %d MB free", ramPool >> 20, free.size_user >> 20);
 	g_options.width = 960;
