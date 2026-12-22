@@ -383,7 +383,7 @@ void OwnKeys(std::vector<uint8_t> & dat, unsigned k) {
 	for (size_t i = 8; i < root.size() && i <= 9; i++) {
 		if (!root[i].size || !c.Section(root[i], root[i].at, 0xFFFFFFFF, entries)) continue;
 		for (const modelcheck::Region & e : entries) {
-			if (!e.size) continue;
+			if (e.size < 4) continue;
 			uint32_t key = c.U32(e.at), fresh = 0x4A000000u | k << 8 | (uint32_t)renamed.size();
 			renamed.push_back({ key, fresh });
 			memcpy(&dat[e.at], &fresh, 4);

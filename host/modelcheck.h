@@ -252,6 +252,9 @@ inline bool CheckDat(const uint8_t * data, size_t size, std::string * why = null
 		static const uint32_t MOST[10] = { 13, 13, 1, 1, 1, 1, 10, 10, 4, 1 };
 		uint32_t count = 0;
 		if (!c.Section(root[i], root[i].at, i == 8 ? MOST[i] : 0xFFFFFFFF, entries, &count)) return done(false);
+		if (i >= 8)   // (every texture's key is read, those the game does not get to as well: host/skins.cpp)
+			for (const Region & e : entries)
+				if (e.size && e.size < 0x20) return done(c.Fail("texture too small", e.at));
 		if (entries.size() > MOST[i] && i != 8) entries.resize(MOST[i]);   // the game stops there
 		if (i < 8 && i % 2) models.slot[i].resize(entries.size());
 		for (size_t j = 0; j < entries.size(); j++) {
