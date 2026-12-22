@@ -60,7 +60,7 @@ The [modding guide](https://github.com/2Jet2Set/Jet2/blob/main/docs/MODDING.md) 
 
 ## More than one device
 
-**Link** in the launcher: **Get a Code** on one device, type it on the other. Your saves and your online player are then the same on both.
+**Link** in the launcher: **Get a Code** on the device that has your progress, type it on the other. Your saves and your online player are then the same on both.
 
 
 ## Online

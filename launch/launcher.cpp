@@ -1717,7 +1717,7 @@ static void DrawLink() {
 	Text(L"Your story's saves and your online player are then the same on all of them, by themselves.", x, y + 34, 17, BLACK, 0.7f, 0, wide);
 
 	y += 82;
-	Text(L"1.  On a device you play on", x, y, 21);
+	Text(L"1.  On the device that has your progress", x, y, 21);
 	bool make = Hit(x, y + 32, 210, 40, A_LINK, 0) || s_linkFocus == 0;
 	Fill(x, y + 32, 210, 40, BLACK);
 	Text(s_linkBusy == wire::LINK_MAKE ? L"Asking..." : L"Get a Code", x + 105, y + 38, 26, s_linkBusy ? GREY : make ? YELLOW : WHITE, 1, 1);
@@ -1745,7 +1745,7 @@ static void DrawLink() {
 		Fill(kx, ky, 52, 44, BLACK);
 		Text(k == LINK_DELETE ? L"<" : std::wstring(1, (wchar_t)(L'0' + (k + 1) % 10)), kx + 26, ky + 5, 32, s_linkBusy ? GREY : hot ? YELLOW : WHITE, 1, 1);
 	}
-	Text(L"This device becomes the same player as the other. Of the two story saves, the one played the longest is kept.", x, y + 156, 16, BLACK, 0.7f, 0, wide);
+	Text(L"The device you type it on becomes the other's player and loses its own online progress. The longer story save is kept.", x, y + 156, 16, BLACK, 0.7f, 0, wide);
 	if (!s_linkSaid.empty()) Text(s_linkSaid, x, y + 188, 20, s_linkGood ? BLACK : WHITE, 1, 0, wide);
 }
 

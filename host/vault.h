@@ -198,6 +198,7 @@ inline bool KeepSecret(const std::wstring & path, const uint8_t secret[32]) {
 		CopyFileW(path.c_str(), (path + L".old").c_str(), FALSE);
 		DeleteFileW(path.c_str());
 	}
+	DeleteFileW((path.substr(0, path.size() - 3) + L"last").c_str());   // (which of the other player's characters was played last: host/online.cpp)
 	return MoveFileExW(fresh.c_str(), path.c_str(), 0) != 0;
 }
 

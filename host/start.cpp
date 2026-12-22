@@ -87,6 +87,9 @@ extern "C" int HostNetGangCharacter(void);   // host/online.cpp
 extern "C" void HostNetRemember(int character);
 extern "C" int HostNetRemembered(int * persona, int * character);
 extern "C" void HostNetPersonaFirst(int which);
+extern "C" int HostNetPersona(void);
+extern "C" int HostNetPersonas(int index, int * which, int * gang, int * cash, int * reputation);
+extern "C" void HostNetPersonaPick(int which);
 extern "C" int HostNetOwnsCharacter(int character);
 extern "C" int HostNetHasName(void);
 extern "C" int HostNetOnlineAvailable(void);
@@ -172,7 +175,7 @@ void HostSkipToMission() {
 	// online world, as Online does: as the player of the world and the character last played there, in the gang that
 	// player is in (or the first). One who has no name yet, or whom the server does not answer, is at the title instead
 	if (value && !strcmp(value, "online")) {
-		static int stage, joined;
+		static int stage, joined, remembered;
 		CActBase * to = g_lpActMan ? g_lpActMan->GetAction((eACTID)0) : NULL;
 		if (!to) return;
 		int & at = *HostSequenceMethod(to);
@@ -185,7 +188,8 @@ void HostSkipToMission() {
 				return;
 			}
 			int persona = 0, character = 0;
-			if (HostNetRemembered(&persona, &character)) HostNetPersonaFirst(persona);
+			remembered = HostNetRemembered(&persona, &character);
+			if (remembered) HostNetPersonaFirst(persona);
 			HostNetConnect();
 			at = SEQUENCE_NOP;
 			stage = 1;
@@ -200,6 +204,17 @@ void HostSkipToMission() {
 				at = SEQUENCE_WAITLOGOS;
 				step = 2;
 				return;
+			}
+			if (lobby == 3 && !remembered) {   // (a device just linked: the one of theirs with the most cash)
+				remembered = 1;
+				int best = HostNetPersona(), most = -1, which, gang, cash, reputation;
+				for (int i = 0; HostNetPersonas(i, &which, &gang, &cash, &reputation); i++)
+					if (gang != 0 && (cash > most || (cash == most && which == HostNetPersona()))) best = which, most = cash;
+				if (best != HostNetPersona()) {
+					HostLog("straight into the online world: as player %d of theirs, who has the most cash", best);
+					HostNetPersonaPick(best);
+					return;
+				}
 			}
 			if (lobby == 3 && !joined) {
 				HostNetJoinGang(HostNetGang() ? HostNetGang() : 1);
