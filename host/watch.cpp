@@ -148,7 +148,9 @@ struct MissionFile { void * mission, * file; };
 static MissionFile s_missionFiles[4];
 static SRWLOCK s_missionLock = SRWLOCK_INIT;
 
+void HostTextureMission();   // host/textures.cpp
 extern "C" void HostMissionFile(void * mission, void * file, unsigned id) {
+	HostTextureMission();
 	HostLog("mission %x takes its file %p", id, file);
 	AcquireSRWLockExclusive(&s_missionLock);
 	MissionFile * slot = nullptr;

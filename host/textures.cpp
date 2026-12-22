@@ -8,6 +8,7 @@
 // in texdump\ as <hash>_<width>x<height>_<format>.png: the names to give replacements.
 #include "xd3d.h"
 #include "video.h"
+#include <atomic>
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -26,7 +27,9 @@ gpu::Texture * HostSkinTexture(int picture);
 static unsigned s_frame = 1;
 unsigned g_textureEpoch = 1;   // moves on whenever a texture may have to be looked at again: what device.cpp remembers of one is of this
 
+static void DropUnused();
 void HostTextureFrame() {
+	DropUnused();
 	s_frame++;
 	g_textureEpoch++;
 }
@@ -470,6 +473,23 @@ struct CacheEntry {
 	unsigned used = 0;
 };
 static std::unordered_map<CacheKey, CacheEntry, CacheHash> s_cache;
+
+// A mission's file is loaded: the textures nothing drew in the one before it are let go, with the next frame. (Each
+// stage's lie at addresses of their own, so those of stages gone by are never asked for again.)
+static std::atomic<bool> s_newMission;
+void HostTextureMission() { s_newMission = true; }
+static void DropUnused() {
+	static unsigned since;   // the frame the mission before began with
+	if (!s_newMission.exchange(false)) return;
+	size_t before = s_cache.size();
+	for (auto it = s_cache.begin(); it != s_cache.end();) {
+		if (it->second.checked >= since) { ++it; continue; }
+		g_gpu->Release(it->second.texture);
+		it = s_cache.erase(it);
+	}
+	HostLog("textures: %u of %u let go", (unsigned)(before - s_cache.size()), (unsigned)before);
+	since = s_frame;
+}
 
 void HostTextureTouched(size_t data) {
 	g_textureEpoch++;

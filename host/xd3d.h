@@ -127,6 +127,7 @@ struct HostTexture {
 };
 bool HostGetTexture(const XPixelContainer * texture, HostTexture & out);
 void HostTextureTouched(size_t data);
+void HostTextureMission();
 void HostTextureFrame();
 
 // Shader generation (shaders.cpp).
