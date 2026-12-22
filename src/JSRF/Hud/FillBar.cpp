@@ -6,7 +6,9 @@ Not the disc's: on a window wider than 4:3 this part is drawn from the window's 
 the host looked for it among the draws and moved it.
 */
 
+#include <stdio.h>
 #include "FillBar.hpp"
+#include "CTextRenderer.hpp"
 #include "HudEdge.hpp"
 #include "../Core/CTextureSlots.hpp"
 #include "../Files/Files.hpp"
@@ -152,6 +154,10 @@ void CFillBar::Exec0Default() {
 // g_fillBarCells (cells 0 and 6), the frame and the fill. Pass 2 and 7 sort the gauge in front.
 // The state that ends the quads is read uninitialised when no quad object can draw (the original
 // has the same defect: it keeps the value of its register).
+static float s_speedShown;
+static int   s_barsShown;
+static CFillBar * s_lastBar;   // (a bar is drawn in more than one pass)
+
 void CFillBar::DrawListDefault(unsigned phase) {
 	CMissionWindow * owner = (CMissionWindow *)g_lpActMan->GetAction(this->ownerId);
 	UINT state;
@@ -161,6 +167,10 @@ void CFillBar::DrawListDefault(unsigned phase) {
 	case 5:
 	case 8:
 		if (owner->partFlags & 0x2000000) {
+			int raw = owner->GetPlayerWord(3);
+			s_speedShown = *(float *)&raw;
+			if (s_lastBar != this) s_barsShown++;
+			s_lastBar = this;
 			g_pMGameGLInterface->SetAlphaTestEnable(FALSE);
 			BOOL blend = g_alphaBlendEnabled;
 			if (g_alphaBlendEnabled != TRUE) {
@@ -245,6 +255,20 @@ void CFillBar::DrawListDefault(unsigned phase) {
 // CFillBar::`scalar_deleting_destructor', generated with the vtable.
 
 // Address: 0x00220D68
+// The speed right of the bar, in units a second (the game's is of a 60th). One player's only.
+void SpeedText() {
+	int bars = s_barsShown;
+	s_barsShown = 0;
+	s_lastBar = NULL;
+	if (bars != 1 || g_lpActMan->GetAction((eACTID)0x1167) != NULL) return;   // (0x1167: the pause screen)
+	char text[16];
+	float speed = s_speedShown < 0.0f ? -s_speedShown : s_speedShown;
+	sprintf(text, "%d", (int)(speed * 60.0f + 0.5f));
+	float x = 591.0f + HudDx(1), y = 423.0f;
+	drawText(x + 1.0f, y + 1.0f, 1.1f, 0xC0000000, 0.5f, 0.5f, text);
+	drawText(x, y, 1.1f, 0xFFFFFFFF, 0.5f, 0.5f, text);
+}
+
 HudCell g_fillBarCells[39] = {
 	{ 501.0f, 401.0f, { 0.0f, 0.6719f, 0.3438f, 0.7266f }, 86.0f, 14.0f },
 	{ 436.0f, 414.0f, { 0.0039f, 0.4609f, 0.1211f, 0.4844f }, 30.0f, 6.0f },

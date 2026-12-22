@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.9.24 (2026-12-21)
+
+- **Speed counter:** your speed in units a second, beside the speed meter.
+- **Online needs 0.9.24.** Open the launcher to update.
+
 ## v0.9.23 (2026-12-21)
 
 - **Fixed:** Discord did not show the game on Windows and Linux.

@@ -237,6 +237,7 @@ static void NetChatText() {
 
 // port: how much of the online world each gang holds (Hud/GangWar.cpp)
 void NetGangHud();
+void SpeedText();
 void NetRaceHud();   // the online world's race (Mission/NetRace.cpp)
 void MenuKeyHints();   // the keys of a menu, for a player on the keyboard (Menu/MenuKeys.cpp)
 
@@ -1180,6 +1181,7 @@ void CActMan::draw() {
 		FreeCamText();
 		NetChatText();
 		NetGangHud();
+		SpeedText();
 		NetRaceHud();
 		MenuKeyHints();
 		this->drawSub();

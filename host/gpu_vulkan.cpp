@@ -443,6 +443,7 @@ class Vulkan : public Device {
 		if (properties.vendorID == 0x10DE) snprintf(driver, sizeof driver, "%u.%u", v >> 22, (v >> 14) & 0xFF);
 		else if (properties.vendorID == 0x8086) snprintf(driver, sizeof driver, "%u.%u", v >> 14, v & 0x3FFF);
 		else snprintf(driver, sizeof driver, "%u.%u.%u", VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v), VK_API_VERSION_PATCH(v));
+		snprintf(g_card, sizeof g_card, "%s, driver %s", properties.deviceName, driver);
 		HostLog("vulkan: %s, driver %s, Vulkan %u.%u, vendor %04x device %04x", properties.deviceName, driver,
 		        VK_API_VERSION_MAJOR(properties.apiVersion), VK_API_VERSION_MINOR(properties.apiVersion), properties.vendorID,
 		        properties.deviceID);

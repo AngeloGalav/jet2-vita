@@ -600,6 +600,9 @@ void SendJoin() {
 	w.bytes(secret, 32);
 	w.str(s_ownName);
 	w.u8((uint8_t)s_persona);
+	char machine[240];
+	HostMachine(machine, sizeof machine);
+	w.str(machine);
 	Send(JOIN, w);
 	crypto_wipe(secret, 32);
 	crypto_wipe(w.data, sizeof w.data);

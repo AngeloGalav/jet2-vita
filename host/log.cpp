@@ -223,7 +223,16 @@ static std::string MachineText() {
 	char text[512] = "";
 	int at = 0;
 	struct utsname name;
-	if (!uname(&name)) at = snprintf(text, sizeof text, "%s %s, %s\n", name.sysname, name.release, name.machine);
+	char system[96] = "";
+#ifndef __APPLE__
+	if (FILE * info = fopen("/etc/os-release", "r")) {
+		char line[256];
+		while (fgets(line, sizeof line, info))
+			if (sscanf(line, "PRETTY_NAME=\"%80[^\"\r\n]", system) == 1) { strcat(system, ", "); break; }
+		fclose(info);
+	}
+#endif
+	if (!uname(&name)) at = snprintf(text, sizeof text, "%s%s %s, %s\n", system, name.sysname, name.release, name.machine);
 	char cpu[128] = "a processor";
 	unsigned long long memory = 0;
 #ifdef __APPLE__
@@ -250,6 +259,15 @@ static std::string MachineText() {
 	return text;
 }
 #endif
+
+char g_card[128];
+
+void HostMachine(char * text, size_t size) {
+	std::string machine = MachineText();
+	while (!machine.empty() && machine.back() == '\n') machine.pop_back();
+	std::replace(machine.begin(), machine.end(), '\n', ';');
+	snprintf(text, size, "%s; %s", g_card[0] ? g_card : "no card", machine.c_str());
+}
 
 // A time as the logs' names have it, "2026-01-31_23-59-59", which sort as they were written
 static std::string Stamp(time_t when, const char * format = "%Y-%m-%d_%H-%M-%S") {

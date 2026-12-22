@@ -318,6 +318,7 @@ class Metal : public Device {
 		nearest = [device newSamplerStateWithDescriptor:sd];
 		sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear;
 		linear = [device newSamplerStateWithDescriptor:sd];
+		snprintf(g_card, sizeof g_card, "%s", device.name.UTF8String);
 		HostLog("metal: %s, Metal 4", device.name.UTF8String);
 		return true;
 	}
