@@ -437,8 +437,8 @@ OUT = BUILD / 'wide'   # the objects, the host's and what the link leaves
 XDK64 = OUT / 'xdk64'
 EXE = 'Jet2.exe'
 JOBS = int(os.environ.get('JOBS', os.cpu_count()))   # compilers at a time
-# The other systems, each by the name clang knows it by. A build for one of them is made here, on Windows, by the
-# same clang: SYSROOTS has the system's headers and libraries (.local/sysroot-linux-x64 is a copy of Ubuntu's
+# The other systems, each by the name clang knows it by. Linux's is made on Windows or a Mac, by the same clang (its
+# game and launcher have the names of the Mac's: from a folder of its own there): SYSROOTS has the system's headers and libraries (.local/sysroot-linux-x64 is a copy of Ubuntu's
 # /usr/include and of the libraries the game links with).
 SYSROOTS = {'x86_64-linux-gnu': PORT / '.local/sysroot-linux-x64'}
 # macOS on Apple silicon, built on the Mac itself: the SDK is Xcode's, SDL3 tools/sdl3.py's, the compiler and the other
@@ -982,8 +982,8 @@ def main():
     if args.xdk:
         setup_xdk(args.xdk)
     if MAC:
-        if args.target not in (DARWIN, ANDROID):
-            sys.exit(f'On a Mac the builds are the ones for {DARWIN} and {ANDROID}')
+        if args.target not in SYSROOTS:
+            sys.exit(f'On a Mac the builds are the ones for {", ".join(SYSROOTS)}')
         if not (XDK_INCLUDE / 'XTL.h').exists():
             sys.exit('The XDK 4361 is not set up: its include folder goes in .local/xdk/include')
         fetch.llvm()
