@@ -2404,6 +2404,20 @@ static bool IsArchive(const fs::path & path) {
 	return extension == ".zip" || extension == ".7z" || extension == ".rar";
 }
 
+#ifndef __ANDROID__
+// Whether a folder has files and folders alone: no link to anything outside it
+static bool OnlyFiles(const fs::path & folder) {
+	std::error_code error;
+	fs::recursive_directory_iterator it(folder, error), end;
+	for (; !error && it != end; it.increment(error)) {
+		fs::file_status is = it->symlink_status(error);
+		if (error || (!fs::is_directory(is) && !fs::is_regular_file(is))) return false;
+		if (fs::is_regular_file(is) && (it->hard_link_count(error) != 1 || error)) return false;
+	}
+	return !error;
+}
+#endif
+
 static bool Extract(const fs::path & archive, const fs::path & into) {
 #ifdef __ANDROID__   // (it has no program for these: libarchive, tools/fetch.py)
 	struct archive * in = archive_read_new();
@@ -2423,7 +2437,7 @@ static bool Extract(const fs::path & archive, const fs::path & into) {
 		std::string name = path;
 		for (char & c : name) c = c == '\\' ? '/' : strchr(":*?\"<>|", c) ? '_' : c;   // (the shared storage takes none of these)
 		fs::path inside = fs::path(name).lexically_normal();
-		if (inside.is_absolute() || *inside.begin() == "..") { ok = false; break; }
+		if (inside.empty() || inside.is_absolute() || *inside.begin() == "..") { ok = false; break; }
 		std::error_code error;
 		fs::create_directories((into / inside).parent_path(), error);
 		FILE * out = fopen((into / inside).c_str(), "wb");
@@ -2438,10 +2452,17 @@ static bool Extract(const fs::path & archive, const fs::path & into) {
 #else
 	// Windows' and macOS' tar read all three; Linux's GNU tar reads none, so try what it may have
 	std::string extension = Extension(archive), from = TextOf(archive), to = TextOf(into);
-	return RunTool({ "tar", "-xf", from, "-C", to }) == 0 || RunTool({ "bsdtar", "-xf", from, "-C", to }) == 0 ||
-	       RunTool({ "7z", "x", "-y", "-o" + to, from }) == 0 || RunTool({ "7zz", "x", "-y", "-o" + to, from }) == 0 ||
-	       (extension == ".zip" && RunTool({ "unzip", "-q", "-o", from, "-d", to }) == 0) ||
-	       (extension == ".rar" && RunTool({ "unrar", "x", "-o+", from, to + "/" }) == 0);
+	std::vector<std::vector<std::string>> tools = { { "tar", "-xf", from, "-C", to }, { "bsdtar", "-xf", from, "-C", to },
+		{ "7z", "x", "-y", "-o" + to, from }, { "7zz", "x", "-y", "-o" + to, from } };
+	if (extension == ".zip") tools.push_back({ "unzip", "-q", "-o", from, "-d", to });
+	if (extension == ".rar") tools.push_back({ "unrar", "x", "-o+", from, to + "/" });
+	for (const auto & tool : tools) {   // (each in an empty folder: a link one left would lead the next out of it)
+		std::error_code error;
+		fs::remove_all(into, error);
+		if (!fs::create_directories(into, error)) return false;
+		if (RunTool(tool) == 0) return OnlyFiles(into);
+	}
+	return false;
 #endif
 }
 
@@ -2488,6 +2509,7 @@ static std::wstring AddMod(int id, const fs::path & file) {
 			return L"Graffiti pictures have to be named ss.png, s.png, m.png, l.png or xl.png.";
 	} else if (IsArchive(file)) {
 		name = TextOf(file.stem());
+		if (name.empty() || name == "." || name == "..") return L"Could not unpack " + Wide(TextOf(file.filename())) + L".";
 		from = file.parent_path() / "unpacked";
 		fs::create_directories(from, error);
 		if (!Extract(file, from)) return L"Could not unpack " + Wide(TextOf(file.filename())) + L".";
