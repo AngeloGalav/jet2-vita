@@ -36,6 +36,9 @@ BOOL NetDoorsOnTrack();                                                // NetDoo
 BOOL NetDoorsInWorld();
 int  NetGhostNear(const D3DVECTOR * at, float within, BOOL bots);      // Player/NetGhost.cpp
 
+// How near a pickup another player is who took it: their reach, and the way they go while the net brings it
+static const float TAKEN_WITHIN = 400.0f;
+
 // The projectiles that are another game's, made here on its word: what becomes of them is not told again
 static CProjectile * s_theirs[32];
 static BOOL s_making;   // one of them is being made
@@ -199,6 +202,11 @@ void NetItemsTick(CPlayer * me) {
 			PickupList * list = (PickupList *)g_lpActMan->GetAction((eACTID)mission->pickupListsAllocated[a]);
 			if (list == NULL || (UINT)b >= list->count || !list->allocatedPickups[b].visible) break;
 			Pickup & pickup = list->allocatedPickups[b];
+			float dx = pickup.position.x - at[0], dy = pickup.position.y - at[1], dz = pickup.position.z - at[2];
+			if (dx * dx + dy * dy + dz * dz > TAKEN_WITHIN * TAKEN_WITHIN) {
+				HostLog("items: a pickup at %.0f %.0f %.0f, taken from too far away, stays", pickup.position.x, pickup.position.y, pickup.position.z);
+				break;
+			}
 			pickup.visible = FALSE;
 			// (for as long as the game's own: PickupList::Exec1Default)
 			pickup.hideFrames = pickup.type == 5 ? 120 : pickup.type <= 1 && g_lpActMan->GetGlobal((eGLOBAL)0x19F) ? g_lpActMan->GetGlobal((eGLOBAL)0x19F) * 60 : 7200;

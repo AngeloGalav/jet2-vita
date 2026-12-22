@@ -964,7 +964,15 @@ void Receive(double now) {
 				while (!s_itemsDone.empty() && (*s_itemsDone.begin() <= s_itemsHave || s_itemsDone.size() > 256)) s_itemsDone.erase(s_itemsDone.begin());
 				if (done) continue;
 				if ((item.kind == ITEM_ADMIN) != (slot == 0)) continue;   // (an admin's is the server's own, and nothing else is)
-				if (slot != s_slot && s_itemsIn.size() < 64) s_itemsIn.push_back(item);
+				if (slot == s_slot || s_itemsIn.size() >= 64) continue;
+				if (item.kind == ITEM_TAKEN) {   // (at: where they are, for the game to see that they could have)
+					const Remote * by = nullptr;
+					for (const Remote & o : s_remotes) if (o.slot == slot && o.has) by = &o;
+					if (!by) continue;
+					float velocity[3];
+					Project(*by, ServerNow(), item.at, velocity);
+				}
+				s_itemsIn.push_back(item);
 			}
 			break;
 		}
