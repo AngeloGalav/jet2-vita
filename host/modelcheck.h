@@ -11,6 +11,7 @@
 namespace modelcheck {
 
 const size_t MOST_DAT = 4u << 20;
+const uint32_t MOST_TRIANGLES = 60000;   // of one model (the disc's have 2,500 at most, players' own 18,000)
 
 struct Region { size_t at, size; };
 
@@ -162,6 +163,7 @@ public:
 		if (m.matrices > 21) return Fail("model too many bones", r.at);
 		if (section == 7 && (count < 2 || m.child[0] < 0)) return Fail("cloth model", r.at);
 		uint32_t partsTotal = 0, skinVertices = 0, skinIndices = 0;
+		uint64_t triangles = 0;
 		std::vector<size_t> distinct;   // CollectTextures makes a handle per material address
 		int skinKind = -1;
 		for (uint32_t i = 0; i < count; i++) {
@@ -200,14 +202,20 @@ public:
 			if (kind > 1 || (kind == 0 && indexCount % 3) || (kind == 1 && indexCount < 3)) return Fail("mesh primitive", d);
 			for (uint32_t k = 0; k < indexCount; k++)
 				if (U16(base + indices + 2 * k) >= vertexCount) return Fail("mesh index out of range", d);
+			uint64_t drawn = 0;
 			for (uint32_t k = 0; k < partCount; k++) {
 				size_t part = base + parts + (size_t)k * 0x20;
 				// (the material at +0x10 may be one the node lacks: CMGameGL gives that a spare slot)
-				uint32_t triangles = U32(part), first = U32(part + 4), sphere = U32(part + 0x1C);
-				uint64_t n = kind == 1 ? (uint64_t)triangles + 2 : (uint64_t)triangles * 3;
-				if (!triangles || (uint64_t)first + n > indexCount) return Fail("mesh part range", part);
+				uint32_t some = U32(part), first = U32(part + 4), sphere = U32(part + 0x1C);
+				uint64_t n = kind == 1 ? (uint64_t)some + 2 : (uint64_t)some * 3;
+				if (!some || (uint64_t)first + n > indexCount) return Fail("mesh part range", part);
 				if (sphere && sphere != 0xFFFFFFFF && sphere != 0xCDCDCDCD && !within(sphere, 16)) return Fail("mesh part sphere", part);
+				drawn += n;
 			}
+			// (each part has triangles of its own: the same ones drawn by many would take a frame seconds)
+			if (drawn > (uint64_t)indexCount + (kind == 1 ? 2 * (uint64_t)partCount : 0)) return Fail("mesh drawn more than once", d);
+			triangles += kind == 1 ? indexCount - 2 : indexCount / 3;
+			if (triangles > MOST_TRIANGLES) return Fail("model too many triangles", d);
 			if (section == 5 && i < m.matrices) {
 				if (skinKind < 0) skinKind = (int)kind;
 				if ((int)kind != skinKind) return Fail("skinned mesh kinds differ", d);
