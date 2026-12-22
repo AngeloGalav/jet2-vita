@@ -555,8 +555,12 @@ constexpr double REFRESH = 59.94;
 // Sleeps on a high resolution timer to within a millisecond, then spins: frames leave on time, which a variable
 // refresh display shows as they come.
 static void WaitUntil(double time) {
+#ifdef __vita__   // (no thread-local storage on the Vita: vita-elf-create cannot relocate it — and its waitable
+	static HANDLE timer = nullptr;   // timers are the plain Sleep's, so there was never one to keep)
+#else
 	static thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
 	                                                          TIMER_ALL_ACCESS);
+#endif
 	for (;;) {
 		double left = time - Seconds();
 		if (left <= 0) break;

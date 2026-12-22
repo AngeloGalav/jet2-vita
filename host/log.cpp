@@ -112,7 +112,11 @@ void HostFrameRecord() {
 
 // All of it, for a crash's report and F12's: the game's state now, then the three rings
 template <class Put> static void Recorder(Put put) {
+#ifdef __vita__   // (no thread-local storage on the Vita: vita-elf-create cannot relocate it)
+	static void * s_put;
+#else
 	static thread_local void * s_put;
+#endif
 	s_put = &put;
 	HostGameState([](const char * line) { (*(Put *)s_put)(line); });
 	HostHeapCheck([](const char * line) { (*(Put *)s_put)(line); });
@@ -746,6 +750,7 @@ extern "C" char * g_image;   // posix/memory.cpp
 // A fault: the signal, the address it was at, and the frames as offsets into the program's image, which is loaded
 // somewhere else each run (the program's symbols give the function of an offset). Then the system's own handling,
 // which ends the program.
+#ifndef __vita__   // (the Vita ends the program itself on a fault; there is no sigaction to install over it)
 static void Crash(int signal, siginfo_t * info, void * context) {
 	static volatile LONG once;
 	if (!InterlockedExchange(&once, 1)) {
@@ -788,6 +793,7 @@ static struct CrashInstaller {
 		for (int signal : { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT }) sigaction(signal, &action, nullptr);
 	}
 } installer;
+#endif
 
 // A line, and the caller's frames: here the line alone (the system's frames are read only at a crash)
 extern "C" void HostLogStack(const char * why) { HostLog("%s", why); }

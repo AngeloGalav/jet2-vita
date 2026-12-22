@@ -85,7 +85,20 @@ pthread_cond_t s_changed;   // anything that can be waited for changed
 std::vector<Object *> s_handles;   // a handle is 4 * (index + 1)
 std::vector<Thread *> s_ended;     // threads to join, and their stacks to free
 std::atomic<DWORD> s_nextThreadId { 1000 };
+#ifdef __vita__   // (no thread-local storage on the Vita: vita-elf-create cannot relocate it — a C library key of the
+namespace {       // C library's stands in, read and written through this the way t_self was)
+pthread_key_t s_selfKey;
+pthread_once_t s_selfOnce = PTHREAD_ONCE_INIT;
+void MakeSelfKey() { pthread_key_create(&s_selfKey, nullptr); }
+struct SelfSlot {
+	operator Thread * () { pthread_once(&s_selfOnce, MakeSelfKey); return (Thread *)pthread_getspecific(s_selfKey); }
+	SelfSlot & operator=(Thread * thread) { pthread_once(&s_selfOnce, MakeSelfKey); pthread_setspecific(s_selfKey, thread); return *this; }
+};
+SelfSlot t_self;
+}  // namespace
+#else
 thread_local Thread * t_self;
+#endif
 
 Thread * Self() {
 	if (!t_self) {   // a thread the host did not start here: the first, or a library's
@@ -149,6 +162,7 @@ struct Start {
 		pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
 #endif
 		pthread_cond_init(&s_changed, &attributes);
+#ifndef __vita__   // (the Vita suspends and resumes through the AppMgr's events, not signals: vita/src/lifecycle_vita.cpp)
 		struct sigaction action = {};
 		sigfillset(&action.sa_mask);
 		action.sa_flags = SA_RESTART;
@@ -156,6 +170,7 @@ struct Start {
 		sigaction(SIGNAL_SUSPEND, &action, nullptr);
 		action.sa_handler = OnResume;
 		sigaction(SIGNAL_RESUME, &action, nullptr);
+#endif
 	}
 };
 void Started() { static Start start; }
@@ -295,6 +310,8 @@ std::string InFolder(const std::string & folder, const std::string & name) {
 	Folder & known = (*s_folders)[folder];
 #ifdef __APPLE__
 	timespec changed = status.st_mtimespec;
+#elif defined(__vita__)
+	timespec changed = { status.st_mtime, 0 };   // (newlib's stat counts the change in whole seconds)
 #else
 	timespec changed = status.st_mtim;
 #endif
@@ -723,7 +740,11 @@ BOOL SetThreadPriorityBoost(HANDLE, BOOL) { return TRUE; }
 
 BOOL QueryThreadCycleTime(HANDLE, ULONG64 * cycles) {
 	timespec used;
+#ifdef __vita__   // (newlib knows no per-thread clock: the monotonic one stands in)
+	clock_gettime(CLOCK_MONOTONIC, &used);
+#else
 	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &used);
+#endif
 	*cycles = (ULONG64)used.tv_sec * 1000000000ull + used.tv_nsec;
 	return TRUE;
 }

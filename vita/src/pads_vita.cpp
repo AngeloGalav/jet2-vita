@@ -1,0 +1,50 @@
+// The Vita's pad, read into the same state the other systems' SDL pads give (host/pads.h): the face buttons by
+// their shapes — Cross is A, Circle is B — the shoulders and triggers as the Xbox's bumpers and triggers, and the
+// one pad the Vita has on port 0. The Vita's triggers are digital, and its sticks arrive as bytes, centred at 128.
+#include "pads.h"
+
+#include <psp2/ctrl.h>
+
+#ifndef SCE_CTRL_L   // (the shoulders: this SDK's ctrl.h names the triggers but not these)
+#define SCE_CTRL_L 0x00020000
+#define SCE_CTRL_R 0x00040000
+#endif
+
+namespace pads {
+
+void Load() {}
+
+void Start() {
+	sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
+}
+
+State Read(int port) {
+	State s = {};
+	if (port) return s;
+	SceCtrlData d;
+	if (sceCtrlPeekBufferPositive(0, &d, 1) < 1) return s;
+	s.connected = true;
+	struct { unsigned vita; Button button; } buttons[] = {
+		{ SCE_CTRL_CROSS, A }, { SCE_CTRL_CIRCLE, B }, { SCE_CTRL_SQUARE, X }, { SCE_CTRL_TRIANGLE, Y },
+		{ SCE_CTRL_L, LB }, { SCE_CTRL_R, RB }, { SCE_CTRL_LTRIGGER, LT }, { SCE_CTRL_RTRIGGER, RT },
+		{ SCE_CTRL_SELECT, BACK }, { SCE_CTRL_START, START }, { SCE_CTRL_L3, L3 }, { SCE_CTRL_R3, R3 },
+		{ SCE_CTRL_UP, UP }, { SCE_CTRL_DOWN, DOWN }, { SCE_CTRL_LEFT, LEFT }, { SCE_CTRL_RIGHT, RIGHT },
+	};
+	for (auto & b : buttons)
+		if (d.buttons & b.vita) s.buttons |= 1u << b.button;
+	s.lt = d.buttons & SCE_CTRL_LTRIGGER ? 255 : 0;
+	s.rt = d.buttons & SCE_CTRL_RTRIGGER ? 255 : 0;
+	s.lx = (short)((d.lx - 128) * 257);   // (up and right positive, the whole short's range like SDL's)
+	s.ly = (short)((128 - d.ly) * 257);
+	s.rx = (short)((d.rx - 128) * 257);
+	s.ry = (short)((128 - d.ry) * 257);
+	return s;
+}
+
+bool Connected(int port) { return port == 0; }
+
+bool Rumble(int, WORD, WORD) { return false; }   // (the Vita does not rumble)
+
+void End() {}
+
+}  // namespace pads

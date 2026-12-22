@@ -1,0 +1,25 @@
+# Jet2 on the PS Vita
+
+`python3 vita/build.py` stages the game, compiles it and the host for the Vita (armv7-a, Cortex-A9), links and packs
+`Jet2-vita.vpk` in the repository root.
+
+The game is built as the Xbox built it: 32-bit, pointers four bytes wide — none of the x64 widening is needed, though
+`x64/edits.py`'s EDITS and `x64/wide.py`'s WIDE are applied, since the decompilation's sources are written against
+the declarations they make. `vita/build.py` reuses `build.py` itself for the staging, the per-unit flags and the
+aliases, the way the x64 build does.
+
+What the Vita does differently lives here:
+
+* `include/posix.h` — the portability header forced into every game unit: it plays the XDK's `_M_IX86` world on a
+  32-bit ARM, with SSE over sse2neon.
+* `include/SDL3/SDL.h` and `src/audio_vita.cpp` — the audio surface sound.cpp asks for, over SceAudioOut.
+* `src/memory_vita.cpp` — the game's arena (its VirtualAlloc, its heap, its threads' stacks) over Vita memory
+  blocks, and the program's start.
+* `src/window_vita.cpp` — the one 960x544 screen, vitaGL's; the window's and the absent keyboard's calls.
+* `src/pads_vita.cpp` — the Vita's pad into pads::State.
+* `src/gpu_vita.cpp` — the device's shape over vitaGL; it draws nothing yet.
+* `src/png_vita.cpp` — PNG over libpng.
+
+The toolchain is the Docker image (`docker build -t jet2vita-sdk:local vita/`): vitasdk with clang and lld, and
+vitaGL, vitashark and libshaccg, whose built libraries and headers `vita/deps` holds (extract it from the image;
+the host's vitasdk lacks them). The XDK headers, as everywhere else, come from `.local/xdk`.
