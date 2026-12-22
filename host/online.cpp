@@ -87,6 +87,7 @@ sockaddr_in s_server;
 Link s_link;
 uint8_t s_gameSecret[32], s_gamePublic[32];
 bool s_welcomed;               // the session's key is made; JOIN is sent until ACCEPT
+uint8_t s_serverPublic[32];    // the key the server proved to be its own
 int s_slot, s_painter, s_most, s_startPlace, s_players;
 uint8_t s_where[MOST_PLAYERS + 1];   // the mission of the world each slot's player is in, as the server last said (NOWHERE: in none)
 std::deque<std::pair<uint16_t, Item>> s_itemsOut;   // what this player did with a race's things, not yet taken by the server
@@ -132,6 +133,13 @@ void Lookup(std::string text) {
 
 std::string ServerText() { return g_options.server[0] ? g_options.server : MOTHER_SERVER; }
 std::string ServerKey() { return g_options.server[0] ? g_options.serverKey : MOTHER_KEY; }
+// The official server's key
+std::string OfficialKey() {
+#ifdef JET2_TESTS
+	if (const char * key = getenv("JSRF_OFFICIAL")) return key;
+#endif
+	return MOTHER_KEY;
+}
 
 // The secret that makes this player the same painter each time (save/online.key: the server keeps only a hash of it).
 // A second copy of the game running on the same machine is somebody else for as long as it runs: the server takes
@@ -587,21 +595,30 @@ void Welcome(const uint8_t * packet, size_t size) {
 	crypto_wipe(b, 32);
 	WelcomeProof(s_link.key, s_link.session, expected);
 	if (crypto_verify16(expected, proof)) return;   // not an answer to this HELLO
+	memcpy(s_serverPublic, lasting, 32);
 	s_link.server = false;
 	s_welcomed = true;
 	s_sent = 0;
 }
 
+// Only the official server gets the player's own secret, and what machine it is
 void SendJoin() {
-	uint8_t secret[32];
+	uint8_t secret[32], known[32];
 	OwnSecret(secret);
+	bool official = FromHex(OfficialKey(), known, 32) && !crypto_verify32(known, s_serverPublic);
+	if (!official) {
+		uint8_t own[32];
+		memcpy(own, secret, 32);
+		SecretFor(own, s_serverPublic, secret);
+		crypto_wipe(own, 32);
+	}
 	Writer w;
 	w.str(JET2_VERSION);
 	w.bytes(secret, 32);
 	w.str(s_ownName);
 	w.u8((uint8_t)s_persona);
-	char machine[240];
-	HostMachine(machine, sizeof machine);
+	char machine[240] = "";
+	if (official) HostMachine(machine, sizeof machine);
 	w.str(machine);
 	Send(JOIN, w);
 	crypto_wipe(secret, 32);
@@ -1265,6 +1282,7 @@ bool Connected() { return s_state == CONNECTED || (s_state == CONNECTING && s_ag
 bool HostNetOwnSecret(uint8_t secret[32]) { return OwnSecret(secret); }
 std::string HostNetServerText() { return ServerText(); }
 std::string HostNetServerKeyText() { return ServerKey(); }
+bool HostNetServerOfficial() { return !ServerKey().empty() && ServerKey() == OfficialKey(); }
 
 extern "C" {
 

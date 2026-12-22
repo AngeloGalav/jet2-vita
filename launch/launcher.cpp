@@ -1629,8 +1629,8 @@ static void LinkDoneNow(LinkDone * done);
 static void StartLink(int op, bool now = false) {
 	if (s_linkBusy) return;
 	auto * job = new LinkJob{ op, MOTHER_SERVER, MOTHER_KEY };
-	// (jsrf.ini's server, where it names one: the lines the launcher keeps as they are. A test's settings and save
-	// folder are its own, as the game's are: JSRF_INI, JSRF_SAVE)
+	// (always the official server, whatever jsrf.ini names: the player's own secret goes to it. A test has a server,
+	// settings and save folder of its own: JSRF_INI, JSRF_SAVE)
 	std::string server, key;
 	wchar_t own[MAX_PATH];
 	std::wstring ini = s_folder + L"jsrf.ini", save = s_folder + L"save";
@@ -1645,7 +1645,7 @@ static void StartLink(int op, bool now = false) {
 		}
 		fclose(file);
 	}
-	if (!server.empty()) job->server = server, job->key = key;
+	if (now && !server.empty()) job->server = server, job->key = key;
 	for (wchar_t c : s_linkTyped) job->code += (char)c;
 	CreateDirectoryW(save.c_str(), nullptr);
 	job->path = save + L"\\online.key";

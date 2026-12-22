@@ -675,6 +675,14 @@ inline void WelcomeProof(const uint8_t key[32], uint32_t session, uint8_t out[16
 	crypto_blake2b_keyed(out, 16, key, 32, text, sizeof text);
 }
 
+// The secret for a server that isn't the official one: of no use anywhere else
+inline void SecretFor(const uint8_t secret[32], const uint8_t server[32], uint8_t out[32]) {
+	uint8_t mix[11 + 32];
+	memcpy(mix, "jet2 server", 11);
+	memcpy(mix + 11, server, 32);
+	crypto_blake2b_keyed(out, 32, secret, 32, mix, sizeof mix);
+}
+
 // A painter for good: a hash of the secret a game keeps (the server never has the secret itself)
 inline void PainterKey(const uint8_t secret[32], uint8_t out[16]) {
 	crypto_blake2b_keyed(out, 16, (const uint8_t *)"jet2 painter", 12, secret, 32);

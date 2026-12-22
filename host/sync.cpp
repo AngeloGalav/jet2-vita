@@ -38,6 +38,7 @@ using namespace wire;
 bool HostNetOwnSecret(uint8_t secret[32]);   // host/online.cpp
 std::string HostNetServerText();
 std::string HostNetServerKeyText();
+bool HostNetServerOfficial();
 std::wstring HostSaveFolder();               // host/files.cpp
 extern "C" int HostAtTitle(void);            // host/start.cpp
 extern "C" void HostScreen(const char * format, ...);   // host/script.cpp
@@ -65,7 +66,7 @@ uint32_t s_revision;                // the revision this device has (a test's sc
 bool s_same;                        // and whether the save here is it
 
 bool Enabled() {
-	if (!g_options.sync || HostNetServerText().empty()) return false;
+	if (!g_options.sync || HostNetServerText().empty() || !HostNetServerOfficial()) return false;   // (it sends the player's own secret)
 	return !getenv("JSRF_SAVE") || g_options.server[0];
 }
 
