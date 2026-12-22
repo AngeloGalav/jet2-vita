@@ -2418,7 +2418,8 @@ static bool OnlyFiles(const fs::path & folder) {
 }
 #endif
 
-static bool Extract(const fs::path & archive, const fs::path & into) {
+// (links: set when it was refused for one)
+static bool Extract(const fs::path & archive, const fs::path & into, bool * links = nullptr) {
 #ifdef __ANDROID__   // (it has no program for these: libarchive, tools/fetch.py)
 	struct archive * in = archive_read_new();
 	archive_read_support_format_zip(in);
@@ -2460,7 +2461,10 @@ static bool Extract(const fs::path & archive, const fs::path & into) {
 		std::error_code error;
 		fs::remove_all(into, error);
 		if (!fs::create_directories(into, error)) return false;
-		if (RunTool(tool) == 0) return OnlyFiles(into);
+		if (RunTool(tool) != 0) continue;
+		bool fine = OnlyFiles(into);
+		if (links) *links = !fine;
+		return fine;
 	}
 	return false;
 #endif
@@ -2476,9 +2480,11 @@ static void UnpackMods() {
 		fs::path into = archive.parent_path() / archive.stem();
 		if (fs::exists(into, error)) continue;
 		fs::create_directories(into, error);
-		if (!Extract(archive, into)) {
+		bool links = false;
+		if (!Extract(archive, into, &links)) {
 			fs::remove_all(into, error);
-			Say(L"Could not unpack " + Wide(TextOf(archive.filename())) + L". Unpack it into mods/characters yourself.", SDL_MESSAGEBOX_WARNING);
+			if (links) Say(Wide(TextOf(archive.filename())) + L" was not unpacked: it has links in it, which no mod needs. Only use mods from people you trust.", SDL_MESSAGEBOX_WARNING);
+			else Say(L"Could not unpack " + Wide(TextOf(archive.filename())) + L". Unpack it into mods/characters yourself.", SDL_MESSAGEBOX_WARNING);
 		}
 	}
 }
