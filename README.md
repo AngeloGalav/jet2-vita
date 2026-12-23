@@ -1,78 +1,125 @@
-# Jet2: Jet Set Radio Future
+<h1 align="center">jet2-vita: Jet Set Radio Future for PlayStation Vita</h1>
 
-![Online in 99th Street](docs/jet2.jpg)
+<p align="center">
+  A native PS Vita port of the Xbox game, built from its decompiled source.<br>
+  Bring your own copy of the game.
+</p>
 
-### Not an emulator. Not a recompilation. A source port.
+<p align="center">
+  <img alt="Platform: PS Vita" src="https://img.shields.io/badge/platform-PS%20Vita-2f5da8?style=flat-square">
+  <img alt="Status: work in progress" src="https://img.shields.io/badge/status-work%20in%20progress-d08a1d?style=flat-square">
+</p>
 
-Jet2 is a Jet Set Radio Future source port for Windows, macOS, Linux and Android, based on [Jet2Decomp](https://github.com/2Jet2Set/Jet2Decomp).
+jet2-vita plays Jet Set Radio Future from the Xbox disc's own files, as native code on the Vita's CPU and GPU. It is based on [Jet2](https://github.com/2Jet2Set/Jet2), the source port for PC, and on [Jet2Decomp](https://github.com/2Jet2Set/Jet2Decomp), the decompilation under it: the game itself is their work. Here it runs on [vitaGL](https://github.com/Rinnegatamante/vitaGL), with a renderer, sound, controls and settings for the console.
 
-**[⬇ Download the latest release](https://github.com/2Jet2Set/Jet2/releases)** · bring your own ISO · press Play
+**jet2-vita contains no game data.** You need your own copy of the game's disc.
 
-https://github.com/user-attachments/assets/05224739-4bc6-4676-8ae0-cd2356d2ade7
+> [!NOTE]
+> This is a work in progress. It is tested on a real console, but only in parts: a full playthrough hasn't been done. See [what is open](#status).
 
-*The original at 60 Hz (left), Jet2 at 480 Hz (right), 1/4 speed.*
+## What it does
 
+- The Xbox game itself, compiled for the Vita's processor: no emulation
+- Runs at the display's 960 x 544, or at 480p or 408p, which can be changed while playing
+- About 30 fps in the busiest streets, and more elsewhere; it can be capped at 60 or 30, or not at all
+- A thread of its own for the graphics, and only the draws that need it blended or tested: both cost this chip dearly
+- The game's own shaders, translated on the console and kept on the card
+- Draw distances of the stage and of its objects, fog, the cans' glow, texture quality and texture filtering in the settings
+- The PlayStation's buttons in the game's prompts, both sticks, and a free camera on the right one
+- Saves on the memory card, in `ux0:data/jet2/save`
 
-## Features
+## Install
 
-- **480 Hz.** Game logic at 480 ticks a second. No interpolation, no frame generation.
-- **Online.** 64 players in a constant gang war for territory, with races, Tagger's Tag, cash and bets.
-- 8x MSAA, 400% supersampling
-- **Vulkan** and **Metal**
-- **20x object draw distance**, any resolution, widescreen
-- **HD font, HUD and menus**
-- **Custom music.** Your own songs play on the radio.
-- **Every disc.** USA, Europe, Japan, both Sega GT 2002 double packs.
+You need:
 
+- a PS Vita with custom firmware (HENkaku or Ensō), with unsafe homebrew enabled in HENkaku's settings, and enough room on `ux0:` for about 2.4 GB of game data
+- `ur0:data/libshacccg.suprx`, the system's shader compiler, which the game compiles its shaders with
+- your own Jet Set Radio Future disc for the Xbox, as an ISO (the USA disc is the one tested)
+- on your computer: Python 3
 
-## Play
+1. Build `Jet2-vita.vpk` ([how](#building-and-working-on-it)) and install it with VitaShell. There is no release to download yet.
+2. Take the game's files out of your ISO:
+   ```sh
+   git clone https://github.com/AngeloGalav/jet2-vita && cd jet2-vita
+   python3 vita/mkdata.py "/path/to/Jet Set Radio Future.iso" out
+   ```
+3. Copy `default.xbe` and the `Media` folder from `out/` to `ux0:data/jet2/` on the Vita (VitaShell's USB or FTP mode; about 2.4 GB).
 
-1. Download your system's archive from [Releases](https://github.com/2Jet2Set/Jet2/releases) and unpack it.
-2. Open **launcher** (**Jet2** on a Mac) and give it your Jet Set Radio Future ISO.
-3. Press **Play**.
+The Vita then has `ux0:data/jet2/default.xbe` and `ux0:data/jet2/Media/`. If the game finds no data, the files most likely went one folder too deep.
 
-**macOS:** the first time, open **System Settings → Privacy & Security** and press **Open Anyway** beside Jet2.
+The first time each shader is needed it is compiled and kept on the card, so the first run has some pauses, and each new place a few.
 
-**Steam Deck:** run the launcher in Desktop Mode.
+## Controls
 
-**Android:** press **Make Android App** in the launcher on your computer and install the `Jet2-android.apk` it makes on your phone.
-Or install the release's `android.apk` and pick an ISO that is on the phone. Both update themselves. Keep `android.key`: you need it to make the app again.
+| Button | In game | In menus |
+| --- | --- | --- |
+| Cross | Jump | Confirm |
+| Circle | | Back |
+| Square | Trick, in the air and on rails | |
+| Triangle | Boost dash; trick, in the air and on rails | |
+| L | Camera behind the player | |
+| R | Spray graffiti; talk | |
+| START | Pause menu | |
+| Left stick | Move | Move the cursor |
+| Right stick | Camera | |
+| D-Pad | | Move the cursor |
 
+## Settings
 
-## Custom music
+They are in the game's own settings, from the title or the pause menu. If the game is slow in a place, the draw distances are what helps most: in a full street it is mostly the processor that is waited for, so a lower resolution changes little.
 
-Put `.mp3`, `.flac` or `.wav` files in `mods/music`. **N** or a click of the right stick skips a song.
+| Setting | Choices |
+| --- | --- |
+| Screen Resolution | 544p, 480p, 408p |
+| Frame Rate | Capped (60 or 30), Capped (30), Uncapped |
+| Draw Distance | 2000 to 5000 (the original's) |
+| Object Draw Distance | 250 to 1000 (the original's is 500) |
+| Texture Quality | High (original), Medium (half), Low (quarter) |
+| Fog, Can Glow (the light around the spray cans) | On, Off |
 
+The title screen always keeps to 30 fps.
 
-## Skins
+## Status
 
-**Mods → Skins** in the launcher, then paint over your character's pictures. Everyone online sees your skin.
+Playable, from the title through the first stages, with sound, the HUD and graffiti. What is open:
 
+- No full playthrough has been done on the console
+- Entering a mission stops the picture for some seconds while its files are read
+- New shaders cause short pauses the first time they are needed
+- The busiest streets can drop below 30 fps
+- The game's reverb is off
+- Jet2's online play, custom music and mods are not offered on the Vita
 
-## Character mods
+## Building and working on it
 
-Put character mods (from GameBanana or anywhere, zipped or not) in `mods/characters`: **Mods → Custom Characters** opens it. Everyone online sees them.
+`python3 vita/build.py --vpk` stages the game's source, compiles it with clang and writes `Jet2-vita.vpk`. The build is not yet one command from a fresh clone. It needs:
 
-**Android:** **Mods → Custom Characters** picks the mod's file.
+- the submodule: `git submodule update --init`
+- VitaSDK with clang and lld, which `vita/Dockerfile` puts together
+- the built vitaGL, vitaShaRK and libshacccg, with their headers, in `vita/deps`
+- the headers of the Xbox XDK 4361 in `.local/xdk`, which are not included here
 
-The [modding guide](https://github.com/2Jet2Set/Jet2/blob/main/docs/MODDING.md) covers skins, character mods, graffiti and what shows online.
+| Doc | What's in it |
+| --- | --- |
+| [vita/README.md](vita/README.md) | The Vita build: how it is laid out, install, logs |
+| [docs/JET2.md](docs/JET2.md) | Jet2's own README: the PC, Mac and Android versions |
+| [docs/MODDING.md](docs/MODDING.md) | Jet2's modding guide |
 
+`vita/console.sh` puts a build on the console over Wi-Fi and fetches its logs and crash dumps. The log is `ux0:data/jet2/jsrf.log`, and those of runs that crashed are in `ux0:data/jet2/logs`: attach it to a report of a problem.
 
-## More than one device
+## Thanks
 
-**Link** in the launcher: **Get a Code** on the device that has your progress, type it on the other. Your saves and your online player are then the same on both.
+- [Jet2 and Jet2Decomp](https://github.com/2Jet2Set) by 2Jet2Set, without which there would be nothing to port
+- [JSRF-Decompilation](https://codeberg.org/KeybadeBlox/JSRF-Decompilation) by KeybadeBlox and contributors, whose research started the decompilation
+- [vitaGL](https://github.com/Rinnegatamante/vitaGL) and vitaShaRK by Rinnegatamante, and the [VitaSDK](https://vitasdk.org/) team
+- [sse2neon](https://github.com/DLTcollab/sse2neon), which the game's math runs through
 
+## License
 
-## Online
+Jet2Decomp is released under [CC0 1.0](https://github.com/2Jet2Set/Jet2Decomp/blob/main/LICENSE). Jet2, which this port is made from, states no license of its own, so none is given here for the whole. Bundled third-party code keeps its own license.
 
-**Online** on the title screen. **T** opens the chat.
+This is a fan project, not affiliated with or endorsed by Sega, Microsoft or Sony. *Jet Set Radio Future* is a trademark of Sega and PlayStation Vita is a trademark of Sony Interactive Entertainment.
 
-- **/race** or **/race highway**: a race. **/tag**: a Tagger's Tag where you stand. **J** or **D-pad down** joins.
-- **/bet AMOUNT** before an event starts (any amount you have), **/bet** to match. Best bettor takes the pot.
-- Cash buys characters and graffiti.
-- **Discord** shows your friends the stage you are in. **Join** on your profile brings a friend who is online to you, or to watch the event you are in.
+## AI disclosure
 
-
-## Reporting a problem
-
-Send `jsrf.log` from beside the game. After a crash, send the `-crashed` log from the `logs` folder.
+Much of this port's code, documentation and commit messages was written with AI coding agents, including Claude Code. A person directs the work, decides what goes in and tests the builds on a real console. Expect mistakes, and check the code against the original game before relying on it.
