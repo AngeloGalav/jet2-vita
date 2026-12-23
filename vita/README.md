@@ -17,9 +17,23 @@ What the Vita does differently lives here:
   blocks, and the program's start.
 * `src/window_vita.cpp` — the one 960x544 screen, vitaGL's; the window's and the absent keyboard's calls.
 * `src/pads_vita.cpp` — the Vita's pad into pads::State.
-* `src/gpu_vita.cpp` — the device's shape over vitaGL; it draws nothing yet.
+* `src/gpu_vita.cpp` — the device's shape over vitaGL.
 * `src/png_vita.cpp` — PNG over libpng.
 
 The toolchain is the Docker image (`docker build -t jet2vita-sdk:local vita/`): vitasdk with clang and lld, and
 vitaGL, vitashark and libshaccg, whose built libraries and headers `vita/deps` holds (extract it from the image;
 the host's vitasdk lacks them). The XDK headers, as everywhere else, come from `.local/xdk`.
+
+The bubble's icon, the LiveArea and the loading picture are in `sce_sys`, all PNGs of 8 bits with a palette: the Vita
+refuses to install a package with any other. `build.py --vpk` packs what is there.
+
+## Installing
+
+* `Jet2-vita.vpk`, installed with VitaShell (unsafe homebrew enabled in HENkaku's settings).
+* The disc's `default.xbe` and `Media` folder (2.4 GB) in `ux0:data/jet2/`.
+* Sony's shader compiler, `libshacccg.suprx`, in `ur0:data/`: the game compiles its shaders on the console and keeps
+  them in `ux0:data/jet2/shaders`, so what is drawn for the first time takes a while.
+
+Saves are in `ux0:data/jet2/save`, the log is `ux0:data/jet2/jsrf.log`.
+
+`console.sh` sends a build to the console over Wi-Fi and brings its logs and crash dumps back.

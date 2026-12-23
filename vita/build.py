@@ -433,7 +433,7 @@ VITA_LIBS = ['-L' + str(DEPS / 'vita/lib'), '-lvitaGL', '-lvitashark', '-lSceSha
              '-lSceShaccCg_stub', '-lSceGxm_stub', '-lSceDisplay_stub', '-lSceCtrl_stub', '-lSceTouch_stub',
              '-lSceAudio_stub', '-lSceAppMgr_stub', '-lSceAppUtil_stub', '-lSceCommonDialog_stub',
              '-lSceSysmodule_stub', '-lScePower_stub', '-lSceRtc_stub', '-lSceIme_stub',
-             '-lSceNet_stub', '-lSceNetCtl_stub', 
+             '-lSceNet_stub', '-lSceNetCtl_stub', '-lSceKernelDmacMgr_stub',
              '-lpng', '-lz', '-lm', '-lpthread']
 
 
@@ -443,7 +443,11 @@ def link(hosts, objs):
     link_cmd = [str(SDK / 'bin/arm-vita-eabi-g++'), '-Wl,-q', '-static-libstdc++', '-o', str(EXE),
                 '-Wl,--allow-multiple-definition', '-Wl,--no-demangle',
                 '-Wl,-z,max-page-size=4096',
-                *[f'-Wl,--wrap={n}' for n in ('malloc', 'free', 'calloc', 'realloc')]]
+                *[f'-Wl,--wrap={n}' for n in ('malloc', 'free', 'calloc', 'realloc',
+                                              'sceClibMspaceCreate', 'sceClibMspaceRealloc', 'sceClibMspaceMalloc',
+                                              'sceClibMspaceCalloc', 'sceClibMspaceFree', 'sceClibMspaceMemalign',
+                                              'vgl_malloc', 'vgl_calloc', 'vgl_memalign', 'vgl_realloc', 'vgl_free',
+                                              'vgl_malloc_usable_size')]]
     rsp = OUT / 'link.rsp'
     rsp.write_text('\n'.join('"' + a + '"' for a in [*inputs, *VITA_LIBS]))
     r = subprocess.run([*link_cmd, f'@{rsp}'], capture_output=True, text=True, errors='replace')
@@ -506,21 +510,18 @@ def make_vpk():
     subprocess.run([str(SDK / 'bin/vita-elf-create'), str(EXE), str(velf)], check=True)
     subprocess.run([str(SDK / 'bin/vita-make-fself'), '-c', str(velf), str(fself)], check=True)
     sfo = OUT / 'param.sfo'
-    if not sfo.exists() or sfo.stat().st_mtime < (PORT / 'VERSION').stat().st_mtime:
-        version = (PORT / 'VERSION').read_text().strip()
-        subprocess.run([str(SDK / 'bin/vita-mksfoex'), '-s', f'TITLE_ID={TITLE_ID}', '-s', f'APP_VER={version}',
-                        '-d', 'PUBTROPHYIDX=0', 'Jet2 Vita', str(sfo)], check=True)
+    # The Vita wants a version of two digits, a point and two more, and refuses to install a package with any other: of
+    # 0.9.26 it is told 00.09.
+    major, minor = ((PORT / 'VERSION').read_text().strip().split('.') + ['0'])[:2]
+    # (ATTRIBUTE2=12 asks for the larger memory of the games that need it, 365 MB in place of 256)
+    subprocess.run([str(SDK / 'bin/vita-mksfoex'), '-s', f'TITLE_ID={TITLE_ID}',
+                    '-s', f'APP_VER={int(major):02}.{int(minor):02}', '-d', 'ATTRIBUTE2=12', 'JSRF', str(sfo)], check=True)
     vpk = PORT / 'Jet2-vita.vpk'
     pack = [str(SDK / 'bin/vita-pack-vpk'), '-s', str(sfo), '-b', str(fself)]
     sce = VITA / 'sce_sys'
-    if (sce / 'icon0.png').exists():
-        pack += ['-a', f'{sce / "icon0.png"}=sce_sys/icon0.png']
-    if (sce / 'pic1.png').exists():
-        pack += ['-a', f'{sce / "pic1.png"}=sce_sys/pic1.png']
-    if (sce / 'livearea').is_dir():
-        for p in sorted((sce / 'livearea').rglob('*')):
-            if p.is_file():
-                pack += ['-a', f'{p}=sce_sys/{p.relative_to(sce).as_posix()}']
+    for p in sorted(sce.rglob('*')):   # the icon, the loading picture and the LiveArea
+        if p.is_file():
+            pack += ['-a', f'{p}=sce_sys/{p.relative_to(sce).as_posix()}']
     subprocess.run(pack + [str(vpk)], check=True)
     print(f'packed {vpk.name}')
 
