@@ -461,7 +461,7 @@ def link(hosts, objs):
                                               'sceClibMspaceCreate', 'sceClibMspaceRealloc', 'sceClibMspaceMalloc',
                                               'sceClibMspaceCalloc', 'sceClibMspaceFree', 'sceClibMspaceMemalign',
                                               'vgl_malloc', 'vgl_calloc', 'vgl_memalign', 'vgl_realloc', 'vgl_free',
-                                              'vgl_malloc_usable_size')]]
+                                              'vgl_malloc_usable_size', 'sceDisplaySetFrameBuf')]]
     rsp = OUT / 'link.rsp'
     rsp.write_text('\n'.join('"' + a + '"' for a in [*inputs, *VITA_LIBS]))
     r = subprocess.run([*link_cmd, f'@{rsp}'], capture_output=True, text=True, errors='replace')

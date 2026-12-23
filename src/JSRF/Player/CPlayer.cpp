@@ -304,6 +304,28 @@ void PickupList::Exec1Default() {
 	}
 }
 
+// port: the red and the green cans' glow is what in their models has another texture than the can, the first of the
+// model: a mesh of its own. Off in the settings (host/window.cpp), those parts are left out.
+extern "C" int HostGlow(void);
+static ProgressMesh * s_cut[16];   // the meshes left out now, and
+static UINT s_cutParts[16];        // how many parts they have
+static int s_cuts;
+static void CutGlow(ProgressMesh * mesh, ProgressMeshPart ** first) {
+	for (; mesh != NULL; mesh = mesh->sibling) {
+		if (mesh->entry != NULL && mesh->partCount != 0 && mesh->parts != NULL) {
+			if (*first == NULL) *first = &mesh->parts[0];
+			UINT n = 0;
+			while (n < mesh->partCount && mesh->parts[n].partTextureIndex == (*first)->partTextureIndex) n++;
+			if (n < mesh->partCount && s_cuts < 16) {
+				s_cut[s_cuts] = mesh;
+				s_cutParts[s_cuts++] = mesh->partCount;
+				mesh->partCount = n;
+			}
+		}
+		CutGlow(mesh->child, first);
+	}
+}
+
 // Address: 0x00043EC0
 // Status: matching
 // Phase 0 draws the model of each visible pickup by type, phase 1 the
@@ -311,6 +333,12 @@ void PickupList::Exec1Default() {
 // Case 5 tests the fade of model 0 but draws model 12, as in the original.
 void PickupList::DrawListDefault(unsigned phase) {
 	UINT i;
+	BOOL glow = phase != 0 || HostGlow();
+	if (!glow) {
+		ProgressMeshPart * green = NULL, * red = NULL;
+		CutGlow(g_miscFile1Pointers[2]->meshes, &green);
+		CutGlow(g_miscFile1Pointers[3]->meshes, &red);
+	}
 
 	switch (phase) {
 		case 0:
@@ -392,6 +420,10 @@ void PickupList::DrawListDefault(unsigned phase) {
 			}
 			g_pMGameGLInterface->SetNormalizeNormals(FALSE);
 			break;
+	}
+	while (s_cuts > 0) {   // whole again, for whoever else draws them
+		s_cuts--;
+		s_cut[s_cuts]->partCount = s_cutParts[s_cuts];
 	}
 }
 

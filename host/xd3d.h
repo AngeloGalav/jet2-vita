@@ -124,7 +124,8 @@ struct HostTexture {
 	float scaleU, scaleV;   // what multiplies a coordinate: 1/size for the linear formats, which count texels
 	int dimension;          // 2, 3, or 6 for a cube
 	bool hd;                // an HD replacement (the hd folder): filtered, through its mipmaps
-	bool solid;             // every texel of it, in all its levels, is opaque (Vita: device.cpp's Solid)
+	float least;           // the least alpha of any texel of it, in all its levels, 0 where that is not known (Vita: device.cpp's LeastAlpha)
+	float leastRow;        // and of its first row
 };
 bool HostGetTexture(const XPixelContainer * texture, HostTexture & out);
 void HostTextureTouched(size_t data);

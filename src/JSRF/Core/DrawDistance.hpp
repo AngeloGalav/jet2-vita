@@ -15,14 +15,14 @@ Hooked into Jet2's culling by x64/edits.py.
 
 extern "C" float HostDrawDistance(void);
 
-// the factor, 1 to 20 (read each time: the pause screen's settings change it in play)
+// the factor, 1 to 20, and down to a half on the Vita (read each time: the pause screen's settings change it in play)
 inline float DrawSetting() {
 	return HostDrawDistance();
 }
 
 inline float DrawScale() {
 	float f = DrawSetting();
-	return f < 1.0f ? 1.0f : f;
+	return f < 0.5f ? 0.5f : f;
 }
 
 // the far plane's: the launcher's draw distance over the original's 5000 (host/window.cpp HostFarScale)

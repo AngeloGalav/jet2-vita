@@ -77,6 +77,16 @@ const char * HostIniPath() {
 
 // The settings: width, height, fullscreen, logic, freelook, one "name=value" a line (IniPath). Read once, by
 // whichever needs it first.
+// The draw distances the settings offer. The Vita has shorter ones than the Xbox's 5000 and 500 as well: what is not
+// drawn is not looked through either, and its processor has less to spare than its graphics chip.
+#ifdef __vita__
+static const int s_draws[] = { 2000, 2500, 3000, 4000, 5000 };
+static const int s_objects[] = { 250, 350, 500, 1000 };
+#else
+static const int s_draws[] = { 5000, 10000 };
+static const int s_objects[] = { 500, 1000, 2500, 5000, 10000 };
+#endif
+
 static void ReadOptions() {
 	static bool read;
 	if (read) return;
@@ -107,6 +117,9 @@ static void ReadOptions() {
 		else if (!strcmp(line, "drawdistance")) percent = value;   // v0.3's: percent of the original, 0 unlimited
 		else if (!strcmp(line, "msaa")) g_options.msaa = value;
 		else if (!strcmp(line, "renderscale")) g_options.renderScale = value;
+		else if (!strcmp(line, "framerate")) g_options.frameRate = std::clamp(value, 0, 2);
+		else if (!strcmp(line, "texturedetail")) g_options.textureDetail = std::clamp(value, 0, 2);
+		else if (!strcmp(line, "glow")) g_options.glow = value != 0;
 		else if (!strcmp(line, "vsync")) g_options.vsync = value != 0;
 		else if (!strcmp(line, "speakers")) {
 			char text[32];
@@ -153,8 +166,8 @@ static void ReadOptions() {
 		if (g_options.fullscreen && g_options.width == pw && g_options.height == ph) HostMonitorSize(g_options.width, g_options.height);
 	}
 #endif
-	g_options.drawDistance = std::clamp(g_options.drawDistance, 5000, 10000);
-	g_options.objectDistance = std::clamp(g_options.objectDistance, 500, 10000);
+	g_options.drawDistance = std::clamp(g_options.drawDistance, s_draws[0], s_draws[std::size(s_draws) - 1]);
+	g_options.objectDistance = std::clamp(g_options.objectDistance, s_objects[0], s_objects[std::size(s_objects) - 1]);
 	g_options.anisotropy = std::clamp(g_options.anisotropy, 1, 16);
 	g_options.msaa = g_options.msaa >= 8 ? 8 : g_options.msaa >= 4 ? 4 : g_options.msaa >= 2 ? 2 : 1;
 	if (getenv("JSRF_SCALE")) g_options.renderScale = atoi(getenv("JSRF_SCALE"));   // (a test)
@@ -283,7 +296,42 @@ void HostSaveDisplayOptions() {
 	fclose(output);
 }
 
+void HostRemakeTargets();   // host/device.cpp
+void SetRenderScale(int scale);
+
+// The Vita's resolutions are the size the game is drawn at: its screen has the one. The heights by jsrf.ini's
+// renderscale, a percent of 544 (UpdateBackBufferSize makes the 88 exactly 480 lines)
+static const struct { int scale, height; } s_heights[] = { { 100, 544 }, { 88, 480 }, { 75, 408 } };
+
+extern "C" void HostResolutionText(char * text, int size) {
+#ifdef __vita__
+	for (auto & h : s_heights)
+		if (h.scale == g_options.renderScale) { snprintf(text, size, "%dp", h.height); return; }
+	snprintf(text, size, "%dp", 544 * g_options.renderScale / 100);
+#else
+	snprintf(text, size, "%d x %d", g_options.width, g_options.height);
+#endif
+}
+
+// What the Vita has: the PlayStation's buttons, and the port's card at boot (JSRF_NOCREDITS=1 leaves it out)
+extern "C" int HostPadSymbols(void) {
+#ifdef __vita__
+	return 1;
+#else
+	return 0;
+#endif
+}
+extern "C" int HostGlow(void) { ReadOptions(); return g_options.glow; }   // src/JSRF/Player/CPlayer.cpp
+extern "C" int HostPortCredits(void) { return HostPadSymbols() && !getenv("JSRF_NOCREDITS"); }
+
 extern "C" void HostCycleResolution(int direction) {
+#ifdef __vita__
+	int at = 0;
+	for (int i = 0; i < 3; i++) if (g_options.renderScale <= s_heights[i].scale) at = i;
+	SetRenderScale(s_heights[(at + (direction < 0 ? 2 : 1)) % 3].scale);
+	HostRemakeTargets();
+	return;
+#endif
 	// the common resolutions that fit the monitor, and its own (modes.h)
 	int desktopWidth, desktopHeight;
 	HostMonitorSize(desktopWidth, desktopHeight);
@@ -336,6 +384,8 @@ static void SetIniValue(const char * key, int value) {
 	HostSetIniText(key, text);
 }
 
+void SetRenderScale(int scale) { SetIniValue("renderscale", g_options.renderScale = scale); }
+
 // The game's sound settings (0 the music's volume and 1 the effects', percent; 2 the music shuffle), which jsrf.ini
 // has beside the save so that the launcher sets them too: -1 where it has none yet, and the save's is the setting.
 // The game's own menus set them through here (JSRF/Files/SaveData.cpp).
@@ -374,8 +424,6 @@ bool HostHdrShown();   // host/device.cpp
 void HostRemakeTargets();   // host/device.cpp
 void HostSetVSync(bool on);
 int HostMaxSamples();
-static const int s_draws[] = { 5000, 10000 };
-static const int s_objects[] = { 500, 1000, 2500, 5000, 10000 };
 
 template <size_t N> static int Step(const int (&list)[N], int value, int direction) {
 	int at = 0;
@@ -437,6 +485,18 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		g_options.vsync = !g_options.vsync;
 		SetIniValue("vsync", g_options.vsync);
 		HostSetVSync(g_options.vsync);
+		break;
+	case 23:
+		g_options.frameRate = (g_options.frameRate + direction + 3) % 3;
+		SetIniValue("framerate", g_options.frameRate);
+		break;
+	case 24:   // the textures' largest levels left out: to the right is the finer
+		g_options.textureDetail = (g_options.textureDetail - direction + 3) % 3;
+		SetIniValue("texturedetail", g_options.textureDetail);
+		break;
+	case 25:
+		g_options.glow = !g_options.glow;
+		SetIniValue("glow", g_options.glow);
 		break;
 	case 9:
 		g_options.hdr = !g_options.hdr;
@@ -503,8 +563,24 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 // than the game's white (hdrHighlights 0)
 extern "C" int HostGraphicsHidden(int item) {
 	ReadOptions();
+#ifdef __vita__   // (what is for a window, a mouse, a display with HDR or a card with more to spare)
+	switch (item) {
+	case 0: case 6: case 7: case 8: case 9: case 10: case 13: case 14: case 15: case 16: case 17: return 1;
+	}
+#else
+	if (item >= 23) return 1;
+#endif
 	if (item == 16 && !g_options.hdrHighlights) return 1;
 	return (item == 10 || item == 16 || item == 17) && !g_options.hdr;
+}
+
+// The same of the game's own rows: the Vita has no window to make fullscreen and does not vibrate
+extern "C" int HostSettingHidden(int item) {
+#ifdef __vita__
+	return item == 5 || item == 0;
+#else
+	return 0;
+#endif
 }
 
 // Whether a setting can't be changed now, and is drawn faint: the mouse's and the right stick's sensitivity with
@@ -527,6 +603,9 @@ extern "C" void HostGraphicsText(int item, char * text, int size) {
 		break;
 	case 7: snprintf(text, size, g_options.renderScale != 100 ? "%d%%" : "%d%% (native)", g_options.renderScale); break;
 	case 8: snprintf(text, size, g_options.vsync ? "On" : "Off"); break;
+	case 23: snprintf(text, size, g_options.frameRate == 2 ? "Uncapped" : g_options.frameRate == 1 ? "Capped (30)" : "Capped (60 or 30)"); break;
+	case 24: snprintf(text, size, g_options.textureDetail == 2 ? "Low (quarter)" : g_options.textureDetail == 1 ? "Medium (half)" : "High (original)"); break;
+	case 25: snprintf(text, size, g_options.glow ? "On" : "Off"); break;
 	case 9: snprintf(text, size, !g_options.hdr ? "Off" : HostHdrShown() ? "On" : "On (the display's HDR is off)"); break;
 	case 10: snprintf(text, size, "%d nits", g_options.paperWhite); break;
 	case 11: {

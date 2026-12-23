@@ -47,7 +47,7 @@ struct FontWidth {
 	short offset;    // -1 when the glyph has the whole cell
 	short width;
 };
-extern FontWidth g_latinWidths[0x9C];
+extern FontWidth g_latinWidths[0xA0];   // port: the four behind the font's own are the pad's symbols (x64/edits.py)
 
 // A glyph waiting to be drawn (0x30 bytes)
 struct TextGlyph {

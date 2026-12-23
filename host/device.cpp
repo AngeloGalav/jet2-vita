@@ -51,7 +51,16 @@ static void AlignedFree(void * p) {
 // units away, drawn before anything else. With the draw distance past the original's they leave no depth, or they would
 // hide all of the stage that is farther than they are.
 static bool s_backdrop;
-extern "C" void HostBackdrop(int on) { s_backdrop = on && g_options.drawDistance > 5000; }
+// With the draw distance below it they would be cut off with the rest: they are drawn as if at the far plane itself
+// (ReverseDepth), and the game's own test of what is too far (g_someMax, MUSASHI's) lets them by.
+extern float g_someMax;
+extern "C" void HostBackdrop(int on) {
+	static float farthest;
+	bool was = s_backdrop;
+	s_backdrop = on && g_options.drawDistance != 5000;
+	if (g_options.drawDistance < 5000 && s_backdrop && !was) farthest = g_someMax, g_someMax = std::max(g_someMax, 5000.0f);
+	if (was && !s_backdrop && farthest > 0) g_someMax = farthest, farthest = 0;
+}
 static bool s_menu;   // the HUD of play is not up (HostPlaying), as of the last frame: the 2D stays 4:3
 static bool s_stage;  // a stage is up, a menu over it or not (HostStageUp), as of the last frame
 bool HostStageUp();   // host/start.cpp
@@ -838,6 +847,7 @@ void HostResizeWindow();
 void HostSaveDisplayOptions();
 void HostMonitorSize(int & width, int & height);   // host/window.cpp
 static void ApplyDisplaySettings();
+extern "C" void HostCycleResolution(int direction);   // host/window.cpp
 
 static void OutputSize(UINT & width, UINT & height) {
 	width = (UINT)g_options.width;
@@ -955,9 +965,28 @@ static void TestFrame() {
 	// JSRF_CRASH=how: the game crashes as that once play begins (host/log.cpp HostCrashTest)
 	static const char * crashHow = getenv("JSRF_CRASH");
 	if (crashHow && s_playStart >= 0 && HostGameSeconds() > s_playStart + 1) HostCrashTest(crashHow);
+#ifdef __vita__
+	// JSRF_AT=x,y,z,angle,turn: the player is put there two seconds into play, and with a turn again every four seconds,
+	// that much further each time (the tests have a switch of their own)
+	static const char * standAt = getenv("JSRF_AT");
+	static int stood;
+	if (standAt && s_playStart >= 0 && HostGameSeconds() > s_playStart + 2 + 4.0 * stood) {
+		float at[3] = {};
+		int angle = 0, turn = 0;
+		if (sscanf(standAt, "%f,%f,%f,%d,%d", at, at + 1, at + 2, &angle, &turn) >= 3) HostPlayerPlace(at, (angle + turn * stood) & 0xFFFF);
+		stood = turn ? stood + 1 : 1000000;
+	}
+#endif
 #ifdef JET2_TESTS
 #include "frame.inc"
 #endif
+	// JSRF_TESTRES=s: the next resolution every s seconds, as the settings' row chooses it
+	static const char * resolutions = getenv("JSRF_TESTRES");
+	static double nextResolution;
+	if (resolutions && s_playStart >= 0 && Seconds() >= nextResolution) {
+		if (nextResolution) HostCycleResolution(1);
+		nextResolution = Seconds() + std::max(atof(resolutions), 0.5);
+	}
 	if (s_playStart < 0 && !s_menu) {
 		// at the end of a 60 Hz frame, so that a test's times are on the same ticks at every update rate
 		unsigned long per = g_options.logic / 60;
@@ -1033,7 +1062,8 @@ extern "C" int HostSkipDraw(void) {
 		// then, whenever one was late, showed one picture for a refresh and the next for two, and looked worse than thirty
 		// that all stay as long. The title, with its street full of people behind the menu, is always drawn at thirty.
 		// (JSRF_PACE=0: as many as it can, everywhere)
-		static const bool any = getenv("JSRF_PACE") && !atoi(getenv("JSRF_PACE"));
+		static const bool uneven = getenv("JSRF_PACE") && !atoi(getenv("JSRF_PACE"));
+		const bool any = uneven || g_options.frameRate == 2;   // (the settings' Frame Rate)
 		static bool half;
 		static unsigned ticks, late;
 		static double since, hold = 3;   // when it last changed; how long it stays at thirty before it tries sixty again
@@ -1046,7 +1076,7 @@ extern "C" int HostSkipDraw(void) {
 			} else if (half && now - since > hold && s_workLately < 0.0150 && g_hostGpuBusy < 0.0150f) half = false, since = now;
 			ticks = late = 0;
 		}
-		g_hostHalfRate = !any && (half || HostActionUp(0x1DD9));   // eACTID_TITLESCREEN
+		g_hostHalfRate = !any && (half || g_options.frameRate == 1 || HostActionUp(0x1DD9));   // eACTID_TITLESCREEN
 		if (g_hostHalfRate && !skipped) {
 			s_next += period;
 			skipped++;
@@ -1588,7 +1618,7 @@ static void ShowAtRenderScale() {
 // is timed without what is timed inside it.
 extern "C" unsigned sceKernelGetProcessTimeLow(void);
 struct DrawPart {
-	enum { OTHER, HASH, PREPARE, HAND_OVER, FETCH, TEXTURES, PARTS };
+	enum { OTHER, HASH, PREPARE, HAND_OVER, FETCH, TEXTURES, KEYS, REST, PARTS };
 	static inline unsigned spent[PARTS], at;
 	static inline int now = -1;
 	static inline const bool on = getenv("JSRF_PROFILE") != nullptr;
@@ -1731,6 +1761,7 @@ static void Present() {
 		if (DrawPart::on) {
 			auto ms = [&](int part) { float x = DrawPart::spent[part] / 1000.0f / frames; DrawPart::spent[part] = 0; return x; };
 			float other = ms(DrawPart::OTHER), hash = ms(DrawPart::HASH), prepare = ms(DrawPart::PREPARE), hand = ms(DrawPart::HAND_OVER), fetch = ms(DrawPart::FETCH);
+			HostLog("profile: of their state, ms: textures %.1f, the pixel shader %.1f, its constants and the chip's state %.1f, the rest above", ms(DrawPart::TEXTURES), ms(DrawPart::KEYS), ms(DrawPart::REST));
 			HostLog("profile: of a frame's draws, ms: finding them %.1f, looking for changes %.1f, their state %.1f, handing over %.1f, those made anew %.1f", other, hash, prepare, hand, fetch);
 		}
 #endif
@@ -1863,6 +1894,9 @@ static void UpdateBackBufferSize() {
 	while (scale > 100 && ((unsigned long long)s_pictureWidth * scale / 100 > 16384 || (unsigned long long)s_pictureHeight * scale / 100 > 16384)) scale -= 100;
 	s_backWidth = s_pictureWidth * scale / 100;
 	s_backHeight = s_pictureHeight * scale / 100;
+#ifdef __vita__
+	if (scale == 88) s_backWidth = 848, s_backHeight = 480;   // (HostCycleResolution's)
+#endif
 }
 
 static void ResetSizes(const XPresentParameters * pp) {
@@ -2858,6 +2892,7 @@ static void ReverseDepth(float out[4]) {
 	out[0] = perspective ? (float)(1.0 - (double)p.m[2][2] / p.m[2][3]) : 0;
 	out[1] = perspective ? -p.m[3][2] : 0;
 	out[2] = perspective;
+	if (perspective && s_backdrop && g_options.drawDistance < 5000) out[0] = out[1] = 0;   // (HostBackdrop: at the far plane)
 	out[3] = (float)((int32_t)D3D__RenderState[RS_ZBIAS] * 16 / 16777216.0);
 }
 
@@ -3006,6 +3041,7 @@ static bool Dumping() {
 	return (long)s_swapCount == frame || (s_report && (long)s_swapCount == s_reportFrame);
 }
 
+static gpu::Topology s_dumpTopology;   // of the draw being made
 static void DumpDraw(const VertexShaderObject * program, const uint32_t * fixed, uint16_t attributes,
                      const uint32_t * pixelKey, Place place) {
 	if (!Dumping()) return;
@@ -3082,6 +3118,33 @@ static void DumpDraw(const VertexShaderObject * program, const uint32_t * fixed,
 			v += 4;
 		}
 		out("%s", line.c_str());
+		// how many of what, and the colours of the vertices (each once, up to twelve)
+		UINT width = 0, colour = 0;
+		for (int i = 0; i < 16; i++) {
+			if (!(attributes & (1 << i))) continue;
+			if (i == 3) colour = width + 1;
+			width += 4;
+		}
+		UINT count = width ? (UINT)(s_fetched.size() / width) : 0;
+		line = "  colours:";
+		std::vector<uint32_t> seen;
+		for (UINT n = 0; colour && n < count && seen.size() < 12; n++) {
+			const float * c = s_fetched.data() + (size_t)n * width + colour - 1;
+			uint32_t key = (uint32_t)(c[3] * 255 + .5f) << 24 | (uint32_t)(c[0] * 255 + .5f) << 16 | (uint32_t)(c[1] * 255 + .5f) << 8 | (uint32_t)(c[2] * 255 + .5f);
+			if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
+			seen.push_back(key);
+			char part[12];
+			snprintf(part, sizeof part, " %08x", key);
+			line += part;
+		}
+		if (rs[RS_STENCILENABLE] && !rs[RS_SRCBLEND] && !program && rs[RS_STENCILPASS] == 0x1E02) {   // a shadow's volume, whole
+			for (UINT n = 0; n < count; n++) out("  sv %g %g %g", s_fetched[(size_t)n * width], s_fetched[(size_t)n * width + 1], s_fetched[(size_t)n * width + 2]);
+			line.clear();
+			for (uint32_t index : s_expanded) line += " " + std::to_string(index);
+			for (size_t at = 0; at < line.size(); at += 200) out("  si%s", (" " + std::to_string(at) + "|" + line.substr(at, 200)).c_str());
+			line = "";
+		}
+		out("  topology %d, %u vertices%s", (int)s_dumpTopology, count, colour ? line.c_str() : "");
 	}
 	if (program) {
 		const float (* c)[4] = s_programConstants.c;
@@ -3133,9 +3196,10 @@ static void NextScene() {
 // constants') is drawn as what it is, a solid one: to blend it, or test it, changes nothing.
 static bool s_geometryNow;   // the draw at hand is of kept geometry
 static float s_colourLeast;   // the least alpha of the vertices' colours of the draw at hand
+static uint16_t s_firstRow;   // its texture coordinates (bits 9 to 12) whose second number is 0 at every vertex
 
 // The least alpha a pixel of the draw may have, as far as it is known (0 where it is not)
-static float LeastAlpha(const uint32_t * key, const uint32_t fixed[4], bool transformed, uint16_t attributes, const bool textures[4],
+static float LeastAlpha(const uint32_t * key, const uint32_t fixed[4], bool transformed, uint16_t attributes, const float textures[4],
                         const VertexShaderObject * program) {
 	const DWORD * rs = D3D__RenderState;
 	float diffuse = attributes & 8 ? s_colourLeast : s_vertexData[3][3];
@@ -3146,7 +3210,8 @@ static float LeastAlpha(const uint32_t * key, const uint32_t fixed[4], bool tran
 		diffuse = from == -1 ? 1 : from == -2 ? 0 : ((const float *)s_constants)[from & 1023] * (from & 1024 ? -1 : 1);
 	}
 	// (the least of the vertices' is not what each pixel has, but where it is one)
-	if (key[0]) return CombinerAlpha(key, textures, known && diffuse >= 1 ? 1 : NAN);
+	const bool opaque[4] = { textures[0] >= 1, textures[1] >= 1, textures[2] >= 1, textures[3] >= 1 };
+	if (key[0]) return CombinerAlpha(key, opaque, known && diffuse >= 1 ? 1 : NAN);
 	if (!transformed && fixed[0] & FIXED_LIGHTING) {
 		int source = fixed[0] & FIXED_COLORVERTEX ? fixed[3] & 3 : 0;
 		if (source == 2) return 0;
@@ -3156,7 +3221,7 @@ static float LeastAlpha(const uint32_t * key, const uint32_t fixed[4], bool tran
 	float current = diffuse;
 	for (int stage = 0; stage < 4; stage++) {
 		const uint32_t * k = key + 8 + 9 * stage;
-		if (key[4 + stage] & 0xFF && !textures[stage] && key[4 + stage] & 0x100) return 0;   // (its holes are left out)
+		if (key[4 + stage] & 0xFF && textures[stage] <= 0 && key[4 + stage] & 0x100) return 0;   // (its holes are left out)
 		if (!k[0]) break;
 		if ((k[8] & 0xF) == 5) return 0;
 		if (k[4] <= 1) continue;
@@ -3165,7 +3230,7 @@ static float LeastAlpha(const uint32_t * key, const uint32_t fixed[4], bool tran
 			switch (argument & 0xF) {
 			case 0: return diffuse;
 			case 1: return current;
-			case 2: return key[4 + stage] & 0xFF && textures[stage] ? 1 : 0;
+			case 2: return key[4 + stage] & 0xFF ? textures[stage] : 0;
 			case 3: return (rs[RS_TEXTUREFACTOR] >> 24) / 255.0f;
 			default: return 0;
 			}
@@ -3195,6 +3260,7 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 	int dimensions[4] = {};
 	float scales[4][2] = { { 1, 1 }, { 1, 1 }, { 1, 1 }, { 1, 1 } };
 	bool smooth[4] = {}, hd[4] = {}, opaque[4] = {};
+	float least[4] = {};   // the least alpha of any texel
 	float blur[4][2] = {};   // the blur's step on the texture, 0 for none (textureScale.zw in the pixel shader)
 	for (int i = 0; i < 4; i++) {
 		XPixelContainer * t = s_textures[i];
@@ -3245,7 +3311,12 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 					continue;
 				}
 			}
-			memo.found = HostGetTexture(t, memo.host);
+			{
+#ifdef __vita__
+				DrawPart part(DrawPart::TEXTURES);
+#endif
+				memo.found = HostGetTexture(t, memo.host);
+			}
 			memo.texture = t;
 			memo.data = t->Data;
 			memo.format = t->Format;
@@ -3259,7 +3330,18 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 			scales[i][0] = memo.host.scaleU;
 			scales[i][1] = memo.host.scaleV;
 			hd[i] = memo.host.hd;
-			opaque[i] = memo.host.solid;
+			least[i] = memo.host.least;
+			// The stage's shades are a picture of which only the first row is read: its walls' coordinates for it are
+			// how light they are, and 0. Holes further down are none of theirs.
+			const DWORD * ts = D3D__TextureState[i];
+			if (least[i] <= 0 && memo.host.leastRow > 0 && ts[TSS_ADDRESSV] == 3 && ts[TSS_TEXCOORDINDEX] < 4 && !ts[TSS_TEXTURETRANSFORMFLAGS] &&
+			    !(CurrentProgramObject() && !CurrentProgramObject()->program.empty())) {
+				int from = 9 + ts[TSS_TEXCOORDINDEX];
+				if (attributes & 1 << from && s_firstRow & 1 << from) least[i] = memo.host.leastRow;
+			}
+			if (D3D__TextureState[i][TSS_ADDRESSU] == 4 || D3D__TextureState[i][TSS_ADDRESSV] == 4)   // (its border too)
+				least[i] = std::min(least[i], (D3D__TextureState[i][TSS_BORDERCOLOR] >> 24) / 255.0f);
+			opaque[i] = least[i] >= 1;
 		}
 	}
 	gpu::Draw & d = r.draw;
@@ -3419,6 +3501,9 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 	}
 	if (!vertex) return false;
 
+#ifdef __vita__
+	if (DrawPart::on) DrawPart::Turn(DrawPart::KEYS);
+#endif
 	uint32_t pixelKey[PIXEL_KEY_SIZE];
 	MakePixelKey(pixelKey, s_pixelShader != nullptr, dimensions);
 #ifdef __vita__
@@ -3428,14 +3513,33 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 	bool unseen = rs[RS_ALPHABLENDENABLE] && rs[RS_SRCBLEND] == 0 && rs[RS_DESTBLEND] == 1 && rs[RS_BLENDOP] == 0x8006 &&
 	              rs[RS_STENCILENABLE] && !views[0] && !views[1] && !views[2] && !views[3];
 	if (unseen) memset(pixelKey, 0, sizeof pixelKey);
-	float alpha = unseen ? 0 : LeastAlpha(pixelKey, fixed, transformed, attributes, opaque, programmed ? object : nullptr) * 255;
+	float alpha = unseen ? 0 : LeastAlpha(pixelKey, fixed, transformed, attributes, least, programmed ? object : nullptr) * 255;
 	static const bool asked = getenv("JSRF_NOSOLID") != nullptr;   // (a test: everything as the game asks for it)
 	if (asked) alpha = 0;
+	// JSRF_ALPHATEST=s: the alpha test left out altogether every other s seconds, to see what it costs the chip
+	static const int turns = getenv("JSRF_ALPHATEST") ? atoi(getenv("JSRF_ALPHATEST")) : 0;
+	if (turns && (int)(Seconds() / turns) & 1) pixelKey[1] = 0;
 	float reference = (float)(rs[RS_ALPHAREF] & 255);
 	// (a test every pixel passes is left out, blended or not: it keeps the chip from what it could tell before colouring)
 	if (pixelKey[1] == 8 || (pixelKey[1] == 5 && alpha >= reference + 0.51f) || (pixelKey[1] == 7 && alpha >= reference - 0.49f)) pixelKey[1] = 0;
-	for (int i = 0; i < 4; i++) if (opaque[i]) pixelKey[4 + i] &= ~0x100u;
+	for (int i = 0; i < 4; i++) if (least[i] > 0) pixelKey[4 + i] &= ~0x100u;
 	bool plain = rs[RS_SRCBLEND] == 0x302 && rs[RS_DESTBLEND] == 0x303 && rs[RS_BLENDOP] == 0x8006;
+	if (Dumping()) {   // (a report: whether the test is left, and how much of the first texture is holes or half through)
+		size_t holes = 0, half = 0, all = 0;
+		if (s_textures[0]) {
+			XTextureInfo info = XDecodeTexture(s_textures[0]);
+			const uint32_t * p = (const uint32_t *)s_textures[0]->Data;
+			size_t blocks = (size_t)(info.width / 4) * (info.height / 4);
+			if (info.format == 0x0E) for (size_t i = 0; i < blocks; i++) for (int k = 0; k < 16; k++, all++) {
+				unsigned v = p[i * 4 + (k >> 3)] >> (k & 7) * 4 & 15;
+				holes += !v, half += v && v != 15;
+			}
+			if (info.format == 0x0C) for (size_t i = 0; i < blocks; i++) for (int k = 0; k < 16; k++, all++)
+				holes += (p[i * 2] & 0xFFFF) <= p[i * 2] >> 16 && (p[i * 2 + 1] >> k * 2 & 3) == 3;
+		}
+		out("  alpha: test %s, least %.2f, textures least %.2f %.2f %.2f %.2f, first texture %.2f%% holes %.2f%% half %p", pixelKey[1] ? "LEFT" : "dropped", alpha, least[0], least[1], least[2], least[3],
+		    100.0 * holes / std::max<size_t>(all, 1), 100.0 * half / std::max<size_t>(all, 1), s_textures[0] ? (void *)s_textures[0]->Data : nullptr);
+	}
 	bool solid = !unseen && !pixelKey[1] && !rs[RS_ALPHABLENDENABLE];
 	if (!solid && !pixelKey[1] && plain && alpha >= 254.9f) solid = true;
 	s_stats.solid += solid;
@@ -3451,6 +3555,9 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 #endif
 	gpu::Shader * pixel = PixelShader(pixelKey);
 	if (!pixel) return false;
+#ifdef __vita__
+	if (DrawPart::on) DrawPart::Turn(DrawPart::REST);
+#endif
 
 	// the pixel constants, made again only when what they are made from differs from the last draw's
 	static struct PixelInputs {
@@ -3857,6 +3964,14 @@ extern "C" void HostShrinkScene(void * from, void * to) {
 // through the indices in s_expanded.
 static void DrawPlaced(Place place, uint16_t attributes, gpu::Topology topology, gpu::Geometry * geometry, UINT vertexCount,
                        UINT indexCount) {
+	s_dumpTopology = topology;
+#ifdef __vita__
+	// Points are left out. A point is as big as its vertex shader says, and ours say nothing, as the other renderers
+	// draw one pixel then; this chip takes whatever was left there, and the one stray point in the model of a red can
+	// was a yellow square under it, of another shape with every move of the camera. (A size in the shaders would have
+	// all of them compiled anew, for a pixel.)
+	if (topology == gpu::TOPOLOGY_POINTS) return;
+#endif
 	UINT width = 0;
 	for (int i = 0; i < 16; i++)
 		if (attributes & (1 << i)) width += 4;
@@ -3866,6 +3981,16 @@ static void DrawPlaced(Place place, uint16_t attributes, gpu::Topology topology,
 		s_colourLeast = 1;
 		for (size_t at = __builtin_popcount(attributes & 7) * 4 + 3; at < (size_t)width * vertexCount; at += width)
 			s_colourLeast = std::min(s_colourLeast, s_fetched[at]);
+	}
+	if (!geometry) {
+		s_firstRow = 0;
+		for (int i = 9, offset = __builtin_popcount(attributes & 0x1FF) * 4; i <= 12; i++) {
+			if (!(attributes & 1 << i)) continue;
+			size_t at = offset + 1, end = (size_t)width * vertexCount;
+			while (at < end && s_fetched[at] == 0) at += width;
+			if (at >= end) s_firstRow |= 1 << i;
+			offset += 4;
+		}
 	}
 #endif
 	// a picture extended to the edges is drawn three times: in the middle, then over each bar
@@ -4109,6 +4234,7 @@ struct GeometryEntry {
 	uint8_t same = 0;       // the times running its hashes were found the same (SURE)
 	bool seen = false;      // its hashes are of a draw
 	float colourLeast = 0;  // the least alpha of its vertices' colours
+	uint16_t firstRow = 0;  // and which of their texture coordinates keep to the first row (s_firstRow)
 	unsigned seenFrame = 0;
 	unsigned frame = 0;     // the frame it was last drawn
 	unsigned retry = 0;     // the frame it is looked at again, after changing too often
@@ -4204,6 +4330,7 @@ static bool DrawKept(DWORD type, UINT count, const WORD * indices, UINT first) {
 	if (place == PLACE_UNKNOWN) return false;   // its place depends on its vertices: the long way
 #ifdef __vita__
 	s_colourLeast = e.colourLeast;
+	s_firstRow = e.firstRow;
 #endif
 	DrawPlaced(place, e.attributes, (gpu::Topology)e.topology, e.geometry, e.vertexCount, e.indexCount);
 	return true;
@@ -4243,6 +4370,7 @@ static void Watch(GeometryEntry & e, const WORD * indices, UINT count, UINT firs
 	if (!e.geometry) return;
 #ifdef __vita__
 	e.colourLeast = attributes & 8 ? s_colourLeast : 0;   // (of the draw just made from the same)
+	e.firstRow = s_firstRow;
 #endif
 	s_keepRoom -= std::min(s_keepRoom, bytes);
 	s_frameStats.made++;

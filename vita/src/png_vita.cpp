@@ -69,15 +69,15 @@ bool HostPngSave(const wchar_t * path, const void * pixels, UINT width, UINT hei
 		png_set_IHDR(png, info, width, height, 8, alpha ? PNG_COLOR_TYPE_RGBA : PNG_COLOR_TYPE_RGB,
 		            PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
 		png_write_info(png, info);
-		const uint32_t * src = (const uint32_t *)pixels;
-		std::vector<unsigned char> row((size_t)width * (alpha ? 4 : 3));
+		const unsigned char * src = (const unsigned char *)pixels;
+		const int size = alpha ? 4 : 3;   // (BGRA, or BGR, as host/png.h says)
+		std::vector<unsigned char> row((size_t)width * size);
 		for (UINT y = 0; y < height; y++) {
-			const uint32_t * from = src + (size_t)y * width;
+			const unsigned char * from = src + (size_t)y * width * size;
 			unsigned char * to = row.data();
-			for (UINT x = 0; x < width; x++) {   // BGRA to RGBA, or to BGR without the alpha
-				uint32_t p = from[x];
-				*to++ = p >> 16; *to++ = p >> 8; *to++ = p;
-				if (alpha) *to++ = p >> 24;
+			for (UINT x = 0; x < width; x++, from += size) {
+				*to++ = from[2]; *to++ = from[1]; *to++ = from[0];
+				if (alpha) *to++ = from[3];
 			}
 			png_write_row(png, row.data());
 		}

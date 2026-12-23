@@ -22,6 +22,9 @@ extern "C" void HostGraphicsChange(int item, int direction);   // host/window.cp
 extern "C" void HostGraphicsText(int item, char * text, int size);
 extern "C" int HostGraphicsLocked(int item);   // drawn faint: it can't be changed now
 extern "C" int HostGraphicsHidden(int item);   // left out of the list (host/window.cpp)
+extern "C" int HostSettingHidden(int item);    // the same of the rows before GRAPHICS
+extern "C" void HostResolutionText(char * text, int size);
+extern "C" int HostPadSymbols(void);           // the pad's buttons are the PlayStation's (MenuKeys.cpp)
 extern "C" void HostGraphicsShowing(int item);   // the selected item, every frame the settings are drawn (host/device.cpp)
 extern "C" unsigned long HostFrameNumber(void);   // host/device.cpp
 void HostLog(const char * format, ...);   // host/log.cpp
@@ -39,22 +42,23 @@ void HostLog(const char * format, ...);   // host/log.cpp
 // half). The display's and the graphics' rows show the game behind them, so that what they change can be seen. HDR's
 // three detail rows (its white, peak and HUD white) are left out, drawn and moved through, while HDR is off
 // (HostGraphicsHidden).
-static const int ITEMS = 29, ROWS = 24, GRAPHICS = 6, AUDIO = 5, DISPLAY = 10, QUALITY = 19, HDR_WHITE = GRAPHICS + 10, MOUSE_SENS = GRAPHICS + 13, STICK_SENS = GRAPHICS + 21, STICK_DEAD = GRAPHICS + 22;
+// The frame rate, the textures' detail and the cans' glow (23 to 25) are the Vita's, which has none of the rows about a window, a mouse or HDR.
+static const int ITEMS = 32, ROWS = 27, GRAPHICS = 6, AUDIO = 5, DISPLAY = 10, QUALITY = 20, HDR_WHITE = GRAPHICS + 10, MOUSE_SENS = GRAPHICS + 13, STICK_SENS = GRAPHICS + 21, STICK_DEAD = GRAPHICS + 22;
 static const int HDR_PEAK = GRAPHICS + 16;
 static const int s_order[ROWS] = { GRAPHICS + 11, MOUSE_SENS, STICK_SENS, STICK_DEAD, 0,
                                     GRAPHICS + 14, 2, 1, 3, GRAPHICS + 15,
-                                    5, 4, GRAPHICS + 7, GRAPHICS + 0, GRAPHICS + 8, GRAPHICS + 9, HDR_WHITE, HDR_PEAK, GRAPHICS + 17,
-                                    GRAPHICS + 6, GRAPHICS + 5, GRAPHICS + 1, GRAPHICS + 2, GRAPHICS + 4 };
+                                    5, 4, GRAPHICS + 23, GRAPHICS + 7, GRAPHICS + 0, GRAPHICS + 8, GRAPHICS + 9, HDR_WHITE, HDR_PEAK, GRAPHICS + 17,
+                                    GRAPHICS + 24, GRAPHICS + 6, GRAPHICS + 5, GRAPHICS + 1, GRAPHICS + 2, GRAPHICS + 4, GRAPHICS + 25 };
 static const char * s_graphicsNames[ITEMS - GRAPHICS] = {
 	"Update Rate", "Draw Distance", "Object Draw Distance", "" /* 3: unused */, "Fog", "Anisotropic Filtering",
 	"Anti-aliasing", "Render Scale", "VSync", "HDR", "HDR Brightness", "Freelook", "Camera Mode", "Mouse Sensitivity", "Sound Output", "Custom Music",
-	"HDR Peak", "HDR HUD Brightness", "HDR Highlights", "HDR Colour", "Camera Recentering", "Stick Sensitivity", "Stick Dead Zone"
+	"HDR Peak", "HDR HUD Brightness", "HDR Highlights", "HDR Colour", "Camera Recentering", "Stick Sensitivity", "Stick Dead Zone", "Frame Rate", "Texture Quality", "Can Glow"
 };
 
 // Whether a row of s_order is left out now
 static BOOL Hidden(int row) {
 	int item = s_order[row];
-	return item >= GRAPHICS && HostGraphicsHidden(item - GRAPHICS);
+	return item >= GRAPHICS ? HostGraphicsHidden(item - GRAPHICS) : HostSettingHidden(item);
 }
 static BOOL s_open;
 static int s_selected;   // a row of s_order
@@ -122,7 +126,7 @@ static void Change(int direction) {
 	case 1: sprintf(value, "%d%%", (int)(music * 100.0f + 0.5f)); break;
 	case 2: sprintf(value, "%d%%", (int)(effects * 100.0f + 0.5f)); break;
 	case 3: sprintf(value, "%s", s_shuffleNames[g_SaveData.GetMusicShuffle() <= 2 ? g_SaveData.GetMusicShuffle() : 0]); break;
-	case 4: sprintf(value, "%d x %d", HostDisplayWidth(), HostDisplayHeight()); break;
+	case 4: HostResolutionText(value, sizeof value); break;
 	case 5: sprintf(value, "%s", HostIsFullscreen() ? "On" : "Off"); break;
 	default: HostGraphicsText(item - GRAPHICS, value, sizeof value); break;
 	}
@@ -205,7 +209,7 @@ extern "C" const char * HostKeyHint(int control);
 void DrawSettingsHint() {
 	const char * key = HostKeyHint(3);
 	char text[48];
-	sprintf(text, "%s  Settings", key ? key : "Y");
+	sprintf(text, "%s  Settings", key ? key : HostPadSymbols() ? "\4" : "Y");
 	Text(40.0f, 444.0f, 0xFFFFFFFF, 0.6f, text);
 }
 
@@ -221,7 +225,7 @@ BOOL PauseTitleOffered() {
 void DrawTitleHint() {
 	const char * key = HostKeyHint(2);
 	char text[48];
-	sprintf(text, "%s  Title Screen", key ? key : "X");
+	sprintf(text, "%s  Title Screen", key ? key : HostPadSymbols() ? "\3" : "X");
 	Text(40.0f, 426.0f, 0xFFFFFFFF, 0.6f, text);
 }
 
@@ -240,7 +244,7 @@ void PauseSettingsOverlay() {
 	float music, effects;
 	g_SaveData.GetVolumeSettings(&music, &effects);
 	char resolution[32], musicText[16], effectText[16];
-	sprintf(resolution, "%d x %d", HostDisplayWidth(), HostDisplayHeight());
+	HostResolutionText(resolution, sizeof resolution);
 	sprintf(musicText, "%d%%", (int)(music * 100.0f + 0.5f));
 	sprintf(effectText, "%d%%", (int)(effects * 100.0f + 0.5f));
 	DWORD shuffle = g_SaveData.GetMusicShuffle();
@@ -284,6 +288,6 @@ void PauseSettingsOverlay() {
 		sprintf(keys, "%s/%s Select    %s/%s Change    %s/%s Close", up, down, left, right, y, b);
 		Text(90.0f, 456.0f, 0xFFFFFFFF, 0.5f, keys);
 	} else {
-		Text(90.0f, 456.0f, 0xFFFFFFFF, 0.5f, "UP/DOWN Select    LEFT/RIGHT Change    Y/B Close");
+		Text(90.0f, 456.0f, 0xFFFFFFFF, 0.5f, (char *)(HostPadSymbols() ? "UP/DOWN Select    LEFT/RIGHT Change    \2 Close" : "UP/DOWN Select    LEFT/RIGHT Change    Y/B Close"));
 	}
 }

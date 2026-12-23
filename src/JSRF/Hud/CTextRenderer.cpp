@@ -170,6 +170,11 @@ float CTextRenderer::AddLatinGlyph(WORD c) {
 	if (count < TEXT_PAGE_GLYPHS - 1) {   // port: 0x13F of the original's 320
 		TextGlyph * glyph = &this->buffers[this->strIndex][1].glyphs[page][count];
 		glyph->colour = this->colours[this->strIndex];
+		// port: the pad's symbols in their own colours, but where the text is black (a shadow)
+		if (c >= 1 && c <= 4 && (glyph->colour & 0xFFFFFF) != 0) {
+			static const D3DCOLOR symbols[4] = { 0x7CB2E8, 0xFF6666, 0xF090D0, 0x40E2A0 };
+			glyph->colour = (glyph->colour & 0xFF000000) | symbols[c - 1];
+		}
 		glyph->x = this->positions[this->strIndex][0];
 		glyph->y = this->positions[this->strIndex][1];
 		glyph->z = this->z[this->strIndex];
@@ -553,6 +558,7 @@ inline int CTextRenderer::FindGlyphAbove(WORD code) {
 // `code == entry` gives the original's compare operand order.
 // The Latin glyph of a code: searches the width table outwards from the first guess.
 int CTextRenderer::FindLatinGlyph(int hint, WORD code) {
+	if (code >= 1 && code <= 4) return 0x9C + code - 1;   // port: the pad's symbols
 	int result = -1;
 	for (int i = 0; i < 0x9C; i++) {
 		if (hint + i < 0x9C && code == g_latinWidths[hint + i].code) {

@@ -184,6 +184,53 @@ EDITS = {
     # draws what the slot held from the frame before, the legal screen's, which here it does on purpose.
     'JSRF/Menu/Opening.cpp': [
         ('	const void * logoBuf;\n	switch (logoIndex) {', '	const void * logoBuf = legalLogoBufs[this->language];\n	switch (logoIndex) {'),
+        # the port's card (src/JSRF/Menu/PortCredits.cpp) between the last logo and the legal screen, states 100 (half
+        # a second in, four shown) and 101 (half a second out); any button ends it
+        ('int getSomeUnknownAllocated_0x6Field();\n', 'int getSomeUnknownAllocated_0x6Field();\nextern "C" int HostPortCredits(void);   // host/window.cpp\nvoid PortCreditsDraw();   // PortCredits.cpp\n'),
+        ('''			this->logoDisplayState = this->logoDisplayState + 1;
+			SetFadeEndColour(0, 0.008333334f);
+''', '''			this->logoDisplayState = this->logoDisplayState + 1;
+			if (this->logoDisplayState == 12 && HostPortCredits()) {
+				this->logoDisplayState = 100;
+				this->logoSustainedFramecount = 0;
+				this->skipAttempted = 0;
+				SetFadeEndColour(0, 1.0f / 30.0f);
+				break;
+			}
+			SetFadeEndColour(0, 0.008333334f);
+'''),
+        ('''	case 15:
+		this->SetDelete(this);''', '''	case 100:
+		if (++this->logoSustainedFramecount > 270 || ((g_inputs[0].pressedButtonMask | g_inputs[1].pressedButtonMask |
+			g_inputs[2].pressedButtonMask | g_inputs[3].pressedButtonMask) & 0xFFF)) {
+			this->logoDisplayState = 101;
+			SetFadeEndColour(0xFF000000, 1.0f / 30.0f);
+		}
+		break;
+	case 101:
+		if (getSomeUnknownAllocated_0x6Field()) {
+			this->logoDisplayState = 12;
+			this->skipAttempted = 0;
+			SetFadeEndColour(0, 0.008333334f);
+		}
+		break;
+	case 15:
+		this->SetDelete(this);'''),
+        ('''	int texKey = this->creditsTexKey;
+''', '''	if (this->logoDisplayState >= 100) {
+		g_pMGameGLInterface->setClearColour(0xFF000000);
+		g_pMGameGLInterface->clear(0xF0);
+		PortCreditsDraw();
+		return;
+	}
+	int texKey = this->creditsTexKey;
+'''),
+    ],
+    # the PlayStation's four symbols, the codes 1 to 4 (src/JSRF/Menu/MenuKeys.cpp), in the four cells behind the
+    # last letter of the font's second page, where host/textures.cpp draws them
+    'JSRF/data_001F8640.cpp': [
+        ('FontWidth g_latinWidths[156] = {', 'FontWidth g_latinWidths[160] = {'),
+        ('	{ 0xfc, 0x9c, -1, -1 }\n', '	{ 0xfc, 0x9c, -1, -1 },\n	{ 1, 0x9d, -1, -1 },\n	{ 2, 0x9e, -1, -1 },\n	{ 3, 0x9f, -1, -1 },\n	{ 4, 0xa0, -1, -1 }\n'),
     ],
     # the mesh slot is a file entry's first word, a 32-bit pointer
     'JSRF/Core/CBatchBuffer.hpp': [
@@ -729,6 +776,18 @@ HOOKS = {
 			glyph->v1 = row * g_fontSheets[1].dv + g_fontSheets[1].dv - 0.5f / g_fontSheets[1].textureWidth;'''),
     ],
     'JSRF/Hud/CTextBox.cpp': [
+        # the buttons a dialogue names, as the pad has them: in the lines laid out, as the letters come one by one
+        ('void CTextBox::LayOutLines() {\n', 'void MenuKeySymbols(char * text);   // Menu/MenuKeys.cpp\nvoid CTextBox::LayOutLines() {\n'),
+        ('''		if (this->layoutLine >= this->lineCount) {
+			break;
+		}
+	}
+''', '''		if (this->layoutLine >= this->lineCount) {
+			break;
+		}
+	}
+	for (UINT i = 0; i < (UINT)this->lineCount; i++) MenuKeySymbols(this->lines[i].text);
+'''),
         ('''		if (this->canSkip != 0
 			&& ((g_inputs[0].pressedButtonMask & 4)''', '''		if (this->canSkip != 0
 			&& ((HostScreen("text:writing"), HostAutoSkip()) || (g_inputs[0].pressedButtonMask & 4)'''),

@@ -470,7 +470,9 @@ struct CacheEntry {
 	uint32_t sample = 0;    // what was in some places of it when it was last hashed, and
 	uint8_t same = 0;       // the times running that found it the same (where writes are not watched)
 	bool hd = false;        // drawn from a replacement in the hd folder
-	bool solid = false;     // every texel is opaque (known on the Vita only)
+	float least = 0;        // the least alpha of any texel (known on the Vita only)
+	float leastRow = 0;     // and of its first row
+	int detail = 0;         // the Texture Quality it was made at (the Vita's)
 	int skin = -1;          // character texture id (host/skins.cpp), or -1
 	unsigned checked = 0;
 	unsigned used = 0;
@@ -481,9 +483,11 @@ static std::unordered_map<CacheKey, CacheEntry, CacheHash> s_cache;
 // stage's lie at addresses of their own, so those of stages gone by are never asked for again.)
 static std::atomic<bool> s_newMission;
 void HostTextureMission() { s_newMission = true; }
+static unsigned s_lookUntil = 16;   // until this frame every texture is looked at in each (the Vita's, HostGetTexture)
 static void DropUnused() {
 	static unsigned since;   // the frame the mission before began with
 	if (!s_newMission.exchange(false)) return;
+	s_lookUntil = s_frame + 16;
 	size_t before = s_cache.size();
 	for (auto it = s_cache.begin(); it != s_cache.end();) {
 		if (it->second.checked >= since) { ++it; continue; }
@@ -501,24 +505,82 @@ void HostTextureTouched(size_t data) {
 }
 
 #ifdef __vita__
-// Whether nothing of these pixels (BGRA) or blocks lets anything through
-static bool AllOpaque(DWORD format, const void * data, size_t bytes) {
+// The least alpha of these pixels (BGRA) or blocks, 0 to 1; of the format with alphas between two, 0 for want of looking
+static float LeastOf(DWORD format, const void * data, size_t bytes) {
 	const uint32_t * p = (const uint32_t *)data;
 	if (format == 0x0C) {   // (the fourth choice of a block whose first colour is not the larger is nothing)
 		for (size_t i = 0; i + 1 < bytes / 4; i += 2)
-			if ((p[i] & 0xFFFF) <= p[i] >> 16 && p[i + 1] & p[i + 1] >> 1 & 0x55555555) return false;
-	} else if (format == 0x0E) {
-		for (size_t i = 0; i + 3 < bytes / 4; i += 4) if (p[i] != ~0u || p[i + 1] != ~0u) return false;
-	} else if (format == 0x0F) {
-		return false;
-	} else {
-		for (size_t i = 0; i < bytes / 4; i++) if (p[i] >> 24 != 255) return false;
+			if ((p[i] & 0xFFFF) <= p[i] >> 16 && p[i + 1] & p[i + 1] >> 1 & 0x55555555) return 0;
+		return 1;
 	}
+	if (format == 0x0E) {   // (four bits each)
+		uint32_t least = 15;
+		for (size_t i = 0; i + 3 < bytes / 4 && least; i += 4)
+			for (uint32_t v : { p[i], p[i + 1] }) if (v != ~0u) for (int k = 0; k < 32; k += 4) least = std::min(least, v >> k & 15);
+		return least / 15.0f;
+	}
+	if (format == 0x0F) return 0;
+	uint32_t least = 255;
+	for (size_t i = 0; i < bytes / 4 && least; i++) least = std::min(least, p[i] >> 24);
+	return least / 255.0f;
+}
+#endif
+
+#ifdef __vita__
+// The game's Latin font has 156 letters on two pages of 84 cells, 21 by 34 each, white with their shape in the alpha
+// (four bits, format 0x0E). The second's last row is empty: the pad's four symbols go in its first four cells
+// (src/JSRF/Menu/MenuKeys.cpp has their codes). The page is told by that: letters in every cell but the last row's.
+static bool SecondFontPage(const XTextureInfo & info, const uint8_t * data) {
+	if (info.format != 0x0E || info.width != 256 || info.height != 256 || info.cube || info.volume) return false;
+	auto any = [&](UINT x0, UINT y0, UINT x1, UINT y1) {   // in blocks
+		for (UINT y = y0; y < y1; y++)
+			for (UINT x = x0; x < x1; x++) {
+				uint32_t alpha[2];
+				memcpy(alpha, data + (y * 64 + x) * 16, 8);
+				if (alpha[0] | alpha[1]) return true;
+			}
+		return false;
+	};
+	if (any(0, 52, 64, 64)) return false;
+	for (UINT row = 0; row < 6; row++)
+		for (UINT column = 0; column < 12; column++)
+			if (!any(column * 21 / 4, row * 34 / 4, (column + 1) * 21 / 4 + 1, (row + 1) * 34 / 4)) return false;
 	return true;
+}
+static void DrawSymbols(uint8_t * data) {
+	auto line = [](float x, float y, float ax, float ay, float bx, float by) {   // how far from a line's piece
+		float dx = bx - ax, dy = by - ay, t = std::clamp(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0.0f, 1.0f);
+		return hypotf(x - ax - dx * t, y - ay - dy * t);
+	};
+	for (int symbol = 0; symbol < 4; symbol++)
+		for (int py = 0; py < 34; py++)
+			for (int px = 0; px < 21; px++) {
+				float x = px + 0.5f - 10.5f, y = py + 0.5f - 19.0f, far;
+				if (symbol == 0) far = std::min(line(x, y, -6, -6, 6, 6), line(x, y, -6, 6, 6, -6));
+				else if (symbol == 1) far = fabsf(hypotf(x, y) - 7);
+				else if (symbol == 2) far = std::min({ line(x, y, -6, -6, 6, -6), line(x, y, 6, -6, 6, 6), line(x, y, 6, 6, -6, 6), line(x, y, -6, 6, -6, -6) });
+				else far = std::min({ line(x, y, 0, -8, 7.5f, 5), line(x, y, 7.5f, 5, -7.5f, 5), line(x, y, -7.5f, 5, 0, -8) });
+				unsigned alpha = unsigned(std::clamp(1.9f - far, 0.0f, 1.0f) * 15 + 0.5f);
+				int tx = symbol * 21 + px, ty = 204 + py;
+				uint8_t * block = data + (ty / 4 * 64 + tx / 4) * 16;
+				uint8_t & two = block[ty % 4 * 2 + tx % 4 / 2];
+				two = uint8_t(tx & 1 ? (two & 15) | alpha << 4 : (two & 240) | alpha);
+				static const uint32_t white[2] = { 0xFFFF0000, 0x55555555 };
+				memcpy(block + 8, white, 8);
+			}
+	HostLog("the pad's symbols are drawn on the font's second page");
 }
 #endif
 
 static bool Create(const XTextureInfo & info, const uint8_t * data, CacheEntry & entry) {
+#ifdef __vita__
+	std::vector<uint8_t> page;
+	if (SecondFontPage(info, data)) {
+		page.assign(data, data + 65536);
+		DrawSymbols(page.data());
+		data = page.data();
+	}
+#endif
 	UINT faces = info.cube ? 6 : 1;
 	bool compressed = XIsCompressed(info.format);
 	gpu::TextureDesc desc;
@@ -541,13 +603,11 @@ static bool Create(const XTextureInfo & info, const uint8_t * data, CacheEntry &
 	if (levels > possible) levels = possible;
 	UINT skip = 0;   // the largest levels left out
 #ifdef __vita__
-	// JSRF_TEXSMALL=1: without the largest level of the world's big textures, three quarters of their memory. (Not as a
-	// rule: to the chip's time it makes no difference, measured on the garage's street.)
-	static const bool small = getenv("JSRF_TEXSMALL") && atoi(getenv("JSRF_TEXSMALL"));
-	if (small && desc.kind == gpu::KIND_2D && !info.linear && levels > 2 && std::min(info.width, info.height) >= 256 && largest >= 512) {
-		skip = 1;
-		desc.width >>= 1, desc.height >>= 1;
-	}
+	// The settings' Texture Quality: without the largest level or two of the world's textures, each three quarters of
+	// what is left of their memory. (The menus' and the HUD's have one level, and keep it; none becomes smaller than 32.)
+	entry.detail = g_options.textureDetail;
+	if (desc.kind == gpu::KIND_2D && !info.linear)
+		while ((int)skip < entry.detail && levels > skip + 2 && std::min(desc.width, desc.height) >= 64) skip++, desc.width >>= 1, desc.height >>= 1;
 #endif
 	desc.levels = levels - skip;
 	std::vector<std::vector<uint8_t>> storage;
@@ -585,9 +645,10 @@ static bool Create(const XTextureInfo & info, const uint8_t * data, CacheEntry &
 		}
 	}
 #ifdef __vita__
-	entry.solid = desc.kind == gpu::KIND_2D;
-	for (UINT level = 0; level < desc.levels && entry.solid; level++)
-		entry.solid = AllOpaque(info.format, initial[level].data, initial[level].slicePitch);
+	entry.least = desc.kind == gpu::KIND_2D ? 1 : 0;
+	for (UINT level = 0; level < desc.levels && entry.least > 0; level++)
+		entry.least = std::min(entry.least, LeastOf(info.format, initial[level].data, initial[level].slicePitch));
+	entry.leastRow = desc.kind == gpu::KIND_2D && !compressed && desc.levels == 1 ? LeastOf(info.format, initial[0].data, (size_t)desc.width * 4) : entry.least;
 #endif
 	entry.texture = g_gpu->CreateTexture(desc, initial.data());
 	if (!entry.texture) HostLog("texture %ux%u format %02lx failed", info.width, info.height, info.format);
@@ -595,7 +656,7 @@ static bool Create(const XTextureInfo & info, const uint8_t * data, CacheEntry &
 }
 
 #ifdef __vita__
-// Nothing tells of the writes to memory here: a texture found the same eight times running is hashed one frame in
+// Nothing tells of the writes to memory here: a texture found the same twice running is hashed one frame in
 // 64, and in the others only looked at in 32 places. Each has a frame of its own, by its address, of which all the bits
 // count: textures lie at whole pages, and by the lower ones alone they were all hashed in the same frame. (One the device writes itself it says so: HostTextureTouched.)
 static uint32_t Sample(const uint8_t * data, size_t bytes) {
@@ -615,17 +676,33 @@ bool HostGetTexture(const XPixelContainer * texture, HostTexture & out) {
 	CacheEntry & entry = s_cache[key];
 	if (entry.checked != s_frame) {
 		entry.checked = s_frame;
+#ifdef __vita__
+		// (made at another Texture Quality: made anew, a dozen a frame, so that the change is no freeze)
+		static unsigned anewIn, anew;
+		if (anewIn != s_frame) anewIn = s_frame, anew = 0;
+		if (entry.texture && entry.detail != g_options.textureDetail && anew < 12) {
+			anew++;
+			g_gpu->Release(entry.texture);
+			entry.texture = nullptr;
+		}
+#endif
 		const uint8_t * data = (const uint8_t *)texture->Data;
 		UINT bytes = XTextureBytes(info);
 		// in watched memory with none of its pages written since it was last looked at, it is the same; the writes
 		// are taken before it is read, so one during the read is seen next time
 		int written = HostWatchChanged(data, bytes, entry.written);
+#ifdef __vita__
+		// (Even the 32 places are dear, each a line of memory the cache has not got: a hundred textures' were four
+		// milliseconds of a frame. One that keeps the same is looked at in every fourth, but for a mission's first.)
+		uint32_t turn = s_frame + (uint32_t(texture->Data) * 0x9E3779B1u >> 26);
+		if (entry.texture && entry.same >= 2 && turn % 4 && s_frame >= s_lookUntil) written = 0;
+#endif
 		if (!entry.texture || written != 0) {
 			if (IsBadReadPtr(data, bytes)) return false;
 			double start = HostSeconds();
 #ifdef __vita__
 			uint32_t sample = Sample(data, bytes);
-			bool sure = entry.texture && entry.same >= 8 && sample == entry.sample && (s_frame + (uint32_t(texture->Data) * 0x9E3779B1u >> 26)) % 64;
+			bool sure = entry.texture && entry.same >= 2 && sample == entry.sample && turn % 64;
 			uint64_t hash = sure ? entry.hash : Hash(data, bytes, info.format);
 			if (!entry.texture || hash != entry.hash) entry.same = 0;
 			else if (!sure && entry.same < 255) entry.same++;
@@ -655,7 +732,8 @@ bool HostGetTexture(const XPixelContainer * texture, HostTexture & out) {
 	out.scaleV = info.linear ? 1.0f / info.height : 1.0f;
 	out.dimension = info.cube ? 6 : info.volume ? 3 : 2;
 	out.hd = entry.hd;
-	out.solid = entry.solid && !entry.hd && entry.skin < 0;
+	out.least = entry.hd || entry.skin >= 0 ? 0 : entry.least;
+	out.leastRow = entry.hd || entry.skin >= 0 ? 0 : entry.leastRow;
 	if (entry.skin >= 0)
 		if (gpu::Texture * skin = HostSkinTexture(entry.skin)) out.texture = skin, out.hd = true;
 	return true;

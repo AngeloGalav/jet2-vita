@@ -43,8 +43,13 @@ void HostShownFor(unsigned shown[4]) { for (int i = 0; i < 4; i++) shown[i] = __
 volatile float g_hostSlack = 0.006f;   // how long a picture was ready before the refresh that showed it, seconds (device.cpp)
 // Called as each is put up, by the display's own thread. vitaGL's wait after it counts from the wait before and is
 // over at once when a picture was late: the next was then put up within the same refresh, and one of the two was never
-// seen. So the picture is put up here, and stays for the refreshes it should (vitaGL puts the same one up again after,
-// which changes nothing, and does not wait).
+// seen. So the picture is put up here, and stays for the refreshes it should (vitaGL would put the same one up again
+// after: a counter of frames, which counts those calls, showed twice as many as there were).
+extern "C" int __real_sceDisplaySetFrameBuf(const SceDisplayFrameBuf * picture, SceDisplaySetBufSync when);
+static bool s_showing;   // (from the first picture on, vitaGL's own putting up of each is left out)
+extern "C" int __wrap_sceDisplaySetFrameBuf(const SceDisplayFrameBuf * picture, SceDisplaySetBufSync when) {
+	return s_showing ? 0 : __real_sceDisplaySetFrameBuf(picture, when);
+}
 static void Showing(void * picture) {
 	static int last;   // the refresh that showed the one before
 	uint64_t ready = sceKernelGetProcessTimeWide();
@@ -56,7 +61,8 @@ static void Showing(void * picture) {
 	up.pitch = up.width = 960;
 	up.height = 544;
 	up.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
-	sceDisplaySetFrameBuf(&up, SCE_DISPLAY_SETBUF_NEXTFRAME);
+	s_showing = true;
+	__real_sceDisplaySetFrameBuf(&up, SCE_DISPLAY_SETBUF_NEXTFRAME);
 	sceDisplayWaitVblankStart();
 	g_hostSlack = float(sceKernelGetProcessTimeWide() - ready) * 1e-6f;
 	int now = sceDisplayGetVcount(), stayed = now - last;
@@ -327,6 +333,13 @@ public:
 		if (!t) return;
 		if (waits) DrawWaiting();
 		if (t->fbo) {
+			// vitaGL gives a texture's memory back at once when nothing has read the texture for some frames, and does not
+			// count its being drawn to: the chip was still drawing into it, over the lists the pool keeps between its
+			// blocks, and the next target made fell over them (a resolution chosen in the middle of the game). So the
+			// chip is done first, with the screen bound, so that no scene is left open on the target.
+			glBindFramebuffer(GL_FRAMEBUFFER, 0);
+			glFinish();
+			stateKnown = false;
 			glDeleteFramebuffers(1, &t->fbo);
 		}
 		if (t->tex) {

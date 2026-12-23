@@ -73,7 +73,67 @@ static BOOL Same(const char * text, const char * word) {   // text begins with w
 
 static BOOL Letter(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c & 0x80); }
 
+// On a pad with the PlayStation's buttons (HostPadSymbols: the Vita's) the letter of a button that a text names is the
+// button's symbol, one of the codes 1 to 4 (cross, circle, square, triangle: A, B, X, Y), which the font has a glyph of:
+// "Press the B Button" keeps its words. One character for one, so a line's codes stay where they are.
+extern "C" int HostPadSymbols(void);   // host/window.cpp
+
+// What can stand between a button's letter and its words: spaces, a new line's code, a colour's, a quote (0x8167)
+static const char * SkipCodes(const char * p) {
+	for (;;) {
+		if (*p == ' ') p++;
+		else if (p[0] == '$' && (p[1] == 'n' || p[1] == 'r' || p[1] == 'a')) p += 2;
+		else if (p[0] == '$' && p[1] == 'c' && p[2]) p += 3;
+		else if ((BYTE)p[0] == 0x81 && ((BYTE)p[1] == 0x67 || (BYTE)p[1] == 0x68)) p += 2;
+		else return p;
+	}
+}
+
+// The symbol of the letter at p, if it names a button there; 0 if not
+static char SymbolAt(const char * text, const char * p) {
+	static const char letters[] = "ABXY";
+	const char * at = strchr(letters, *p);
+	if (*p == 0 || at == NULL) return 0;
+	const char * q = p;
+	BOOL apart = q == text || !Letter(q[-1]);
+	for (;;) {   // back over the codes before it
+		if (q - text >= 3 && q[-3] == '$' && q[-2] == 'c') q -= 3;
+		else if (q - text >= 2 && q[-2] == '$' && (q[-1] == 'n' || q[-1] == 'r')) q -= 2;
+		else if (q - text >= 2 && (BYTE)q[-2] == 0x81 && (BYTE)q[-1] == 0x67) q -= 2;
+		else break;
+		apart = TRUE;
+	}
+	if (!apart || Letter(p[1])) return 0;
+	if (Same(SkipCodes(p + 1), "button") || Same(p + 1, "-Taste")) return (char)(1 + (at - letters));
+	static const char * const before[] = { "press ", "bouton ", "touche ", "bot\xF3n ", "pulsante ", "tasto ", "sur ", "presione ", "premere ", "premi " };
+	for (size_t i = 0; i < sizeof before / sizeof before[0]; i++) {
+		size_t length = strlen(before[i]);
+		if ((size_t)(q - text) >= length && Same(q - length, before[i])) return (char)(1 + (at - letters));
+	}
+	return 0;
+}
+
+void MenuKeySymbols(char * text) {
+	if (text == NULL || !HostPadSymbols()) return;
+	for (char * p = text; *p; p++)
+		if (char symbol = SymbolAt(text, p)) *p = symbol;
+}
+
+static char * SymbolText(char * text) {
+	static char made[8][512];
+	static int next;
+	const char * p = text;
+	while (*p && !SymbolAt(text, p)) p++;
+	size_t length = strlen(text);
+	if (!*p || length >= sizeof made[0]) return text;
+	char * out = made[next++ & 7];
+	memcpy(out, text, length + 1);
+	MenuKeySymbols(out);
+	return out;
+}
+
 char * MenuKeyText(char * text) {
+	if (text != NULL && HostPadSymbols()) return SymbolText(text);
 	// what is before the button's letter and what is behind it: English, then the European discs' languages
 	static const struct { const char * before, * behind; } forms[] = {
 		{ "the ", " button" }, { "", " button" }, { "le bouton ", "" }, { "bouton ", "" }, { "die ", "-Taste" }, { "", "-Taste" },

@@ -470,8 +470,10 @@ static void Print(const char * format, va_list args) {
 #elif defined(__vita__)
 	// (the emulator shows what a game writes to its standard error, live, in its own log — while a written file
 	// waits on the emulator's own buffering, which outlives none of a crash. So every line comes here too.)
-	write(2, line, strlen(line));
-	write(2, "\n", 1);
+	// (JSRF_STDERR=1: on a console each is milliseconds of whoever logs, and the lines of the frame rate alone made a
+	// frame late every two seconds)
+	static const bool tell = getenv("JSRF_STDERR") != nullptr;
+	if (tell) write(2, line, strlen(line)), write(2, "\n", 1);
 #else
 	printf("%s\n", line);
 	fflush(stdout);
