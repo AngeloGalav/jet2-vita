@@ -8,6 +8,7 @@
 <p align="center">
   <img alt="Platform: PS Vita" src="https://img.shields.io/badge/platform-PS%20Vita-2f5da8?style=flat-square">
   <img alt="Status: work in progress" src="https://img.shields.io/badge/status-work%20in%20progress-d08a1d?style=flat-square">
+  <a href="LICENSE"><img alt="License: GPLv3" src="https://img.shields.io/badge/license-GPLv3-5b7083?style=flat-square"></a>
 </p>
 
 jet2-vita plays Jet Set Radio Future from the Xbox disc's own files, as native code on the Vita's CPU and GPU. It is based on [Jet2](https://github.com/2Jet2Set/Jet2), the source port for PC, and on [Jet2Decomp](https://github.com/2Jet2Set/Jet2Decomp), the decompilation under it: the game itself is their work. Here it runs on [vitaGL](https://github.com/Rinnegatamante/vitaGL), with a renderer, sound, controls and settings for the console.
@@ -116,7 +117,9 @@ Playable, from the title through the first stages, with sound, the HUD and graff
 
 ## License
 
-Jet2Decomp is released under [CC0 1.0](https://github.com/2Jet2Set/Jet2Decomp/blob/main/LICENSE). Jet2, which this port is made from, states no license of its own, so none is given here for the whole. Bundled third-party code keeps its own license.
+jet2-vita, the work of this port, is released under the [GNU General Public License v3.0](LICENSE): what is in `vita/`, and the changes made for the Vita elsewhere.
+
+What it is built on stays its authors': [Jet2Decomp](https://github.com/2Jet2Set/Jet2Decomp/blob/main/LICENSE) is CC0 1.0, and Jet2 states no license of its own, so this one does not cover Jet2's code. Bundled third-party code keeps its own license.
 
 This is a fan project, not affiliated with or endorsed by Sega, Microsoft or Sony. *Jet Set Radio Future* is a trademark of Sega and PlayStation Vita is a trademark of Sony Interactive Entertainment.
 
