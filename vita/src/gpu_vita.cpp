@@ -16,6 +16,7 @@
 #include "hlsl2glsl.h"
 
 #include <vitaGL.h>
+#include <vitashark.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -29,10 +30,15 @@
 namespace gpu {
 
 struct gpu::Texture {
-	GLuint tex = 0;      // the GL texture; 0 for a depth surface, which is a renderbuffer
-	GLuint rb = 0;       // that renderbuffer
+	GLuint tex = 0;      // the GL texture; 0 for a depth surface, which has none
 	GLuint fbo = 0;      // its framebuffer, made when it is first drawn to or cleared
-	GLuint attachedDepth = 0;   // of a colour target: the renderbuffer attached as its depth
+	// A depth surface's clears: how many there were of each, and to what. vitaGL has a depth buffer for each colour
+	// target and none of its own for a renderbuffer, so a clear is noted here, and made when a target is next drawn to
+	// with this depth (ReadyDepth), which keeps whose depth it last had and which of its clears it has seen.
+	UINT serial = 0, depthClears = 0, stencilClears = 0;
+	float clearZ = 0;
+	uint8_t clearStencil = 0;
+	UINT depthOf = 0, depthSeen = 0, stencilSeen = 0;   // of a colour target
 	GLuint width = 1, height = 1, depth = 1;
 	GLenum target = GL_TEXTURE_2D;
 	Format format = FORMAT_BGRA8;
@@ -40,6 +46,7 @@ struct gpu::Texture {
 };
 
 struct gpu::Shader {
+	std::string text;    // its GLSL: what a linked program is kept in the cache by
 	GLuint shader = 0;   // compiled, not yet linked: a program needs both halves
 	bool vertex = false;
 	std::vector<hlsl2glsl::Constant> constants;
@@ -132,16 +139,24 @@ GLuint MakeProgram(const char * vertex, const char * fragment, const char * what
 class Vita : public Device {
 public:
 	Vita() {
-		glFrontFace(GL_CW);   // D3D's front, and the shaders' y flip leaves it that way in GL's window
+		// Shark's own words on a shader it refuses. vitaGL only runs the compiler at link time, so a bad shader
+		// would otherwise come back as a null program and crash the linker with no word of what was wrong.
+		shark_install_log_cb([](const char * msg, shark_log_level level, int line) {
+			HostLog("shark %s%s%s line %d: %s", level == SHARK_LOG_ERROR ? "error" : "",
+			        level == SHARK_LOG_WARNING ? "warning" : "", level == SHARK_LOG_INFO ? "note" : "", line, msg);
+		});
+		glFrontFace(GL_CCW);   // (D3D's front is clockwise, and the pictures are drawn upside down: see CreateShader)
 		glDisable(GL_CULL_FACE);
 		glEnable(GL_SCISSOR_TEST);
 		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 		glPixelStorei(GL_PACK_ALIGNMENT, 1);
 
+		Said("as the renderer began");
 		GLuint quad[16] = { 0 };
 		glGenBuffers(1, &quad[0]);
 		glBindBuffer(GL_ARRAY_BUFFER, quad[0]);
-		const float corners[] = { -1, -1, 0, 0,  -1, 1, 0, 1,  1, -1, 1, 0,  1, 1, 1, 1 };
+		const float corners[] = { -1, -1, 0, 0,  -1, 1, 0, 1,  1, -1, 1, 0,  1, 1, 1, 1,
+		                          -1, -1, 0, 1,  -1, 1, 0, 0,  1, -1, 1, 1,  1, 1, 1, 0 };   // the second turned over
 		glBufferData(GL_ARRAY_BUFFER, sizeof corners, corners, GL_STATIC_DRAW);
 		quadVbo = quad[0];
 
@@ -178,18 +193,16 @@ public:
 	// ---- textures ---------------------------------------------------------------------------------------------
 
 	Texture * CreateTexture(const TextureDesc & d, const SubData * initial) override {
+		Said("before a texture");
 		Texture * t = new Texture;
+		t->serial = ++textureSerial;
 		t->width = d.width;
 		t->height = d.height;
 		t->depth = d.depth;
 		t->format = d.format;
 		t->kind = d.kind;
-		if (d.format == FORMAT_DEPTH) {   // a depth surface is a renderbuffer: GL ES 1 has no depth textures here
-			glGenRenderbuffers(1, &t->rb);
-			glBindRenderbuffer(GL_RENDERBUFFER, t->rb);
-			glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, d.width, d.height);
-			glBindRenderbuffer(GL_RENDERBUFFER, 0);
-			return t;
+		if (d.format == FORMAT_DEPTH) {   // a depth surface: the target it is used with has the buffer itself
+			return t;   // (nothing of GL's: see Texture's depthClears)
 		}
 		glGenTextures(1, &t->tex);
 		t->target = d.kind == KIND_CUBE ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
@@ -233,14 +246,14 @@ public:
 			}
 		if (d.generateMips) glGenerateMipmap(t->target);
 		glBindTexture(t->target, 0);
-		if (glGetError() != GL_NO_ERROR) HostLog("vitaGL: texture %ux%u x%u kind %d format %d had an error", d.width, d.height, d.depth, d.kind, d.format);
+		boundTex[0] = ~0u;   // (the next draw binds its own again)
+		if (GLenum error = glGetError()) HostLog("vitaGL: texture %ux%u x%u kind %d format %d had error %04x", d.width, d.height, d.depth, d.kind, d.format, error);
 		return t;
 	}
 
 	void Release(Texture * t) override {
 		if (!t) return;
 		if (t->fbo) {
-			if (boundFbo == t->fbo) boundFbo = 0;
 			glDeleteFramebuffers(1, &t->fbo);
 		}
 		if (t->tex) {
@@ -248,42 +261,38 @@ public:
 				if (boundTex[i] == t->tex) boundTex[i] = 0;
 			glDeleteTextures(1, &t->tex);
 		}
-		if (t->rb) glDeleteRenderbuffers(1, &t->rb);
 		delete t;
 	}
 
 	void ClearColour(Texture * target, const float rgba[4], const RECT * rects, UINT count) override {
+		if (!target->tex) return;
+		stateKnown = false;
 		glBindFramebuffer(GL_FRAMEBUFFER, TargetFbo(target));
-		boundFbo = target->fbo;
 		glViewport(0, 0, GLsizei(target->width), GLsizei(target->height));
 		if (!rects) {
+			glDisable(GL_SCISSOR_TEST);   // (the last draw's: the whole target is cleared)
+			glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 			glClearColor(rgba[0], rgba[1], rgba[2], rgba[3]);
 			glClear(GL_COLOR_BUFFER_BIT);
+			glEnable(GL_SCISSOR_TEST);
 			return;
 		}
 		for (UINT i = 0; i < count; i++) FillRect(target, rects[i], rgba);
 	}
 
 	void ClearDepth(Texture * target, bool depth, bool stencil, float z, uint8_t s) override {
-		if (!depth && !stencil) return;
-		glBindFramebuffer(GL_FRAMEBUFFER, TargetFbo(target));
-		boundFbo = target->fbo;
-		glViewport(0, 0, GLsizei(target->width), GLsizei(target->height));
-		glClearDepthf(z);
-		glClearStencil(s);
-		glClear((depth ? GL_DEPTH_BUFFER_BIT : 0) | (stencil ? GL_STENCIL_BUFFER_BIT : 0));
+		if (depth) target->depthClears++, target->clearZ = z;
+		if (stencil) target->stencilClears++, target->clearStencil = s;
 	}
 
 	void Copy(Texture * to, Texture * from) override {
 		glBindFramebuffer(GL_FRAMEBUFFER, TargetFbo(to));
-		boundFbo = to->fbo;
 		glViewport(0, 0, GLsizei(to->width), GLsizei(to->height));
 		DrawQuad(from->tex, GL_NEAREST);
 	}
 
 	bool Read(Texture * texture, std::vector<uint8_t> & pixels, UINT & width, UINT & height) override {
 		glBindFramebuffer(GL_FRAMEBUFFER, TargetFbo(texture));
-		boundFbo = texture->fbo;
 		width = texture->width;
 		height = texture->height;
 		glFinish();
@@ -291,12 +300,10 @@ public:
 			std::vector<float> halfs(size_t(width) * height * 4);
 			glReadPixels(0, 0, GLsizei(width), GLsizei(height), GL_RGBA, GL_FLOAT, halfs.data());
 			FloatToBgra(halfs.data(), width * 16, width, height, pixels);
-			FlipRows(pixels, width * 4, height);
 			return true;
 		}
 		pixels.resize(size_t(width) * height * 4);
 		glReadPixels(0, 0, GLsizei(width), GLsizei(height), GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-		FlipRows(pixels, width * 4, height);
 		for (size_t i = 0; i + 3 < pixels.size(); i += 4)   // GL's RGBA to the BGRA the game reads
 			std::swap(pixels[i], pixels[i + 2]);
 		return true;
@@ -310,6 +317,13 @@ public:
 			HostLog("vitaGL: %s: %s", stage == STAGE_VERTEX ? "vertex shader" : "pixel shader", p.error.c_str());
 			HostLog("---- HLSL ----\n%s---- GLSL ----\n%s", source.c_str(), p.glsl.c_str());
 			return nullptr;
+		}
+		// Every picture is drawn upside down in GL's terms, so that its first row in memory is its top one, as D3D's is
+		// and as the game expects when it samples a picture it has drawn. The screen turns it over (EndFrame).
+		if (stage == STAGE_VERTEX) {
+			size_t end = p.glsl.rfind("\treturn;\n}");
+			if (end == std::string::npos) end = p.glsl.rfind('}');
+			p.glsl.insert(end, "\tgl_Position.y = -gl_Position.y;\n");
 		}
 		GLuint sh = glCreateShader(stage == STAGE_VERTEX ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER);
 		const char * text = p.glsl.c_str();
@@ -327,6 +341,7 @@ public:
 		}
 		Shader * s = new Shader;
 		s->shader = sh;
+		s->text = p.glsl;
 		s->vertex = stage == STAGE_VERTEX;
 		s->constants = p.constants;
 		s->attributes = p.attributes;
@@ -399,17 +414,24 @@ public:
 		}
 
 		glBindFramebuffer(GL_FRAMEBUFFER, TargetFbo(r.colour));
-		if (r.colour->fbo != boundFbo || r.colour->attachedDepth != (r.depth ? r.depth->rb : 0)) {
-			glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, r.depth ? r.depth->rb : 0);
-			glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, r.depth ? r.depth->rb : 0);
-			r.colour->attachedDepth = r.depth ? r.depth->rb : 0;
-			boundFbo = r.colour->fbo;
-		}
+		if (r.depth) ReadyDepth(r.colour, r.depth);
 
-		GLuint H = r.colour->height;
-		glViewport(GLint(r.viewport[0]), GLint(H - r.viewport[1] - r.viewport[3]), GLint(r.viewport[2]), GLint(r.viewport[3]));
-		glScissor(s.left, GLint(H - s.bottom), GLint(s.right - s.left), GLint(s.bottom - s.top));
+		glViewport(GLint(r.viewport[0]), GLint(r.viewport[1]), GLint(r.viewport[2]), GLint(r.viewport[3]));
+		glScissor(s.left, s.top, GLint(s.right - s.left), GLint(s.bottom - s.top));
+		// (most draws are drawn as the one before)
+		if (stateKnown && appliedRef == r.stencilRef && appliedDepth == !!r.depth && !memcmp(&applied, &r.state, sizeof applied))
+			goto stated;
+		stateKnown = true;
+		applied = r.state;
+		appliedRef = r.stencilRef;
+		appliedDepth = !!r.depth;
 		ApplyState(r);
+		if (!r.depth) {   // (the target's buffer is there all the same, and is some other draw's)
+			glDisable(GL_DEPTH_TEST);
+			glDisable(GL_STENCIL_TEST);
+			glDepthMask(GL_FALSE);
+		}
+	stated:
 
 		for (int i = 0; i < 4; i++) {
 			glActiveTexture(GL_TEXTURE0 + i);
@@ -460,7 +482,10 @@ public:
 		for (int i = 0, dense = 0; i < 16; i++) {
 			if (!(attributes & (1 << i))) continue;
 			GLint loc = l->attr[i];
-			if (loc < 0) continue;
+			if (loc < 0) {   // one the program does not use: its place in the vertex is there all the same
+				dense++;
+				continue;
+			}
 			glEnableVertexAttribArray(GLuint(loc));
 			glVertexAttribPointer(GLuint(loc), 4, GL_FLOAT, GL_FALSE, GLint(stride), (const void *)(uintptr_t)(dense * 16));
 			want |= 1 << loc;
@@ -478,13 +503,15 @@ public:
 			if ((enabled & ~want) & (1 << b)) glDisableVertexAttribArray(GLuint(b));
 		enabled = want;
 
+		Said("before a draw");
 		glDrawElements(topologies[r.state.topology], GLint(indexCount),
 		               r.geometry ? r.geometry->indexType : GL_UNSIGNED_INT, nullptr);
+		Said("at a draw");
 	}
 
 	void EndFrame(Texture * back, UINT pictureWidth, UINT pictureHeight) override {
+		stateKnown = false;
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
-		boundFbo = 0;
 		glViewport(0, 0, 960, 544);
 		glDisable(GL_SCISSOR_TEST);
 		glDisable(GL_DEPTH_TEST);
@@ -499,7 +526,7 @@ public:
 			UINT w = UINT(pictureWidth * scale), h = UINT(pictureHeight * scale);
 			UINT x = (960 - w) / 2, y = (544 - h) / 2;
 			glViewport(GLint(x), GLint(544 - y - h), GLsizei(w), GLsizei(h));
-			DrawQuad(back->tex, GL_LINEAR);
+			DrawQuad(back->tex, GL_LINEAR, true);
 		}
 		glEnable(GL_SCISSOR_TEST);
 	}
@@ -510,10 +537,12 @@ public:
 	UINT Samples(UINT) override { return 1; }
 
 private:
+	UINT textureSerial = 0;
+	GLuint depthStencil = 0;   // the one renderbuffer (TargetFbo)
 	GLuint blank = 0, quadVbo = 0, solid = 0, blit = 0, ramp = 0;
 	GLuint rampCount = 0;
 	GLint solidColour = -1, solidPos = -1, blitPos = -1, blitUv = -1;
-	GLuint boundFbo = ~0u, boundProgram = ~0u, boundVbo = ~0u, boundIbo = ~0u;
+	GLuint boundProgram = ~0u, boundVbo = ~0u, boundIbo = ~0u;
 	GLuint boundTex[4] = { 0, 0, 0, 0 };
 	char boundSampler[4][sizeof(Sampler)];
 	int enabled = 0;
@@ -527,19 +556,53 @@ private:
 		if (!t->fbo) {
 			glGenFramebuffers(1, &t->fbo);
 			glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
-			if (t->tex) glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->tex, 0);
-			else glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, t->rb),
-				glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, t->rb);
+			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->tex, 0);
+			// Its depth and stencil, once and for good: a renderbuffer to vitaGL is only the wish for a stencil, and
+			// each time one is attached the target's buffer is thrown away and another made (attached at every change
+			// of target, as elsewhere, that was all of the video memory in ten seconds).
+			if (!depthStencil) {
+				glGenRenderbuffers(1, &depthStencil);
+				glBindRenderbuffer(GL_RENDERBUFFER, depthStencil);
+				glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, t->width, t->height);
+			}
+			glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depthStencil);
 			if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
 				HostLog("vitaGL: framebuffer of a %ux%u target is not complete", t->width, t->height);
 		}
 		return t->fbo;
 	}
 
+	// The bound target's depth buffer, as the depth surface it is drawn to with was last cleared
+	void ReadyDepth(Texture * colour, const Texture * depth) {
+		bool other = colour->depthOf != depth->serial;   // (another surface's: what was in it is not this one's)
+		GLbitfield clear = (other || colour->depthSeen != depth->depthClears ? GL_DEPTH_BUFFER_BIT : 0) |
+		                   (other || colour->stencilSeen != depth->stencilClears ? GL_STENCIL_BUFFER_BIT : 0);
+		if (!clear) return;
+		stateKnown = false;
+		colour->depthOf = depth->serial;
+		colour->depthSeen = depth->depthClears;
+		colour->stencilSeen = depth->stencilClears;
+		glDisable(GL_SCISSOR_TEST);
+		glDepthMask(GL_TRUE);
+		glStencilMask(0xFF);
+		glClearDepthf(depth->clearZ);
+		glClearStencil(depth->clearStencil);
+		glClear(clear);
+		glEnable(GL_SCISSOR_TEST);
+	}
+
+	// What GL has had an error at since it was last asked, said where it was found: the error stays until it is asked
+	// for, and would be laid at the door of whatever asks next.
+	static void Said(const char * where) {
+		static int said;
+		if (GLenum error = glGetError()) if (said < 40) said++, HostLog("vitaGL: error %04x, found %s", error, where);
+	}
+
 	void ApplySampler(GLenum target, const Sampler & s) {
 		GLenum minFilter;
 		if (s.maxLod == 0) minFilter = s.minLinear ? GL_LINEAR : GL_NEAREST;   // the first level only
-		else minFilter = (s.minLinear ? GL_LINEAR : GL_NEAREST) + (s.mipLinear ? 2 : 1);
+		else if (s.mipLinear) minFilter = s.minLinear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR;
+		else minFilter = s.minLinear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST;
 		glTexParameteri(target, GL_TEXTURE_MIN_FILTER, minFilter);
 		glTexParameteri(target, GL_TEXTURE_MAG_FILTER, s.magLinear ? GL_LINEAR : GL_NEAREST);
 		glTexParameteri(target, GL_TEXTURE_WRAP_S, wraps[s.address[0] & 3]);
@@ -548,6 +611,9 @@ private:
 		if (s.anisotropic && s.maxAnisotropy > 1) glTexParameterf(target, GL_TEXTURE_MAX_ANISOTROPY_EXT, s.maxAnisotropy);
 	}
 
+	State applied = {};           // what ApplyState last set, while stateKnown: a clear or a quad sets things of its own
+	decltype(Draw::stencilRef) appliedRef = {};
+	bool appliedDepth = false, stateKnown = false;
 	void ApplyState(const Draw & r) {
 		const State & s = r.state;
 		if (s.blendEnable) {
@@ -599,14 +665,54 @@ private:
 		haveConstants = true;
 	}
 
+	// The programs, compiled, are kept in shaders\, as the other renderers' are: Sony's compiler takes a second or more
+	// for each, half a minute for the title's. In front of each its length, so that one half written is not used.
+	static std::wstring ProgramPath(const Shader * vs, const Shader * ps) {
+		return ShaderCachePath(vs->text + "\n----\n" + ps->text, "vitagl", 1);
+	}
+	static const DWORD PROGRAM_MARK = 0x31504756;   // "VGP1"
+
+	bool LoadProgram(GLuint prog, const Shader * vs, const Shader * ps) {
+		HANDLE file = CreateFileW(ProgramPath(vs, ps).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+		if (file == INVALID_HANDLE_VALUE) return false;
+		DWORD size = GetFileSize(file, nullptr), got = 0;
+		std::vector<DWORD> bytes(size / 4 + 1);
+		bool whole = size > 8 && size < 4 << 20 && ReadFile(file, bytes.data(), size, &got, nullptr) && got == size &&
+		             bytes[0] == PROGRAM_MARK && bytes[1] == size - 8;
+		CloseHandle(file);
+		if (whole) glProgramBinary(prog, 0, &bytes[2], GLsizei(size - 8));
+		return whole;
+	}
+
+	void SaveProgram(GLuint prog, const Shader * vs, const Shader * ps) {
+		GLint ok = 0;
+		glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+		if (!ok) return;
+		std::vector<DWORD> bytes((512 << 10) / 4);   // (vitaGL does not say how much it will be; the largest are some 10 KB)
+		GLsizei size = 0;
+		GLenum format = 0;
+		glGetProgramBinary(prog, GLsizei(bytes.size() * 4 - 8), &size, &format, &bytes[2]);
+		if (size <= 0) return;
+		bytes[0] = PROGRAM_MARK;
+		bytes[1] = DWORD(size);
+		HANDLE file = CreateFileW(ProgramPath(vs, ps).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+		if (file == INVALID_HANDLE_VALUE) return;
+		DWORD put = 0;
+		WriteFile(file, bytes.data(), DWORD(size) + 8, &put, nullptr);
+		CloseHandle(file);
+	}
+
 	Linked * LinkFor(Shader * vs, Shader * ps) {
 		auto key = std::make_pair(vs->shader, ps->shader);
 		auto it = linked.find(key);
 		if (it != linked.end()) return it->second;
 		GLuint prog = glCreateProgram();
-		glAttachShader(prog, vs->shader);
-		glAttachShader(prog, ps->shader);
-		glLinkProgram(prog);
+		if (!LoadProgram(prog, vs, ps)) {
+			glAttachShader(prog, vs->shader);
+			glAttachShader(prog, ps->shader);
+			glLinkProgram(prog);
+			SaveProgram(prog, vs, ps);
+		}
 		GLint ok = 0;
 		glGetProgramiv(prog, GL_LINK_STATUS, &ok);
 		if (!ok) {
@@ -662,7 +768,7 @@ private:
 		LONG left = std::max(r.left, LONG(0)), top = std::max(r.top, LONG(0));
 		LONG right = std::min(r.right, (LONG)target->width), bottom = std::min(r.bottom, (LONG)target->height);
 		if (right <= left || bottom <= top) return;
-		glViewport(GLint(left), GLint(target->height - bottom), GLint(right - left), GLint(bottom - top));
+		glViewport(GLint(left), GLint(top), GLint(right - left), GLint(bottom - top));
 		glUseProgram(solid);
 		glUniform4f(solidColour, rgba[0], rgba[1], rgba[2], rgba[3]);
 		DrawQuad(0, GL_NEAREST);
@@ -670,7 +776,10 @@ private:
 
 	// A full-viewport quad: textured with the blit program when tex is one, plain with the solid program the
 	// caller already made current when it is not. Whatever the game's draw had enabled is disabled here.
-	void DrawQuad(GLuint tex, GLenum filter) {
+	// Turned over when it goes to the screen, whose first row is GL's last.
+	void DrawQuad(GLuint tex, GLenum filter, bool turned = false) {
+		stateKnown = false;
+		glDisable(GL_CULL_FACE);
 		glDisable(GL_DEPTH_TEST);
 		glDisable(GL_STENCIL_TEST);
 		glDisable(GL_BLEND);
@@ -681,6 +790,7 @@ private:
 		if (tex) {
 			glUseProgram(blit);
 			glBindTexture(GL_TEXTURE_2D, tex);
+			boundTex[0] = ~0u;
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
 			uv = blitUv;
@@ -700,19 +810,11 @@ private:
 			if ((enabled & ~want) & (1 << b)) glDisableVertexAttribArray(GLuint(b));
 		enabled = want;
 		boundVbo = quadVbo;
-		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		glDrawArrays(GL_TRIANGLE_STRIP, turned ? 4 : 0, 4);
 		boundProgram = ~0u;   // the caller's program is not current any more
 		haveConstants = false;
 	}
 
-	static void FlipRows(std::vector<uint8_t> & pixels, UINT rowBytes, UINT height) {
-		std::vector<uint8_t> row(rowBytes);
-		for (UINT y = 0; y < height / 2; y++) {
-			memcpy(row.data(), &pixels[size_t(y) * rowBytes], rowBytes);
-			memcpy(&pixels[size_t(y) * rowBytes], &pixels[size_t(height - 1 - y) * rowBytes], rowBytes);
-			memcpy(&pixels[size_t(height - 1 - y) * rowBytes], row.data(), rowBytes);
-		}
-	}
 };
 
 }  // namespace

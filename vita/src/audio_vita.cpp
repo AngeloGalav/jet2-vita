@@ -76,7 +76,7 @@ static void * AudioThread(void * arg) {
 		if ((size_t)have > frameBytes) have = (int)frameBytes;
 		for (int got = 0; got < have;) {
 			size_t at = s->head & RING_MASK, run = RING_BYTES - at;
-			if (run > (size_t)have) run = have;
+			if (run > (size_t)(have - got)) run = have - got;   // (what is left: past the wrap it is not all of it)
 			memcpy(pull + got, s->ring + at, run);
 			s->head += run;
 			got += (int)run;

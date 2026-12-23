@@ -29,9 +29,11 @@ int __stdcall VirtualFree(void * address, size_t bytes, unsigned type) { return 
 void * __stdcall HeapAlloc(void * heap, unsigned flags, unsigned bytes) { return HostHeapAlloc(heap, flags, bytes); }
 int __stdcall HeapFree(void * heap, unsigned flags, void * p) { return HostHeapFree(heap, flags, p); }
 // The game's other allocations of Windows' heaps are the host's too, so they are above 4 GB (host/lowmem.cpp)
-void * __stdcall GlobalAlloc(unsigned flags, unsigned long long bytes) { return HostHeapAlloc(nullptr, 0, (unsigned)bytes); }
+// (the XDK's SIZE_T is 32 bits: a 64-bit parameter here would be read off an even register pair the callers,
+// compiled against the XDK's own headers, never fill — they leave the size in the odd one and the pair reads garbage)
+void * __stdcall GlobalAlloc(unsigned flags, unsigned bytes) { return HostHeapAlloc(nullptr, 0, bytes); }
 void * __stdcall LocalFree(void * p) { HostHeapFree(nullptr, 0, p); return nullptr; }
-void * __stdcall RtlAllocateHeap(void * heap, unsigned flags, unsigned long long bytes) { return HostHeapAlloc(heap, flags, (unsigned)bytes); }
+void * __stdcall RtlAllocateHeap(void * heap, unsigned flags, unsigned bytes) { return HostHeapAlloc(heap, flags, bytes); }
 unsigned char __stdcall RtlFreeHeap(void * heap, unsigned flags, void * p) { return (unsigned char)HostHeapFree(heap, flags, p); }
 
 void * __stdcall CreateThread(void * security, unsigned stack, void * routine, void * parameter, unsigned flags,

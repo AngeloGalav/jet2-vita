@@ -152,9 +152,21 @@ float4 Lit(float4 v) {
 	}
 	return r;
 }
+)"
+#ifdef __vita__
+// (Sony's compiler gives up, with "fatal internal error", on a skinned character's shader where each of the four is
+// asked whether it is zero. What the asking is for is that nothing times infinity is nothing: with both sides kept
+// to what a float can multiply, it is.)
+R"(
+float4 Mul(float4 a, float4 b) { return clamp(a, -1.8446e19, 1.8446e19) * clamp(b, -1.8446e19, 1.8446e19); }
+)"
+#else
+R"(
 float4 Mul(float4 a, float4 b) { return float4(a.x == 0 || b.x == 0 ? 0 : a.x * b.x, a.y == 0 || b.y == 0 ? 0 : a.y * b.y,
 	a.z == 0 || b.z == 0 ? 0 : a.z * b.z, a.w == 0 || b.w == 0 ? 0 : a.w * b.w); }
-)";
+)"
+#endif
+R"()";
 	InputHeader(s, attributes);
 	s += "V2P main(VIn i) {\n";
 	s += ProgramBody(program, length, attributes);
@@ -227,6 +239,13 @@ static std::string ProgramBody(const DWORD * program, UINT length, uint16_t attr
 			if (name && ((outFromIlu && ilu) || (!outFromIlu && mac && macs[mac]))) {
 				std::string m = Mask(outMask);
 				Add(s, "\t\t%s%s = %c%s;\n", name, m.c_str(), outFromIlu ? 'L' : 'M', m.c_str());
+#ifdef __vita__
+				// (Sony's compiler makes one product by a matrix of the four a position is projected with, and the one it
+				// makes for a skinned vertex is wrong: the game's characters were nowhere, but for their outlines, whose
+				// programs add to w. So does this, too little to change it, and the four stay as they are written.)
+				if (outAddress == 0 && !outFromIlu && mac == 7 && (outMask & 1))
+					s += "\t\tr12.w = depthRange.x * 1e-9 + M.w;\n";
+#endif
 			}
 		}
 		s += "\t}\n";

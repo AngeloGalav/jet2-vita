@@ -324,10 +324,18 @@ static FILE * Started(FILE * file) {
 }
 
 // Deletes the oldest of the last runs' logs, those cut short or the others, past kept of them
+#ifdef __vita__
+// (the Vita's app folder takes no writes — the system mounts it read-only — so there the log lives in the
+// game's own folder, beside the disc's files, where the player can find it too)
+#define LOG_FOLDER "ux0:/data/jet2/"
+#else
+#define LOG_FOLDER ""
+#endif
+
 static void Prune(bool crashed, size_t kept) {
 	std::vector<fs::path> found;
 	std::error_code error;
-	for (fs::directory_iterator each("logs", error), end; !error && each != end; each.increment(error)) {
+	for (fs::directory_iterator each(LOG_FOLDER "logs", error), end; !error && each != end; each.increment(error)) {
 		std::string name = each->path().filename().string();
 		if (name.starts_with("jsrf-") && name.ends_with(".log") && (name.find("-crashed") != std::string::npos) == crashed) found.push_back(each->path());
 	}
@@ -344,16 +352,16 @@ static void Prune(bool crashed, size_t kept) {
 static FILE * OpenLog() {
 	const size_t KEPT = 50, KEPT_CRASHED = 20;
 	std::error_code error;
-	const fs::path logs = "logs";
+	const fs::path logs = LOG_FOLDER "logs";
 	fs::create_directory(logs, error);
 	struct stat data;
-	if (!stat("jsrf.log", &data)) {
+	if (!stat(LOG_FOLDER "jsrf.log", &data)) {
 		bool ended, crash;
-		ReadEnding("jsrf.log", &ended, &crash);
+		ReadEnding(LOG_FOLDER "jsrf.log", &ended, &crash);
 		const std::string stem = "jsrf-" + Stamp(data.st_mtime) + (ended ? "" : "-crashed");
 		fs::path name = logs / (stem + ".log");
 		for (int n = 2; fs::exists(name, error) && n < 1000; n++) name = logs / (stem + "-" + std::to_string(n) + ".log");
-		fs::rename("jsrf.log", name, error);
+		fs::rename(LOG_FOLDER "jsrf.log", name, error);
 		if (error) {
 			name = logs / ("jsrf-" + Stamp(time(nullptr)) + "-" + std::to_string(GetCurrentProcessId()) + ".log");
 			s_lastRun = "jsrf.log is another game's, running: this one's log is " + name.string();
@@ -367,11 +375,17 @@ static FILE * OpenLog() {
 		Prune(false, KEPT);
 		Prune(true, KEPT_CRASHED);
 	}
-	return Started(fopen("jsrf.log", "w"));
+	return Started(fopen(LOG_FOLDER "jsrf.log", "w"));
 }
 
 static FILE * LogFile() {
-	static FILE * file = OpenLog();
+	// (not a plain static: OpenLog says things while it opens — the arena's first pages are logged as they are
+	// taken, and taking them allocates, and the log's own opening allocates first — and a static asks the same
+	// question that is being asked. So the opening is claimed, and a nested ask gets no file: its line goes to
+	// the standard output, which is where the first lines of a run belong anyway.)
+	static FILE * file;
+	static volatile long opening;
+	if (!file && !__sync_lock_test_and_set(&opening, 1)) file = OpenLog();
 	return file;
 }
 
@@ -404,6 +418,11 @@ static void Print(const char * format, va_list args) {
 	ReleaseSRWLockExclusive(&s_recentLock);
 #ifdef __ANDROID__
 	__android_log_write(ANDROID_LOG_INFO, "Jet2", line);   // (logcat: an app has no standard output)
+#elif defined(__vita__)
+	// (the emulator shows what a game writes to its standard error, live, in its own log — while a written file
+	// waits on the emulator's own buffering, which outlives none of a crash. So every line comes here too.)
+	write(2, line, strlen(line));
+	write(2, "\n", 1);
 #else
 	printf("%s\n", line);
 	fflush(stdout);
@@ -411,6 +430,12 @@ static void Print(const char * format, va_list args) {
 	if (file) {
 		fprintf(file, "%s\n", line);
 		fflush(file);
+#ifdef __vita__
+		// (the emulator buffers a written file on its own side until it closes it — and it is not always heard
+		// from politely. An fsync makes it hand the bytes to the disk now, so the log says what happened even
+		// when the emulator dies.)
+		fsync(fileno(file));
+#endif
 	}
 }
 

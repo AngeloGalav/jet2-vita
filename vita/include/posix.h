@@ -7,6 +7,7 @@
 // long are both 32 bits, so this changes nothing of size — it only keeps the game's and the host's sources, written
 // for posix.h, saying the same thing here).
 #pragma once
+#define JET2_VITA 1   // (the game's units that differ on the Vita ask for it: src/CRI/adx_mwin.c)
 
 // wchar_t is a name for unsigned short, as the game's compiler had it (build.py: -fno-wchar): a wide string is an
 // array of unsigned short to the game
@@ -43,7 +44,13 @@ typedef unsigned short wchar_t;
 #include <sse2neon.h>
 #include <sse_x86.h>
 #undef __int64   // sse2neon names MSVC's type, which clang -fms-extensions has as its own
-#define __rdtsc __builtin_readcyclecounter   // the system counter, as sse2neon's _rdtsc
+// The clock: the system's microseconds. (Not __builtin_readcyclecounter: that is the processor's own counter, PMCCNTR,
+// which an app may not read on the Vita — an undefined instruction, the game's end — and which the emulator lets it.)
+#ifdef __cplusplus
+extern "C"
+#endif
+uint64_t sceKernelGetProcessTimeWide(void);
+#define __rdtsc sceKernelGetProcessTimeWide
 #endif
 #ifdef __cplusplus
 #include <algorithm>

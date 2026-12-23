@@ -64,7 +64,8 @@ const char * HostIniPath() {
 			snprintf(path, sizeof path, "%s", own);
 		} else {
 			GetModuleFileNameA(nullptr, path, MAX_PATH);
-			strcpy(strrchr(path, '\\') + 1, "jsrf.ini");
+			char * slash = strrchr(path, '\\');
+			strcpy(slash ? slash + 1 : path, "jsrf.ini");   // (no slash: the whole path is empty, the ini is just here)
 #ifndef _WIN32
 			// the path is for fopen, which takes the system's own
 			for (char * p = path; *p; p++) if (*p == '\\') *p = '/';

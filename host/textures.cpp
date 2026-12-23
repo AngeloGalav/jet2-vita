@@ -467,6 +467,8 @@ struct CacheEntry {
 	gpu::Texture * texture = nullptr;
 	uint64_t hash = 0;
 	uint32_t written = 0;   // the generation of its pages last seen (HostWatchChanged)
+	uint32_t sample = 0;    // what was in some places of it when it was last hashed, and
+	uint8_t same = 0;       // the times running that found it the same (where writes are not watched)
 	bool hd = false;        // drawn from a replacement in the hd folder
 	int skin = -1;          // character texture id (host/skins.cpp), or -1
 	unsigned checked = 0;
@@ -494,7 +496,7 @@ static void DropUnused() {
 void HostTextureTouched(size_t data) {
 	g_textureEpoch++;
 	for (auto & [key, entry] : s_cache)
-		if (key.data == data) entry.checked = 0, entry.written = ~0u;   // hashed again, written or not
+		if (key.data == data) entry.checked = 0, entry.written = ~0u, entry.same = 0;   // hashed again, written or not
 }
 
 static bool Create(const XTextureInfo & info, const uint8_t * data, CacheEntry & entry) {
@@ -558,6 +560,18 @@ static bool Create(const XTextureInfo & info, const uint8_t * data, CacheEntry &
 	return entry.texture != nullptr;
 }
 
+#ifdef __vita__
+// Nothing tells of the writes to memory here: a texture found the same eight times running is hashed one frame in
+// sixteen, and in the others only looked at in 32 places. (One the device writes itself it says so: HostTextureTouched.)
+static uint32_t Sample(const uint8_t * data, size_t bytes) {
+	uint32_t h = 0x9E3779B9u, w;
+	size_t step = bytes / 32 & ~(size_t)3;
+	if (!step) step = 4;
+	for (size_t at = 0; at + 4 <= bytes; at += step) memcpy(&w, data + at, 4), h = (h ^ w) * 0x01000193u, h ^= h >> 15;
+	return h;
+}
+#endif
+
 bool HostGetTexture(const XPixelContainer * texture, HostTexture & out) {
 	if (!texture->Data) return false;
 	XTextureInfo info = XDecodeTexture(texture);
@@ -574,7 +588,16 @@ bool HostGetTexture(const XPixelContainer * texture, HostTexture & out) {
 		if (!entry.texture || written != 0) {
 			if (IsBadReadPtr(data, bytes)) return false;
 			double start = HostSeconds();
+#ifdef __vita__
+			uint32_t sample = Sample(data, bytes);
+			bool sure = entry.texture && entry.same >= 8 && sample == entry.sample && (s_frame + (texture->Data >> 7)) % 16;
+			uint64_t hash = sure ? entry.hash : Hash(data, bytes, info.format);
+			if (!entry.texture || hash != entry.hash) entry.same = 0;
+			else if (!sure && entry.same < 255) entry.same++;
+			entry.sample = sample;
+#else
 			uint64_t hash = Hash(data, bytes, info.format);
+#endif
 			g_spent[SPENT_HASH] += HostSeconds() - start;
 			if (!entry.texture || hash != entry.hash) {
 				g_gpu->Release(entry.texture);

@@ -1926,8 +1926,11 @@ void __stdcall D3DDevice_Swap(DWORD flags) {
 void __stdcall D3DDevice_SetVerticalBlankCallback(void(__cdecl * callback)(XVBlankData *)) { s_vblankCallback = callback; }
 
 void __stdcall D3DDevice_BlockUntilVerticalBlank() {
+	double t0 = Seconds();   // (temporary: who blocks eight seconds for a blank?)
 	if (!s_fast) WaitUntil((floor(Seconds() * REFRESH) + 1) / REFRESH);
 	WaitInFront();
+	double ms = (Seconds() - t0) * 1000.0;
+	if (ms > 1000) HostLog("blocked %d ms for vertical blank", (int)ms);
 }
 
 void __stdcall D3DDevice_GetRasterStatus(XRasterStatus * status) {
@@ -3708,6 +3711,27 @@ static uint64_t HashBytes(const void * data, size_t bytes) {
 	return Mix(a ^ Mix(b ^ Mix(c ^ Mix(d))));
 }
 
+#ifdef __vita__
+// Nothing keeps track of the writes to memory here (watch.cpp has only Windows' way), and to hash all a frame draws, a
+// hundred thousand vertices, is a good part of the frame. So what was found the same SURE times running is hashed one
+// frame in EVERY, each thing in a frame of its own, and looked at in some places in the others: Sample.
+constexpr uint8_t SURE = 8;
+constexpr unsigned EVERY = 16;
+static uint64_t Sample(const void * data, size_t bytes) {
+	const BYTE * p = (const BYTE *)data;
+	uint32_t h = 0x9E3779B9u ^ (uint32_t)bytes, w = 0;
+	if (bytes < 64) {
+		for (size_t i = 0; i + 4 <= bytes; i += 4) memcpy(&w, p + i, 4), h = (h ^ w) * 0x01000193u, h ^= h >> 15;
+		return h;
+	}
+	size_t step = (bytes - 8) / 15 & ~(size_t)3;
+	for (int i = 0; i < 16; i++) {
+		const BYTE * at = i < 15 ? p + i * step : p + ((bytes - 8) & ~(size_t)3);
+		for (int k = 0; k < 8; k += 4) memcpy(&w, at + k, 4), h = (h ^ w) * 0x01000193u, h ^= h >> 15;
+	}
+	return h;
+}
+#else
 // The first and last eight bytes.
 static uint64_t Sample(const void * data, size_t bytes) {
 	uint64_t first = 0, last = 0;
@@ -3719,6 +3743,7 @@ static uint64_t Sample(const void * data, size_t bytes) {
 	}
 	return first * 0x9E3779B97F4A7C15ull ^ Rotate(last, 32);
 }
+#endif
 
 uint32_t HostWatchGeneration(const void * data, SIZE_T bytes);   // host/watch.cpp
 
@@ -3746,6 +3771,7 @@ struct GeometryEntry {
 	uint8_t topology = 0;
 	uint8_t stable = 0;     // the frames in a row it was seen the same
 	uint8_t changes = 0;    // the times it was found changed
+	uint8_t same = 0;       // the times running its hashes were found the same (SURE)
 	bool seen = false;      // its hashes are of a draw
 	unsigned seenFrame = 0;
 	unsigned frame = 0;     // the frame it was last drawn
@@ -3770,6 +3796,7 @@ static void Drop(GeometryEntry & e) {
 // What changed too often is left alone: for a second (of 240 Hz frames) the first time, to half a minute.
 static void Changed(GeometryEntry & e) {
 	e.stable = 0;
+	e.same = 0;
 	e.seen = false;
 	if (e.changes < 255) e.changes++;
 	if (e.changes >= 3) e.retry = s_drawFrame + (240u << std::min(e.changes - 3, 5));
@@ -3815,7 +3842,11 @@ static bool DrawKept(DWORD type, UINT count, const WORD * indices, UINT first) {
 	uint32_t indexWritten = indices ? HostWatchGeneration(indices, indexBytes) : 1;
 	uint32_t vertexWritten = HostWatchGeneration(vertices, vertexBytes);
 	uint64_t sample = Sample(vertices, vertexBytes) ^ (indices ? Sample(indices, indexBytes) * 3 : 0);
-	if (!indexWritten || !vertexWritten || indexWritten != e.indexWritten || vertexWritten != e.vertexWritten || sample != e.sample) {
+	bool look = !indexWritten || !vertexWritten || indexWritten != e.indexWritten || vertexWritten != e.vertexWritten || sample != e.sample;
+#ifdef __vita__
+	if (sample == e.sample && e.same >= SURE && (s_drawFrame + (unsigned)((size_t)&e >> 5)) % EVERY) look = false;
+#endif
+	if (look) {
 		if ((indices && HashBytes(indices, indexBytes) != e.indexHash) || HashBytes(vertices, vertexBytes) != e.vertexHash) {
 			Drop(e);
 			Changed(e);
@@ -3825,6 +3856,7 @@ static bool DrawKept(DWORD type, UINT count, const WORD * indices, UINT first) {
 		e.indexWritten = indexWritten;
 		e.vertexWritten = vertexWritten;
 		e.sample = sample;
+		if (e.same < 255) e.same++;
 	}
 	Place place = PlaceQuick(e.vertexCount);
 	if (place == PLACE_UNKNOWN) return false;   // its place depends on its vertices: the long way

@@ -110,6 +110,9 @@ void adxm_goto_mwidle_border(void)
 		ResumeThread(adxm_mwidle_thrdhn);
 		if (adxm_goto_border_flag == 0)
 			break;
+#ifdef JET2_VITA
+		Sleep(0);   // (port: no priority puts mwidle before this thread there, so it is let run)
+#endif
 		i++;
 	} while (i < 200000000);
 	if (i == 200000000)
@@ -118,11 +121,20 @@ void adxm_goto_mwidle_border(void)
 }
 
 // Address: 0x0013B180
-// Status: matching
+// Status: modified
+// Port: on the Vita a thread is stopped only where it stops itself (host/posix/kernel.cpp's Park), and this count never
+// did: it ran for good and took a core from the game. It sleeps between counts there, and is suspended as it does.
 void __stdcall adxm_safe_proc(void)
 {
+#ifdef JET2_VITA
+	while (adxm_safe_loop == 0) {
+		adxm_safe_cnt++;
+		Sleep(1);
+	}
+#else
 	while (adxm_safe_loop == 0)
 		adxm_safe_cnt++;
+#endif
 	adxm_safe_exit = 1;
 	ExitThread(0xf0000001);
 }

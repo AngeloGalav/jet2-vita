@@ -65,6 +65,10 @@ struct Thread : Object {
 	std::atomic<int> critical { 0 };    // locks of the host's held
 	std::atomic<bool> pending { false };   // asked to stop while it held one
 	std::atomic<bool> parked { false };
+#ifdef __vita__
+	SceUID wake = sceKernelCreateSema("jet2 park", 0, 0, 1, nullptr);   // what it sleeps on while suspended (Park)
+	~Thread() override { sceKernelDeleteSema(wake); }
+#endif
 	std::deque<Apc> calls;   // for its next alertable wait
 	DWORD lastError = 0;
 };
@@ -90,7 +94,7 @@ std::vector<Thread *> s_ended;     // threads to join, and their stacks to free
 std::atomic<DWORD> s_nextThreadId { 1000 };
 #ifdef __vita__   // (no thread-local storage on the Vita: vita-elf-create cannot relocate it. A slot of the kernel's
 namespace {       // own thread-local storage stands in, read and written through this the way t_self was. It has to
-const int kSelfTlsKey = 0;   // (newlib's own slot is 137; the kernel gives 256, of the thread's, all zeros at first)
+const int kSelfTlsKey = 10;  // (the kernel's own slots are 1-9 and newlib holds 137; 10-31 are nobody's)
 struct SelfSlot {           // be the kernel's own slot and not a C library key: making a key allocates, and the
 	operator Thread * () {   // game's malloc is the program's (crt.cpp's, wrapped at the link), so making one asks
 		Thread * * slot = (Thread * *)sceKernelGetTLSAddr(kSelfTlsKey);   // the arena's lock, which asks who the
@@ -107,17 +111,38 @@ SelfSlot t_self;
 thread_local Thread * t_self;
 #endif
 
+namespace {
+// The record cannot come from the game's heap, nor be stored in the slot only after it is built: building one
+// allocates (its deque of calls asks the C++ new, which is the game's malloc again), and the arena's lock asks
+// who the thread is while it allocates — an empty slot would be asked again, and again, forever. A static pool
+// answers instead. The slot is filled before the record is built, and the two fields a lock touches, critical
+// and parked, stand before the deque in the struct, so they are initialized by the time the nested ask reads.
+alignas(Thread) char s_selfPool[64 * sizeof(Thread)];
+std::atomic<int> s_selfPoolNext { 0 };
+}  // namespace
+
 Thread * Self() {
 	if (!t_self) {   // a thread the host did not start here: the first, or a library's
-		// from the C library's heap: the program's own (crt.cpp) asks who the thread is before it allocates
-		Thread * thread = new (KernelHeapAlloc(nullptr, HEAP_ZERO_MEMORY, sizeof(Thread))) Thread;
+		Thread * thread = (Thread *)(s_selfPool + (s_selfPoolNext++ % 64) * sizeof(Thread));
+		t_self = thread;
+		new (thread) Thread;
 		thread->thread = pthread_self();
 		thread->id = s_nextThreadId++;
-		t_self = thread;
 	}
 	return t_self;
 }
 
+#ifdef __vita__
+// The Vita has no signals: nothing here stops a thread from outside, and newlib's sigsuspend is only a name. A thread
+// sleeps on a semaphore of its own instead, which ResumeThread signals: a signal that comes before the wait is kept,
+// so it is not lost between the test and the wait. One suspended by another stops itself where it next can: when it
+// lets the last of the host's locks go (Leave), or when it sleeps (SleepEx).
+void Park(Thread * self) {
+	self->parked = true;
+	while (self->suspended > 0) sceKernelWaitSema(self->wake, 1, nullptr);
+	self->parked = false;
+}
+#else
 void Park(Thread * self) {
 	// the resuming signal is blocked but while it is waited for, so it is not lost between the test and the wait
 	sigset_t resume, old, waiting;
@@ -143,6 +168,7 @@ void OnSuspend(int) {
 }
 
 void OnResume(int) {}
+#endif
 
 void Enter(Thread * self) { self->critical++; }
 void Leave(Thread * self) {
@@ -711,9 +737,13 @@ DWORD SuspendThread(HANDLE handle) {
 	if (thread == self) {
 		Park(self);
 	} else if (before == 0) {
+#ifdef __vita__
+		thread->pending = true;   // it stops itself (Park): there is nothing to wait for that could be counted on
+#else
 		// until it has stopped: what the caller does next counts on it
 		pthread_kill(thread->thread, SIGNAL_SUSPEND);
 		while (!thread->parked && !thread->done && thread->suspended > 0) sched_yield();
+#endif
 	}
 	Locked locked;
 	Release(thread);
@@ -726,7 +756,13 @@ DWORD ResumeThread(HANDLE handle) {
 	Thread * thread = FindKind<Thread>(handle, Object::THREAD);
 	if (!thread) return (DWORD)-1;
 	int before = thread->suspended;
-	if (before > 0 && --thread->suspended == 0 && !thread->done) pthread_kill(thread->thread, SIGNAL_RESUME);
+	if (before > 0 && --thread->suspended == 0 && !thread->done) {
+#ifdef __vita__
+		sceKernelSignalSema(thread->wake, 1);
+#else
+		pthread_kill(thread->thread, SIGNAL_RESUME);
+#endif
+	}
 	return (DWORD)before;
 }
 
@@ -872,14 +908,30 @@ DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE * handles, BOOL all, DW
 }
 
 DWORD WaitForMultipleObjects(DWORD count, const HANDLE * handles, BOOL all, DWORD milliseconds) {
-	return WaitForMultipleObjectsEx(count, handles, all, milliseconds, FALSE);
+	uint64_t t0 = Nanoseconds();   // (temporary: who waits eight seconds at a time?)
+	DWORD r = WaitForMultipleObjectsEx(count, handles, all, milliseconds, FALSE);
+	uint64_t ms = (Nanoseconds() - t0) / 1000000ull;
+	if (ms > 1000) HostLog("waited %llu ms on %u handles from %p", ms, count, __builtin_return_address(0));
+	return r;
 }
 DWORD WaitForSingleObjectEx(HANDLE handle, DWORD milliseconds, BOOL alertable) {
 	return WaitForMultipleObjectsEx(1, &handle, FALSE, milliseconds, alertable);
 }
-DWORD WaitForSingleObject(HANDLE handle, DWORD milliseconds) { return WaitForMultipleObjectsEx(1, &handle, FALSE, milliseconds, FALSE); }
+DWORD WaitForSingleObject(HANDLE handle, DWORD milliseconds) {
+	uint64_t t0 = Nanoseconds();
+	DWORD r = WaitForMultipleObjectsEx(1, &handle, FALSE, milliseconds, FALSE);
+	uint64_t ms = (Nanoseconds() - t0) / 1000000ull;
+	if (ms > 1000) HostLog("waited %llu ms on handle %p from %p", ms, handle, __builtin_return_address(0));
+	return r;
+}
 
 DWORD SleepEx(DWORD milliseconds, BOOL alertable) {
+#ifdef __vita__
+	{   // suspended by another: here is where it stops (Park)
+		Thread * self = Self();
+		if (self->critical == 0 && self->pending.exchange(false) && self->suspended > 0) Park(self);
+	}
+#endif
 	if (alertable) {
 		DWORD result = WaitForMultipleObjectsEx(0, nullptr, FALSE, milliseconds, TRUE);
 		return result == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION : 0;
@@ -888,8 +940,11 @@ DWORD SleepEx(DWORD milliseconds, BOOL alertable) {
 		sched_yield();
 		return 0;
 	}
+	uint64_t t0 = Nanoseconds();   // (temporary: who sleeps eight seconds?)
 	timespec span = { (time_t)(milliseconds / 1000), (long)(milliseconds % 1000) * 1000000 };
 	while (nanosleep(&span, &span) && errno == EINTR) {}
+	uint64_t ms = (Nanoseconds() - t0) / 1000000ull;
+	if (ms > 1000) HostLog("slept %llu ms (asked %u) from %p", ms, milliseconds, __builtin_return_address(0));
 	return 0;
 }
 void Sleep(DWORD milliseconds) { SleepEx(milliseconds, FALSE); }
@@ -1399,6 +1454,11 @@ DWORD GetModuleFileNameA(HMODULE, char * name, DWORD size) {
 	// program (Jet2Activity.java)
 	const char * home = getenv("JET2_HOME");
 	snprintf(path, sizeof path, "%s/Jet2", home ? home : "/data/local/tmp");
+#elif defined(__vita__)
+	// The Vita has no /proc to say it, and the app's own folder takes no writes: the program is given as if it were in
+	// the game's folder. (Never as nothing: callers look for the last backslash and read on from there, and a read of
+	// address 4, which the emulator lets pass, ends the game on the console, before main.)
+	snprintf(path, sizeof path, "ux0:/data/jet2/Jet2");
 #else
 	ssize_t got = readlink("/proc/self/exe", path, sizeof path - 1);
 	path[got < 0 ? 0 : got] = 0;

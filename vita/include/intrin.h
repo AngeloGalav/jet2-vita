@@ -3,11 +3,19 @@
 // atomics, 32 bits wide here as the game's counts are.
 #pragma once
 
+#include <stdint.h>
+
 #if defined(__arm__)
 #include <sse2neon.h>
 #include <sse_x86.h>
 #undef __int64   // sse2neon names MSVC's type, which clang -fms-extensions has as its own
-#define __rdtsc __builtin_readcyclecounter
+// The clock: the system's microseconds. (Not __builtin_readcyclecounter: that is the processor's own counter, PMCCNTR,
+// which an app may not read on the Vita — an undefined instruction, the game's end — and which the emulator lets it.)
+#ifdef __cplusplus
+extern "C"
+#endif
+uint64_t sceKernelGetProcessTimeWide(void);
+#define __rdtsc sceKernelGetProcessTimeWide
 #endif
 
 static inline int P32InterlockedIncrement(int volatile * value) { return __sync_add_and_fetch(value, 1); }

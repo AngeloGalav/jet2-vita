@@ -42,7 +42,23 @@ uint8_t s_first_bits[PIECES / 8];
 SceUID s_block[PIECES];
 uint8_t * s_taken = s_taken_bits;
 uint8_t * s_first = s_first_bits;
-pthread_mutex_t s_pagesLock = PTHREAD_MUTEX_INITIALIZER;
+// (These two locks cannot be pthread mutexes: the first lock of a statically initialized one makes libpthread
+// initialize it on the spot, and initializing one allocates — with the C library's calloc, which is the game's
+// malloc (crt.cpp's, wrapped at the link), which locks these. Asked who holds what while it is being asked, it
+// would be asked again, and again, forever. A spin is its own; nothing here allocates while holding one.)
+volatile long s_pagesLock, s_heapLock;
+
+struct Locked {
+	volatile long * lock;
+	explicit Locked(volatile long * l) : lock(l) {
+		KernelCritical(1);
+		while (__sync_lock_test_and_set(lock, 1)) {}
+	}
+	~Locked() {
+		__sync_lock_release(lock);
+		KernelCritical(-1);
+	}
+};
 
 bool Bit(const uint8_t * map, uint64_t piece) { return piece < PIECES && (__atomic_load_n(&map[piece >> 3], __ATOMIC_RELAXED) >> (piece & 7) & 1); }
 void SetBits(uint8_t * map, uint64_t piece, uint64_t count, bool on) {
@@ -51,18 +67,6 @@ void SetBits(uint8_t * map, uint64_t piece, uint64_t count, bool on) {
 		else __atomic_fetch_and(&map[i >> 3], (uint8_t)~(1u << (i & 7)), __ATOMIC_RELAXED);
 	}
 }
-
-struct Locked {
-	pthread_mutex_t * lock;
-	explicit Locked(pthread_mutex_t * l) : lock(l) {
-		KernelCritical(1);
-		pthread_mutex_lock(lock);
-	}
-	~Locked() {
-		pthread_mutex_unlock(lock);
-		KernelCritical(-1);
-	}
-};
 
 bool InArena(const void * address) { return Bit(s_taken, (uint64_t)(uintptr_t)address >> 16); }
 extern "C" bool HostOwns(const void * address) { return InArena(address); }
@@ -107,7 +111,17 @@ void * TakePages(size_t bytes) {
 	if (!size || size > (size_t)512 << 20) return nullptr;   // (the Vita's whole memory, generously)
 	void * base;
 	SceUID block = sceKernelAllocMemBlock("jet2", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, size, nullptr);
-	if (block < 0 || sceKernelGetMemBlockBase(block, &base) < 0) return nullptr;
+	if (block < 0 || sceKernelGetMemBlockBase(block, &base) < 0) {
+		// (said, for the game does not: a file it finds no room for is to it a disc that cannot be read)
+		static volatile int saying;   // (saying it may allocate, which may fail as this did)
+		if (!__sync_lock_test_and_set(&saying, 1)) {
+			SceKernelFreeMemorySizeInfo free = { int(sizeof free) };
+			sceKernelGetFreeMemorySize(&free);
+			HostLog("out of memory: no %u KB block (%08x), %d KB are free", (unsigned)(size >> 10), (unsigned)block, free.size_user >> 10);
+			__sync_lock_release(&saying);
+		}
+		return nullptr;
+	}
 	{
 	Locked locked(&s_pagesLock);
 	uint64_t piece = (uint64_t)(uintptr_t)base >> 16;
@@ -153,7 +167,6 @@ const size_t FREE = 1, HEADER = sizeof(Block), SMALLEST = 32, CHUNK = 4u << 20;
 const int LISTS = 256;
 FreeBlock * s_lists[LISTS];
 uint64_t s_listed[LISTS / 64];
-pthread_mutex_t s_heapLock = PTHREAD_MUTEX_INITIALIZER;
 
 int ListOf(size_t size) {
 	int power = 63 - __builtin_clzll(size);
@@ -349,9 +362,14 @@ int game_main();   // the game's main (x64/include/posix.h)
 void HostVitaInit();   // vita/src/window_vita.cpp: the app util and the clocks
 
 // The game runs on a thread of its own, of a stack the game's recursion fits: the Vita's first thread's is small.
+// The game's folder becomes the working folder before any constructor opens a file there — the log's opening
+// (host/log.cpp's) is the first, and it comes even before libpthread's setup (priority 00101): the arena logs
+// its first pages, and that is what opens the log. The same trick as the Android build's Home(), earlier still.
+__attribute__((constructor(1))) static void Workroom() {
+	if (chdir("ux0:/data/jet2")) {}
+}
+
 int main() {
-	// The game writes its log (jsrf.log) to the working folder: make that its own, where it can be found and read.
-	chdir("ux0:/data/jet2");
 	HostVitaInit();
 	// the disc's files, where mkdata.py unpacked them, and a save folder of its own (host/files.cpp's drives)
 	setenv("JSRF_DATA", "ux0:/data/jet2", 0);

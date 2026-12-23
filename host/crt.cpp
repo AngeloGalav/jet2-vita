@@ -282,6 +282,9 @@ void __cdecl free(void * p) {
 	HeapFree(header->heap, 0, header->raw);
 }
 
+// The size a block was asked for with (vita/src/window_vita.cpp: vitaGL asks)
+size_t HostBlockBytes(const void * p) { return ((const Header *)p - 1)->bytes; }
+
 void * __cdecl calloc(size_t count, size_t bytes) { return Allocate(count * bytes, CALLER); }
 
 void * __cdecl realloc(void * p, size_t bytes) {
