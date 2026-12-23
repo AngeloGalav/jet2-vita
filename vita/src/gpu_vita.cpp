@@ -288,7 +288,9 @@ public:
 	void Copy(Texture * to, Texture * from) override {
 		glBindFramebuffer(GL_FRAMEBUFFER, TargetFbo(to));
 		glViewport(0, 0, GLsizei(to->width), GLsizei(to->height));
-		DrawQuad(from->tex, GL_NEAREST);
+		glDisable(GL_SCISSOR_TEST);   // (the last draw's: the whole picture is copied)
+		DrawQuad(from->tex, to->width == from->width && to->height == from->height ? GL_NEAREST : GL_LINEAR);
+		glEnable(GL_SCISSOR_TEST);
 	}
 
 	bool Read(Texture * texture, std::vector<uint8_t> & pixels, UINT & width, UINT & height) override {
@@ -753,7 +755,8 @@ private:
 	}
 
 	void EnsureRamp(UINT count) {
-		if (count <= rampCount) return;
+		// (a pass over the whole picture has no vertices, only indices, and says it has none: it may be the first draw)
+		if (ramp && count <= rampCount) return;
 		rampCount = std::max(count, 4096u);
 		std::vector<float> ids(rampCount);
 		for (UINT i = 0; i < rampCount; i++) ids[i] = float(i);

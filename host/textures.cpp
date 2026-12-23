@@ -562,7 +562,8 @@ static bool Create(const XTextureInfo & info, const uint8_t * data, CacheEntry &
 
 #ifdef __vita__
 // Nothing tells of the writes to memory here: a texture found the same eight times running is hashed one frame in
-// sixteen, and in the others only looked at in 32 places. (One the device writes itself it says so: HostTextureTouched.)
+// 64, and in the others only looked at in 32 places. Each has a frame of its own, by its address, of which all the bits
+// count: textures lie at whole pages, and by the lower ones alone they were all hashed in the same frame. (One the device writes itself it says so: HostTextureTouched.)
 static uint32_t Sample(const uint8_t * data, size_t bytes) {
 	uint32_t h = 0x9E3779B9u, w;
 	size_t step = bytes / 32 & ~(size_t)3;
@@ -590,7 +591,7 @@ bool HostGetTexture(const XPixelContainer * texture, HostTexture & out) {
 			double start = HostSeconds();
 #ifdef __vita__
 			uint32_t sample = Sample(data, bytes);
-			bool sure = entry.texture && entry.same >= 8 && sample == entry.sample && (s_frame + (texture->Data >> 7)) % 16;
+			bool sure = entry.texture && entry.same >= 8 && sample == entry.sample && (s_frame + (uint32_t(texture->Data) * 0x9E3779B1u >> 26)) % 64;
 			uint64_t hash = sure ? entry.hash : Hash(data, bytes, info.format);
 			if (!entry.texture || hash != entry.hash) entry.same = 0;
 			else if (!sure && entry.same < 255) entry.same++;

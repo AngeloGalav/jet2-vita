@@ -783,8 +783,11 @@ BOOL SetThreadPriorityBoost(HANDLE, BOOL) { return TRUE; }
 
 BOOL QueryThreadCycleTime(HANDLE, ULONG64 * cycles) {
 	timespec used;
-#ifdef __vita__   // (newlib knows no per-thread clock: the monotonic one stands in)
-	clock_gettime(CLOCK_MONOTONIC, &used);
+#ifdef __vita__   // (newlib knows no per-thread clock; the kernel's record of the thread has the microseconds it ran)
+	SceKernelThreadInfo info = {};
+	info.size = sizeof info;
+	uint64_t ran = sceKernelGetThreadInfo(sceKernelGetThreadId(), &info) < 0 ? 0 : info.runClocks;
+	used = { time_t(ran / 1000000), long(ran % 1000000 * 1000) };
 #else
 	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &used);
 #endif

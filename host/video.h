@@ -18,9 +18,15 @@ struct HostOptions {
 	int drawDistance = 5000;    // the far plane, past which nothing is drawn: 5000 as on the Xbox, up to 10000 (HostFarScale)
 	int objectDistance = 500;   // the distance objects are drawn to: 500 as on the Xbox, up to 10000 (HostDrawDistance)
 	bool noFog = false;         // no fog
+#ifdef __vita__   // (what its graphics chip can bear: the game's own settings and jsrf.ini change them)
+	int anisotropy = 1;
+	int msaa = 1;
+	int renderScale = 50;
+#else
 	int anisotropy = 16;        // anisotropic filtering of every smoothed texture: 1 (off, as on the Xbox), 2, 4, 8 or 16
 	int msaa = 4;               // anti-aliasing: the samples of a pixel, 1 (none, as on the Xbox), 2, 4 or 8 (MSAA)
 	int renderScale = 100;      // percent of the resolution the picture is drawn at, then scaled to it: 50 to 400 (below 100 it is drawn smaller and scaled up)
+#endif
 	bool vsync = false;         // frames are shown at the display's refresh (no tearing)
 	bool hdr = false;           // HDR on a display that shows it (host/device.cpp, HdrPicture): light brighter than white stays so
 	int paperWhite = 200;       // with it, how bright the game's white is, in nits: 50 to 500

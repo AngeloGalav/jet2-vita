@@ -26,6 +26,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -59,6 +60,10 @@ up.SHADOW = SHADOW
 
 ARCH = ['--target=armv7a-none-eabi', f'--sysroot={SDK / "arm-vita-eabi"}',
         '-mcpu=cortex-a9', '-mfpu=neon', '-mfloat-abi=hard',
+        # The game's data is packed as the Xbox's processor lets it be: an animation's keys are floats at any even
+        # address. The Vita's floating-point loads (vldr, ldrd, ldm) are a data abort at one that is no multiple of 4,
+        # and the emulator's are not. So no pointer is trusted to be aligned: a float is loaded by ldr, which may be.
+        '-fmax-type-align=1',
         # newlib's cdefs renames some C library names through this GCC macro (empty on ARM ELF), and clang has it not
         '-D__USER_LABEL_PREFIX__=']
 
@@ -262,7 +267,7 @@ def patch_cxx():
 def game_command(unit, flags):
     own = []
     for f in flags:
-        own += {'/O2': ['-O2'], '/O1': ['-Os'], '/Ob0': ['-fno-inline'], '/Ob1': ['-finline-hint-functions'],
+        own += {'/O2': ['-O2'], '/O1': ['-O2'], '/Ob0': ['-fno-inline'], '/Ob1': ['-finline-hint-functions'],
                 '/Zp4': ['-fpack-struct=4']}.get(f, [])
     c = unit.suffix == '.c'
     return [CLANGXX if not c else CLANG, *ARCH, '-c', '-g',
@@ -373,7 +378,9 @@ POSIX_SKIP = {'memory.cpp'}   # the x64 arena: vita/src/memory_vita.cpp is the V
 
 
 def host_command(src, obj):
-    return [CLANGXX, *ARCH, '-c', '-g', '-O2', '-std=c++20', '-fms-extensions', '-fdeclspec', '-ffp-contract=off',
+    # (atomic_vita.cpp is what the other units' atomics call, being without the processor's: it has them)
+    arch = [a for a in ARCH if src.stem != 'atomic_vita' or not a.startswith('-fmax-type-align')]
+    return [CLANGXX, *arch, '-c', '-g', '-O2', '-std=c++20', '-fms-extensions', '-fdeclspec', '-ffp-contract=off',
             '-w', '-ferror-limit=40', '-DNOMINMAX', '-D__vita__', '-DJET2_VITA=1',
             f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *up.online_defines('-D'),
             f'-I{INCLUDE}', f'-I{SHIM}', f'-I{DEPS / "vita/include"}', f'-I{PORT / "host/posix"}', f'-I{PORT / "host"}',
@@ -386,7 +393,7 @@ def compile_host():
     sources += [s for s in sorted((PORT / 'host/posix').glob('*.cpp')) if s.name not in POSIX_SKIP]
     sources += sorted(VITA_SRC.glob('*.cpp'))
     headers = max(p.stat().st_mtime for p in [*PORT.glob('host/*.h'), *(PORT / 'host/posix').glob('*.h'),
-                                              *INCLUDE.glob('*'), *VITA_SRC.glob('*.h')] if p.is_file())
+                                              *INCLUDE.glob('*'), *VITA_SRC.glob('*.h'), VITA / 'build.py'] if p.is_file())
 
     def build(src):
         name = ('posix_' if src.parent.name == 'posix' else 'vita_' if src.parent.name == 'src' else '') + src.stem + '.o'
@@ -497,6 +504,8 @@ def link(hosts, objs):
         rsp.write_text('\n'.join('"' + a + '"' for a in [*inputs, *extra, str(OUT / 'missing.o'), *VITA_LIBS]))
         r = subprocess.run([*link_cmd, f'@{rsp}'], capture_output=True, text=True, errors='replace')
     (OUT / 'link.log').write_text(r.stderr)
+    if helpers := [n for n in missing if n.startswith(('__atomic', '__sync', '__aeabi'))]:   # (the compiler's own: never nothing)
+        sys.exit(f'the link has no {", ".join(helpers)}')
     (OUT / 'stubbed.txt').write_text('\n'.join(missing))
     if r.returncode:
         print('\n'.join(r.stderr.splitlines()[-60:]))
@@ -504,10 +513,41 @@ def link(hosts, objs):
     print(f'linked {EXE.name}, {len(extra)} aliases, {len(missing)} stubbed')
 
 
+def keep_conditional_calls(velf):
+    """A call under a condition (blne, bleq: some forty in the program) has the relocation of a jump, R_ARM_JUMP24, and
+    the Vita's loader appears to write it back as one, without the link: the function called then returns to where its
+    caller was to, on its caller's stack (a crash dump of CommitAll and Commit3d in host/sound.cpp showed it; the
+    emulator's loader keeps the call). The distance between two places of the code is the same wherever it is loaded, so
+    there is nothing to relocate: these are made R_ARM_NONE."""
+    data = bytearray(velf.read_bytes())
+    phoff, = struct.unpack_from('<I', data, 28)
+    size, count = struct.unpack_from('<HH', data, 42)
+    headers = [struct.unpack_from('<8I', data, phoff + i * size) for i in range(count)]
+    kept = 0
+    for kind, start, _, _, length, *_ in headers:
+        if kind != 0x60000000:   # (the SCE relocations: psp2 headers' two forms, of 8 bytes and of 12)
+            continue
+        at = start
+        while at < start + length:
+            first, second = struct.unpack_from('<2I', data, at)
+            short = first & 0xF
+            place = first >> 20 | (second & 0xFFFFF) << 12 if short else struct.unpack_from('<I', data, at + 8)[0]
+            to, segment = headers[first >> 4 & 0xF], headers[first >> 16 & 0xF]
+            if first >> 8 & 0xFF == 29 and to[1] == segment[1]:
+                word, = struct.unpack_from('<I', data, segment[1] + place)
+                if word >> 24 & 0xF == 0xB and word >> 28 < 0xE:
+                    struct.pack_into('<I', data, at, first & ~0xFF00)
+                    kept += 1
+            at += 8 if short else 12
+    velf.write_bytes(data)
+    print(f'{kept} conditional calls kept as calls')
+
+
 def make_vpk():
     velf = OUT / 'eboot.velf'
     fself = OUT / 'eboot.bin'
     subprocess.run([str(SDK / 'bin/vita-elf-create'), str(EXE), str(velf)], check=True)
+    keep_conditional_calls(velf)
     subprocess.run([str(SDK / 'bin/vita-make-fself'), '-c', str(velf), str(fself)], check=True)
     sfo = OUT / 'param.sfo'
     # The Vita wants a version of two digits, a point and two more, and refuses to install a package with any other: of

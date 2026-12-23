@@ -1358,7 +1358,14 @@ void Frame(float * out) {
 	ProcessorLocked processor;
 	static float speakers[6][FRAME];
 	bool ran = false;
-	if (s_gpLoaded && !s_gpFailed) {
+#ifdef __vita__
+	// (the processor's program, its reverb, is run instruction by instruction, 1500 times a second: more than a whole
+	// core of the Vita's. Left out unless JSRF_DSP=1, and the bins are sent as they are, below.)
+	static const bool effects = getenv("JSRF_DSP") && atoi(getenv("JSRF_DSP"));
+#else
+	const bool effects = true;
+#endif
+	if (effects && s_gpLoaded && !s_gpFailed) {
 		ServiceStateLoad();
 		uint32_t * x = &s_gp->x[0x1400];
 		// The bins go in at half their level and the speakers come out at twice theirs: the processor's 24-bit words

@@ -6,6 +6,7 @@
 // the arena wants real pieces of its own, of the 64 KB the blocks are handed out in anyway.
 #include <windows.h>
 #include <psp2/kernel/sysmem.h>
+#include <psp2/io/fcntl.h>
 
 #include <errno.h>
 #include <pthread.h>
@@ -367,6 +368,19 @@ void HostVitaInit();   // vita/src/window_vita.cpp: the app util and the clocks
 // its first pages, and that is what opens the log. The same trick as the Android build's Home(), earlier still.
 __attribute__((constructor(1))) static void Workroom() {
 	if (chdir("ux0:/data/jet2")) {}
+	// The switches a computer's run is given in its environment (JSRF_SLOW=1 and the like) are read here from env.txt,
+	// a NAME=value a line, before anything asks for one. (By the kernel's own calls: there is no log or heap yet.)
+	SceUID file = sceIoOpen("ux0:/data/jet2/env.txt", SCE_O_RDONLY, 0);
+	if (file < 0) return;
+	static char text[2048];
+	int got = sceIoRead(file, text, sizeof text - 1);
+	sceIoClose(file);
+	for (char * line = got > 0 ? text : nullptr; line && *line;) {
+		char * end = line + strcspn(line, "\r\n"), * next = end + strspn(end, "\r\n");
+		*end = 0;
+		if (char * equals = strchr(line, '=')) *equals = 0, setenv(line, equals + 1, 1);
+		line = next;
+	}
 }
 
 int main() {

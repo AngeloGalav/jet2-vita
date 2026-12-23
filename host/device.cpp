@@ -1448,6 +1448,10 @@ static bool s_scaleScene, s_scaleOverlay;
 // neighbours comes in. (It was 16 taps whatever the scale: at 200% they fell between the pixels and each took in a
 // quarter of the next one over, a picture softer than the one drawn at 100%.) Made larger, the sampler's own.
 static void ScaledCopy(gpu::Texture * to, UINT toWidth, UINT toHeight, gpu::Texture * from, UINT fromWidth, UINT fromHeight) {
+#ifdef __vita__   // (never made smaller here: its copy smooths what it enlarges, without a shader of the game's kind)
+	g_gpu->Copy(to, from);
+	return;
+#endif
 	static gpu::Shader * ps;
 	if (!ps) {
 		static const char pixel[] =
@@ -3844,7 +3848,7 @@ static bool DrawKept(DWORD type, UINT count, const WORD * indices, UINT first) {
 	uint64_t sample = Sample(vertices, vertexBytes) ^ (indices ? Sample(indices, indexBytes) * 3 : 0);
 	bool look = !indexWritten || !vertexWritten || indexWritten != e.indexWritten || vertexWritten != e.vertexWritten || sample != e.sample;
 #ifdef __vita__
-	if (sample == e.sample && e.same >= SURE && (s_drawFrame + (unsigned)((size_t)&e >> 5)) % EVERY) look = false;
+	if (sample == e.sample && e.same >= SURE && (s_drawFrame + ((uint32_t)(size_t)&e * 0x9E3779B1u >> 16)) % EVERY) look = false;
 #endif
 	if (look) {
 		if ((indices && HashBytes(indices, indexBytes) != e.indexHash) || HashBytes(vertices, vertexBytes) != e.vertexHash) {
