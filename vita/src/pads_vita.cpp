@@ -5,6 +5,8 @@
 
 #include <psp2/ctrl.h>
 
+#include <algorithm>
+
 #ifndef SCE_CTRL_L   // (the shoulders: this SDK's ctrl.h names the triggers but not these)
 #define SCE_CTRL_L 0x00020000
 #define SCE_CTRL_R 0x00040000
@@ -34,10 +36,13 @@ State Read(int port) {
 		if (d.buttons & b.vita) s.buttons |= 1u << b.button;
 	s.lt = d.buttons & SCE_CTRL_LTRIGGER ? 255 : 0;
 	s.rt = d.buttons & SCE_CTRL_RTRIGGER ? 255 : 0;
-	s.lx = (short)((d.lx - 128) * 257);   // (up and right positive, the whole short's range like SDL's)
-	s.ly = (short)((128 - d.ly) * 257);
-	s.rx = (short)((d.rx - 128) * 257);
-	s.ry = (short)((128 - d.ry) * 257);
+	// Up and right positive, the whole short's range like SDL's. (The left and the top end are 128 from the middle, one
+	// more than the others, and past a short: they came round as all the way to the right, and down.)
+	auto axis = [](int from) { return (short)std::clamp(from * 257, -32767, 32767); };
+	s.lx = axis(d.lx - 128);
+	s.ly = axis(128 - d.ly);
+	s.rx = axis(d.rx - 128);
+	s.ry = axis(128 - d.ry);
 	return s;
 }
 

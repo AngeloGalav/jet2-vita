@@ -64,6 +64,8 @@ ARCH = ['--target=armv7a-none-eabi', f'--sysroot={SDK / "arm-vita-eabi"}',
         # address. The Vita's floating-point loads (vldr, ldrd, ldm) are a data abort at one that is no multiple of 4,
         # and the emulator's are not. So no pointer is trusted to be aligned: a float is loaded by ldr, which may be.
         '-fmax-type-align=1',
+        # MSVC's char has a sign, and the game's code counts on it; this processor's has none unless it is asked for
+        '-fsigned-char',
         # newlib's cdefs renames some C library names through this GCC macro (empty on ARM ELF), and clang has it not
         '-D__USER_LABEL_PREFIX__=']
 
@@ -377,9 +379,14 @@ static inline ssize_t getrandom(void * buf, size_t len, unsigned) {
 POSIX_SKIP = {'memory.cpp'}   # the x64 arena: vita/src/memory_vita.cpp is the Vita's
 
 
+ALIGNED = {'atomic_vita', 'gpu_vita', 'audio_vita', 'device', 'textures', 'sound', 'spatial'}
+
+
 def host_command(src, obj):
     # (atomic_vita.cpp is what the other units' atomics call, being without the processor's: it has them)
-    arch = [a for a in ARCH if src.stem != 'atomic_vita' or not a.startswith('-fmax-type-align')]
+    # The units that do the most work go without it: a float loaded by ldr and moved across costs several times a
+    # vldr, and what these read of the game's is aligned (vertices, textures and samples as the Xbox's chips want them).
+    arch = [a for a in ARCH if src.stem not in ALIGNED or not a.startswith('-fmax-type-align')]
     return [CLANGXX, *arch, '-c', '-g', '-O2', '-std=c++20', '-fms-extensions', '-fdeclspec', '-ffp-contract=off',
             '-w', '-ferror-limit=40', '-DNOMINMAX', '-D__vita__', '-DJET2_VITA=1',
             f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *up.online_defines('-D'),
@@ -450,7 +457,7 @@ def link(hosts, objs):
     link_cmd = [str(SDK / 'bin/arm-vita-eabi-g++'), '-Wl,-q', '-static-libstdc++', '-o', str(EXE),
                 '-Wl,--allow-multiple-definition', '-Wl,--no-demangle',
                 '-Wl,-z,max-page-size=4096',
-                *[f'-Wl,--wrap={n}' for n in ('malloc', 'free', 'calloc', 'realloc',
+                *[f'-Wl,--wrap={n}' for n in ('abort', 'malloc', 'free', 'calloc', 'realloc',
                                               'sceClibMspaceCreate', 'sceClibMspaceRealloc', 'sceClibMspaceMalloc',
                                               'sceClibMspaceCalloc', 'sceClibMspaceFree', 'sceClibMspaceMemalign',
                                               'vgl_malloc', 'vgl_calloc', 'vgl_memalign', 'vgl_realloc', 'vgl_free',

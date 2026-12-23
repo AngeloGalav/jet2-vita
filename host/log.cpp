@@ -1,3 +1,8 @@
+#ifdef __vita__
+#include <psp2/io/fcntl.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
+#endif
 #include <windows.h>
 #ifdef _WIN32
 #include <dbghelp.h>
@@ -408,8 +413,52 @@ static void AftermathRecording() {
 	}
 }
 
+#ifdef __vita__
+// The lines wait here, and one thread of the log's own puts them in the file, twice a second: it opens it, writes and
+// closes it, which is what makes the card keep them (and what lets the file be read over FTP as the game runs). No other
+// thread touches it: a write is tens of milliseconds and more, and one at the same time as a sync of the file never came
+// back, nor did whoever logged after it.
+static char s_lines[32 << 10];
+static size_t s_linesBytes;
+static SRWLOCK s_linesLock = SRWLOCK_INIT;
+static int LogKeeper(SceSize, void * file) {
+	static char out[sizeof s_lines];
+	fclose(*(FILE **)file);
+	for (;; sceKernelDelayThread(500000)) {
+		AcquireSRWLockExclusive(&s_linesLock);
+		size_t bytes = s_linesBytes;
+		memcpy(out, s_lines, bytes);
+		ReleaseSRWLockExclusive(&s_linesLock);
+		if (!bytes) continue;
+		SceUID to = sceIoOpen("ux0:/data/jet2/jsrf.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
+		if (to < 0) continue;
+		sceIoWrite(to, out, bytes);
+		sceIoClose(to);
+		AcquireSRWLockExclusive(&s_linesLock);
+		s_linesBytes -= bytes;
+		memmove(s_lines, s_lines + bytes, s_linesBytes);
+		ReleaseSRWLockExclusive(&s_linesLock);
+	}
+}
+// Until the file has what was logged: for the program's end
+extern "C" void HostLogKept(void) { for (int i = 0; i < 100 && s_linesBytes; i++) sceKernelDelayThread(20000); }
+// The C library's own abort ends the program without a word: the log says so, and a trap has the console write its dump
+extern "C" void __wrap_abort(void) {
+	HostLog("abort from %p", __builtin_return_address(0));
+	HostLogKept();
+	__builtin_trap();
+}
+#endif
+
 static void Print(const char * format, va_list args) {
 	FILE * file = LogFile();
+#ifdef __vita__
+	static volatile long keeping;
+	if (file && !__sync_lock_test_and_set(&keeping, 1)) {
+		SceUID keeper = sceKernelCreateThread("jet2 log", LogKeeper, 100, 0x4000, 0, 0, nullptr);
+		if (keeper >= 0) sceKernelStartThread(keeper, sizeof file, &file);
+	}
+#endif
 	char line[2048];
 	vsnprintf(line, sizeof line, format, args);
 	AcquireSRWLockExclusive(&s_recentLock);
@@ -428,13 +477,14 @@ static void Print(const char * format, va_list args) {
 	fflush(stdout);
 #endif
 	if (file) {
+#ifdef __vita__
+		AcquireSRWLockExclusive(&s_linesLock);
+		int put = snprintf(s_lines + s_linesBytes, sizeof s_lines - s_linesBytes, "[%7.2f] %s\n", sceKernelGetProcessTimeWide() / 1e6, line);
+		if (put > 0 && s_linesBytes + put < sizeof s_lines) s_linesBytes += put;   // (else there is no room: it is left out)
+		ReleaseSRWLockExclusive(&s_linesLock);
+#else
 		fprintf(file, "%s\n", line);
 		fflush(file);
-#ifdef __vita__
-		// (the emulator buffers a written file on its own side until it closes it — and it is not always heard
-		// from politely. An fsync makes it hand the bytes to the disk now, so the log says what happened even
-		// when the emulator dies.)
-		fsync(fileno(file));
 #endif
 	}
 }
@@ -465,6 +515,9 @@ void HostFatal(const char * format, ...) {
 	va_start(args, format);
 	Print(format, args);
 	va_end(args);
+#ifdef __vita__
+	HostLogKept();
+#endif
 	ExitProcess(1);
 }
 

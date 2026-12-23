@@ -1,12 +1,16 @@
 // SDL3's audio surface (vita/include/SDL3/SDL.h) over the Vita's main audio out. The mixer thread of sound.cpp
 // pushes blocks of 32-bit float, however many channels it made them for, and watches SDL_GetAudioStreamQueued the way
 // it watches a real device's; a thread of ours drains that queue at the device's own pace — sceAudioOutOutput returns
-// when the frame is played — folding to the two channels the Vita's speakers carry and to the 16 bits it takes.
+// when the frame before is played, and this one is begun — folding to the two channels the Vita's speakers carry and to the 16 bits it takes.
 #include <SDL3/SDL.h>
 
 #include <psp2/audioout.h>
+#include <psp2/kernel/threadmgr.h>
+
+#include <psp2/io/fcntl.h>
 
 #include <pthread.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +33,8 @@ struct SDL_AudioStream {
 };
 
 static const char * s_error = "";
+
+void HostLog(const char * format, ...);   // host/log.cpp
 
 extern "C" {
 
@@ -64,9 +70,32 @@ static void Fold(short * out, const float * in, int frames, int channels) {
 	}
 }
 
+// JSRF_WAV=start,seconds (a test): what the port was given, from so many seconds after it was opened, as ux0:data/jet2/
+// sound.raw (16-bit stereo, 48 kHz): the one way to hear from afar what the console plays.
+static short * s_record;
+static size_t s_recordFrom, s_recordFrames;
+static int RecordThread(SceSize, void *) {
+	SceUID to = sceIoOpen("ux0:/data/jet2/sound.raw", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+	if (to >= 0) sceIoWrite(to, s_record, s_recordFrames * 4), sceIoClose(to);
+	HostLog("sound: recording written");
+	return sceKernelExitDeleteThread(0);
+}
+
 static void * AudioThread(void * arg) {
 	SDL_AudioStream * s = (SDL_AudioStream *)arg;
-	short frame[FRAME_COUNT * 2];
+	sceKernelChangeThreadPriority(sceKernelGetThreadId(), 64);   // (before everything: it only copies, and is never to be late)
+	// (the device plays a frame from where it lies, after the call that gave it has returned: the next one is made
+	// elsewhere, or it is heard half wiped and half the one after)
+	alignas(64) static short frames[3][FRAME_COUNT * 2];
+	int turn = 0;
+	size_t played = 0, dry = 0;
+	if (const char * wav = getenv("JSRF_WAV")) {
+		int from = 0, seconds = 10;
+		sscanf(wav, "%d,%d", &from, &seconds);
+		s_recordFrom = (size_t)from * 48000 / FRAME_COUNT * FRAME_COUNT;
+		s_recordFrames = (size_t)seconds * 48000 / FRAME_COUNT * FRAME_COUNT;
+		s_record = (short *)malloc(s_recordFrames * 4);
+	}
 	size_t frameBytes = (size_t)FRAME_COUNT * s->channels * sizeof(float);
 	unsigned char * pull = (unsigned char *)malloc(frameBytes);
 	while (s->running) {
@@ -82,9 +111,25 @@ static void * AudioThread(void * arg) {
 			got += (int)run;
 		}
 		pthread_mutex_unlock(&s->lock);
-		memset(frame, 0, sizeof frame);
+		short * frame = frames[turn];
+		turn = (turn + 1) % 3;
+		if ((size_t)have < frameBytes) {
+			memset(frame, 0, sizeof frames[0]);
+			// (said once a second at most)
+			static size_t said;
+			dry++;
+			if (played > 96000 && played - said > 48000) said = played, HostLog("sound: the output ran dry, %u times so far", (unsigned)dry);
+		}
 		if (have) Fold(frame, (const float *)pull, (int)(have / (s->channels * sizeof(float))), s->channels);
-		sceAudioOutOutput(s->port, frame);   // (returns when the frame has been played: it paces this loop)
+		if (s_record && played >= s_recordFrom && played < s_recordFrom + s_recordFrames) {
+			memcpy(s_record + (played - s_recordFrom) * 2, frame, sizeof frames[0]);
+			if (played + FRAME_COUNT == s_recordFrom + s_recordFrames) {
+				SceUID writer = sceKernelCreateThread("jet2 recording", RecordThread, 180, 0x4000, 0, 0, nullptr);
+				if (writer >= 0) sceKernelStartThread(writer, 0, nullptr);
+			}
+		}
+		played += FRAME_COUNT;
+		sceAudioOutOutput(s->port, frame);   // (returns when the one before has been played: it paces this loop)
 	}
 	free(pull);
 	return nullptr;

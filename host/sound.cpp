@@ -11,6 +11,10 @@
 // listener (the Output section, and host/spatial.cpp).
 //
 // A buffer's play cursor is where the mixer is, which the streaming code (CRI's ADX) writes behind.
+#ifdef __vita__
+#include <arm_neon.h>
+#include <psp2/kernel/threadmgr.h>
+#endif
 #include <windows.h>
 #include <mmsystem.h>
 #ifdef _WIN32
@@ -39,7 +43,12 @@
 
 namespace {
 
-constexpr int RATE = 48000, FRAME = 32, FRAMES_A_BLOCK = 15, BLOCK = FRAME * FRAMES_A_BLOCK, BLOCKS = 16, FIRST_DEPTH = 6;
+constexpr int RATE = 48000, FRAME = 32, FRAMES_A_BLOCK = 15, BLOCK = FRAME * FRAMES_A_BLOCK, BLOCKS = 16,
+#ifdef __vita__
+	FIRST_DEPTH = 10;
+#else
+	FIRST_DEPTH = 6;
+#endif
 // (BLOCKS blocks of 10 ms are made ready, of which the first FIRST_DEPTH are in use: a run dry of the device (a mix that
 // took longer than the blocks queued, on a slow or busy processor) deepens the queue by two blocks, to all of them.)
 constexpr WORD XBOX_ADPCM = 0x0069;
@@ -211,7 +220,12 @@ struct Buffer {
 	long long ahead = 0;   // the next frame the resampler takes
 	// the frames the resampler has taken, by the count of frames taken (the ring keeps the last HISTORY of them); the
 	// frame at the play cursor is the one taken as number `at`
+#ifdef __vita__
+	float history[2][HISTORY + 64] = {};   // (the first 64 again past the end, so that a kernel's frames are in one piece)
+	uint32_t blockSum = 0;                 // of the ADPCM block decoded last, as it was then
+#else
 	float history[2][HISTORY] = {};
+#endif
 	long long taken = 0, at = 0;
 	bool primed = false;
 	float gains[8] = {};
@@ -1025,6 +1039,9 @@ DWORD ByteAt(const Buffer & b, long long frame) {
 
 // Xbox ADPCM: blocks of 36 bytes a channel, a first sample and a step index, then 4 bytes of each channel in turn.
 // A block is 64 samples: the first as it stands, then 63 of the 64 codes.
+#ifdef __vita__
+uint32_t BlockSum(const Buffer & b, long long block);
+#endif
 void DecodeBlock(Buffer & b, long long block) {
 	static const int steps[89] = { 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
 		73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658,
@@ -1055,6 +1072,9 @@ void DecodeBlock(Buffer & b, long long block) {
 	if (channels == 1)
 		for (int i = 0; i < 64; i++) b.decoded[i][1] = b.decoded[i][0];
 	b.block = block;
+#ifdef __vita__
+	b.blockSum = BlockSum(b, block);
+#endif
 }
 
 void Sample(Buffer & b, long long frame, float & left, float & right) {
@@ -1080,8 +1100,13 @@ void Sample(Buffer & b, long long frame, float & left, float & right) {
 // 22.05 kHz here, then leaves no mirror image of its top octave above 11 kHz, and a voice pitched past the output's rate
 // leaves none folded back. (A sinc of eight taps cut at the source's Nyquist, as here before, put the 7-10 kHz of every
 // effect back in at 12-15 kHz only 7 to 30 dB down: a metallic fizz.)
+#ifdef __vita__   // (what its processor can do for thirty voices: a quarter of the taps, and MixVoice's vector loop)
+constexpr int KERNEL_TAPS = 16;
+constexpr double KERNEL_BETA = 5.0, KERNEL_CUTOFF = 0.85;
+#else
 constexpr int KERNEL_TAPS = 64;
 constexpr double KERNEL_BETA = 8.0, KERNEL_CUTOFF = 0.91;
+#endif
 
 struct Kernel {
 	int taps = 0, half = 0;     // the taps run from half - 1 frames before the cursor's to half after
@@ -1109,6 +1134,9 @@ const Kernel & KernelFor(double step) {
 	if (k.taps) return k;
 	double stretch = 1.0 + index / 32.0;
 	k.half = (int)ceil(KERNEL_TAPS / 2 * stretch);
+#ifdef __vita__
+	k.half = (k.half + 1) & ~1;   // (the taps four at a time)
+#endif
 	k.taps = 2 * k.half;
 	k.table.resize((size_t)(SINC_PHASES + 1) * k.taps);
 	double cutoff = KERNEL_CUTOFF / stretch, norm = Bessel0(KERNEL_BETA);
@@ -1157,6 +1185,9 @@ void Take(Buffer & b, const Region & r) {
 	b.ahead++;
 	b.history[0][b.taken & (HISTORY - 1)] = left;
 	b.history[1][b.taken & (HISTORY - 1)] = right;
+#ifdef __vita__
+	if (DWORD again = b.taken & (HISTORY - 1); again < 64) b.history[0][HISTORY + again] = left, b.history[1][HISTORY + again] = right;
+#endif
 	b.taken++;
 }
 
@@ -1168,7 +1199,28 @@ void Prime(Buffer & b, const Region & r) {
 	b.primed = true;
 }
 
+#ifdef __vita__
+// (asked for every slot of every voice 1500 times a second)
+float Attenuation(WORD value) {
+	static float table[0xFFF];
+	static bool made;
+	if (!made) {
+		for (int i = 0; i < 0xFFF; i++) table[i] = powf(10.0f, i / (64.0f * -20.0f));
+		made = true;
+	}
+	return value >= 0xFFF ? 0.0f : table[value];
+}
+
+// The words of an ADPCM block, to know whether the game has written it anew since it was decoded
+uint32_t BlockSum(const Buffer & b, long long block) {
+	const uint32_t * words = (const uint32_t *)(b.data + (size_t)block * 36 * b.channels);
+	uint32_t sum = 0;
+	for (int i = 0; i < 9 * b.channels; i++) sum = (sum << 5 | sum >> 27) ^ words[i];
+	return sum;
+}
+#else
 float Attenuation(WORD value) { return value >= 0xFFF ? 0.0f : powf(10.0f, value / (64.0f * -20.0f)); }
+#endif
 
 // A frame of one voice: into the bins, and a 3D voice's own sound into the output's channels.
 // A 3D sound is one channel with a direction (after the low pass of its occlusion), which host/spatial.cpp places for
@@ -1186,8 +1238,16 @@ void MixVoice(Buffer & b, float bins[BINS][FRAME], float placed[spatial::MAX_CHA
 	Region region = RegionOf(b);
 	if (!region.total) return;
 	if (!b.primed) Prime(b, region);
+#ifdef __vita__
+	if (b.block >= 0 && (b.tag != XBOX_ADPCM || BlockSum(b, b.block) != b.blockSum)) b.block = -1;
+	static struct { LONG pitch; double step; } steps[64];   // (the last step of each of 64 pitches: pow is slow)
+	auto & kept = steps[(b.pitchRegister ^ b.pitchRegister >> 6) & 63];
+	if (!kept.step || kept.pitch != b.pitchRegister) kept = { b.pitchRegister, pow(2.0, b.pitchRegister / 4096.0) };
+	double step = kept.step;
+#else
 	b.block = -1;  // the data may have been written since
 	double step = pow(2.0, b.pitchRegister / 4096.0);
+#endif
 	const Kernel & kernel = KernelFor(step);
 	bool mono = b.channels == 1;
 	float source[2][FRAME];
@@ -1205,6 +1265,31 @@ void MixVoice(Buffer & b, float bins[BINS][FRAME], float placed[spatial::MAX_CHA
 			b.cursor = region.loopStart + (b.cursor - end) % (end - region.loopStart);
 		}
 		while (b.taken <= b.at + kernel.half) Take(b, region);
+#ifdef __vita__
+		{   // the nearest phase's weights, four at a time; a voice at the output's own rate has nothing between its frames
+			float left, right;
+			if (step == 1.0 && b.fraction == 0.0) {
+				left = b.history[0][b.at & (HISTORY - 1)], right = b.history[1][b.at & (HISTORY - 1)];
+			} else {
+				const float * w = &kernel.table[(size_t)(int)((float)b.fraction * SINC_PHASES + 0.5f) * kernel.taps];
+				const DWORD at = (DWORD)(b.at - (kernel.half - 1)) & (HISTORY - 1);
+				const float * l = &b.history[0][at], * r = &b.history[1][at];
+				float32x4_t sumL = vdupq_n_f32(0.0f), sumR = sumL;
+				if (mono) for (int tap = 0; tap < kernel.taps; tap += 4) sumL = vmlaq_f32(sumL, vld1q_f32(l + tap), vld1q_f32(w + tap));
+				else for (int tap = 0; tap < kernel.taps; tap += 4) {
+					float32x4_t weight = vld1q_f32(w + tap);
+					sumL = vmlaq_f32(sumL, vld1q_f32(l + tap), weight);
+					sumR = vmlaq_f32(sumR, vld1q_f32(r + tap), weight);
+				}
+				float32x2_t both = vpadd_f32(vadd_f32(vget_low_f32(sumL), vget_high_f32(sumL)), vadd_f32(vget_low_f32(sumR), vget_high_f32(sumR)));
+				left = vget_lane_f32(both, 0), right = mono ? left : vget_lane_f32(both, 1);
+			}
+			source[0][count] = left, source[1][count] = right;
+			b.fraction += step;
+			while (b.fraction >= 1.0) b.fraction -= 1.0, b.cursor++, b.at++;
+			continue;
+		}
+#endif
 		double scaled = b.fraction * SINC_PHASES;
 		int phase = std::min((int)scaled, SINC_PHASES - 1);
 		float between = (float)(scaled - phase);
@@ -1423,10 +1508,13 @@ void Frame(float * out) {
 			peak = std::max(peak, fabsf(mix[c][i] * MASTER));
 		}
 		if (s_statsOn) s_stats.peakMix = std::max(s_stats.peakMix, peak);
+		static int low;   // how many of wanted are below one: mostly none, and there is nothing to look for
+		low -= wanted[limiterAt] < 1.0f;
 		wanted[limiterAt] = peak > CEILING ? CEILING / peak : 1.0f;
+		low += wanted[limiterAt] < 1.0f;
 		limiterAt = (limiterAt + 1) % AHEAD;
 		float lowest = 1.0f;
-		for (float w : wanted) lowest = std::min(lowest, w);
+		if (low) for (float w : wanted) lowest = std::min(lowest, w);
 		// down within the look-ahead, back up over a tenth of a second
 		if (lowest < limiterGain) limiterGain += (lowest - limiterGain) * 0.12f;
 		else limiterGain += (lowest - limiterGain) * 0.0002f;
@@ -1592,6 +1680,9 @@ SDL_AudioStream * OpenDevice(spatial::Output output) {
 }
 
 unsigned __stdcall MixerThread(void *) {
+#ifdef __vita__
+	sceKernelChangeThreadPriority(sceKernelGetThreadId(), 72);   // (past the game's threads, after the output's own)
+#endif
 #ifdef __APPLE__
 	// (Windows' THREAD_PRIORITY_TIME_CRITICAL, which the posix SetThreadPriority only remembers: the mix is late on an
 	// efficiency core under load)

@@ -819,6 +819,10 @@ std::string PixelSource(const uint32_t * key, size_t) {
 		// a 2D fetch, blurred where the host asks (textureScale.zw: a small picture of the scene stretched over the
 		// screen, the boost's ghost of the frame before): the middle and two rings of eight bilinear taps, 1.5 and 3
 		// texels out, weighted as a tent
+#ifdef __vita__   // (never blurred there: asked for every texel of every draw, the asking alone was most of the frame)
+		if (dimension != 3 && dimension != 6)
+			Add(s, "float4 Fetch%d(float2 uv) { return texture%d.Sample(sampler%d, uv); }\n", i, i, i);
+#else
 		if (dimension != 3 && dimension != 6)
 			Add(s, "float4 Fetch%d(float2 uv) {\n"
 			       "\tfloat2 step = textureScale[%d].zw;\n"
@@ -832,6 +836,7 @@ std::string PixelSource(const uint32_t * key, size_t) {
 			       "\t}\n"
 			       "\treturn sum / 28;\n"
 			       "}\n", i, i, i, i, i, i, i, i);
+#endif
 		// a texture without alpha (PIXEL_OPAQUE: the boost's R5G6B5 pictures of the scene, kept by the host with the
 		// alpha its draws wrote) reads alpha 1
 		if (dimension != 3 && dimension != 6 && (key[4 + i] & PIXEL_OPAQUE)) {
@@ -854,12 +859,28 @@ std::string PixelSource(const uint32_t * key, size_t) {
 	else TextureStages(s, key);
 	if (key[1]) {
 		static const char * tests[8] = { "false", "a < r", "a == r", "a <= r", "a > r", "a != r", "a >= r", "true" };
+#ifdef __vita__   // (the same, without whole numbers, which its pixel processor makes of floats the long way)
+		static const char * reals[8] = { "false", "a < r - 0.5", "abs(a - r) <= 0.5", "a < r + 0.5", "a >= r + 0.5", "abs(a - r) > 0.5", "a >= r - 0.5", "true" };
+		if (key[1] != 8) Add(s, "\t{\n\t\tfloat a = result.a * 255, r = alphaReference.x;\n\t\tif (!(%s)) discard;\n\t}\n", reals[(key[1] - 1) & 7]);
+		(void)tests;
+#else
 		Add(s, "\t{\n\t\tint a = (int)round(saturate(result.a) * 255), r = (int)alphaReference.x;\n\t\tif (!(%s)) discard;\n\t}\n",
 		    tests[(key[1] - 1) & 7]);
+#endif
 	}
 	// JSRF_VIEW=t0, t1, v0 or v1: draws that one input of the texture stages in place of the result
 	static const char * view = getenv("JSRF_VIEW");
 	if (view && !key[0] && (key[4] & 0xFF) == 2 && (key[5] & 0xFF) == 2) Add(s, "\tresult = float4(%s.rgb, 1);\n", view);
 	s += "\treturn result;\n}\n";
+#ifdef __vita__
+	// a colour nothing reads is not asked of the vertex shader (gpu_vita.cpp's LinkFor leaves out what is not)
+	for (const char * colour : { "v0", "v1" }) {
+		size_t body = s.find("float4 main(V2P i)"), uses = 0;
+		for (size_t at = body; (at = s.find(colour, at)) != std::string::npos; at += 2)
+			uses += !isalnum((unsigned char)s[at - 1]) && s[at - 1] != '_' && !isalnum((unsigned char)s[at + 2]);
+		std::string made = std::string(colour) + " = i.d" + colour[1];
+		if (uses == 1) s.replace(s.find(made, body), made.size(), std::string(colour) + " = 0");
+	}
+#endif
 	return s;
 }

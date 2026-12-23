@@ -7,7 +7,11 @@ struct HostOptions {
 	int width = 0, height = 0;  // 0: the desktop's (ReadOptions)
 	bool widescreen = true;
 	bool fullscreen = true;
+#ifdef __vita__
+	int logic = 60;             // (more is what a fast display is for: four times the work, and the game ran at a fifth of its pace)
+#else
 	int logic = 240;            // ticks of the game's logic a second: 60 as on the Xbox, 120, 240 or 480 (JSRF/Core/TickRate)
+#endif
 	bool freeLook = true;       // the right stick turns the camera about the player (JSRF/Event/PlayerCameraModes)
 	int mouseLook = 1;          // the mouse turns the camera as the right stick does (host/input.cpp; needs freeLook); 0 not
 	int mouseSens = 100;        // its sensitivity, percent

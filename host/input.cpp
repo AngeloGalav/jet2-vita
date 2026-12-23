@@ -154,6 +154,9 @@ static void Keyboard(XPad & pad) {
 // two that is on the keyboard, else the mouse's button. Null while the player is on a pad (whichever was pressed
 // last), or the control has no key.
 extern "C" const char * HostKeyHint(int control) {
+#ifdef __vita__
+	return nullptr;   // (it has no keyboard: the hints are the pad's)
+#endif
 	ReadControls();
 	if (!s_keysLast || control < 0 || control >= pads::CONTROLS) return nullptr;
 	int key = s_keys[control][0] >= 7 || !s_keys[control][1] ? s_keys[control][0] : s_keys[control][1];

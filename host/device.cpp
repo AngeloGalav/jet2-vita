@@ -1,5 +1,8 @@
 // The Xbox D3D8 device, drawn through Vulkan, or Metal on a Mac (gpu.h). The XDK's inline functions keep D3D__RenderState and D3D__TextureState up to date,
 // so the state is read from them when something is drawn.
+#ifdef __vita__
+#include <psp2/kernel/threadmgr.h>
+#endif
 #include <chrono>
 #include "net.h"
 #include "xd3d.h"
@@ -83,6 +86,7 @@ static unsigned s_targetEpoch = 1;
 extern unsigned g_textureEpoch;   // the same of the textures (textures.cpp)
 
 static XHostResource * s_backSurface, * s_frontSurface, * s_depthSurface;
+static bool s_frontAsked;   // the game has had the front buffer (D3DDevice_GetBackBuffer): it is kept from then on
 static XPixelContainer * s_renderTarget, * s_depthStencil;
 static XViewport s_viewport = { 0, 0, 640, 480, 0, 1 };
 static XMatrix s_transforms[TS_MAX];
@@ -555,12 +559,15 @@ constexpr double REFRESH = 59.94;
 // Sleeps on a high resolution timer to within a millisecond, then spins: frames leave on time, which a variable
 // refresh display shows as they come.
 static void WaitUntil(double time) {
-#ifdef __vita__   // (no thread-local storage on the Vita: vita-elf-create cannot relocate it — and its waitable
-	static HANDLE timer = nullptr;   // timers are the plain Sleep's, so there was never one to keep)
+#ifdef __vita__   // (the kernel's own delay is good to some tens of microseconds. Three threads wait here for every
+	for (;;) {     // blank, the music's two and the blank's own, and the last two milliseconds spun by each were a third of a core)
+		double left = time - Seconds();
+		if (left <= 0) return;
+		sceKernelDelayThread(std::max(1u, (unsigned)(left * 1e6)));
+	}
 #else
 	static thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
 	                                                          TIMER_ALL_ACCESS);
-#endif
 	for (;;) {
 		double left = time - Seconds();
 		if (left <= 0) break;
@@ -575,6 +582,7 @@ static void WaitUntil(double time) {
 			YieldProcessor();
 		}
 	}
+#endif
 }
 
 // Vblanks pause while the app is in the background (Android), or CRI's stall check stops the music after 5 s.
@@ -792,6 +800,14 @@ static volatile DWORD s_lastPresent;
 void HostKeepAlive() { s_lastPresent = GetTickCount(); }
 
 static unsigned __stdcall Watchdog(void *) {
+#ifdef __vita__
+	// JSRF_HANGDUMP=s: with no frame for s seconds the game is made to crash, for the dump the console writes then has
+	// every thread as it stood, which nothing else there tells
+	sceKernelChangeThreadPriority(sceKernelGetThreadId(), 66);
+	const char * hang = getenv("JSRF_HANGDUMP");
+	for (const int most = hang ? atoi(hang) : 0; most; Sleep(500))
+		if (GetTickCount() - s_lastPresent > DWORD(most) * 1000) __builtin_trap();
+#endif
 	for (int reports = 0; reports < 3;) {
 		Sleep(1000);
 		if (GetTickCount() - s_lastPresent > 8000) {
@@ -1524,6 +1540,9 @@ static void ShowAtRenderScale() {
 	s_targetEpoch++;
 }
 
+// Where the frames since the last fps line spent their time, in seconds: the draws' calls, and Present's own parts
+static struct { double draws, blank, copy, end, wait, swap; } s_parts;
+
 static void Present() {
 	s_lastPresent = GetTickCount();
 	double & next = s_next;
@@ -1533,17 +1552,23 @@ static void Present() {
 	Target * back = BackTarget();
 	static const bool view = getenv("JSRF_HDRVIEW") && atoi(getenv("JSRF_HDRVIEW"));
 	Screenshot(s_hdr && view ? HdrView(back->texture, back->hostWidth, back->hostHeight) : back->texture);
-	Target * front = ColourTarget(s_frontSurface);
-	if (front->hostWidth == back->hostWidth && front->hostHeight == back->hostHeight) g_gpu->Copy(front->texture, back->texture);
+#ifdef __vita__   // (a pass over the whole picture, for a game that never asks for the front buffer)
+	if (!s_frontAsked) {} else
+#endif
+	if (Target * front = ColourTarget(s_frontSurface); front->hostWidth == back->hostWidth && front->hostHeight == back->hostHeight) g_gpu->Copy(front->texture, back->texture);
 	else ScaledCopy(front->texture, front->hostWidth, front->hostHeight, back->texture, back->hostWidth, back->hostHeight);
+	double copied = Seconds();
 	g_gpu->EndFrame(s_hdr ? HdrPicture(back->texture) : back->texture, s_pictureWidth, s_pictureHeight);
 	ShowAtRenderScale();
+	double ended = Seconds();
 	{   // JSRF_TEST_SLOWDRAW=ms (a test): a machine whose every frame takes that much longer to draw
 		static const char * slow = getenv("JSRF_TEST_SLOWDRAW");
 		if (slow) Sleep(atoi(slow));
 	}
 	if (!s_fast || s_fastTimes > 1) WaitUntil(next);
+	double waited = Seconds();
 	g_gpu->Present();
+	s_parts.copy += copied - now, s_parts.end += ended - copied, s_parts.wait += waited - ended, s_parts.swap += Seconds() - waited;
 	s_hdrShowing = -1;
 	// a frame a tick of the game's logic, at the same pace the Xbox's 59.94 Hz has to 60
 	next += 1.0 / (REFRESH * g_options.logic / 60) * net::Pace() / (s_fast && s_fastTimes > 1 ? s_fastTimes : 1);   // (a network session keeps its machines together)
@@ -1577,7 +1602,11 @@ static void Present() {
 	ApplyDisplaySettings();
 	// a frame that took longer than two refreshes, and what it spent its time on
 	static double lastFrame, lastPresent;
+#ifdef __vita__   // (a frame of two refreshes is an ordinary one there)
+	if (lastFrame && now - lastFrame > 0.25)
+#else
 	if (lastFrame && now - lastFrame > 2.0 / REFRESH)
+#endif
 		HostLog("hitch %.1f ms (game %.1f): %u shaders queued, texture hash %.1f ms, texture create %.1f ms x%u",
 		        (now - lastFrame) * 1000, (now - lastPresent) * 1000, g_spentCount[SPENT_COMPILE],
 		        g_spent[SPENT_HASH] * 1000, g_spent[SPENT_CREATE] * 1000, g_spentCount[SPENT_CREATE]);
@@ -1608,6 +1637,11 @@ static void Present() {
 		HostLog("%.1f fps, work %.2f ms a frame, at most %.2f; a frame %llu draws (%llu kept), %llu vertices, %llu indices; %zu MB kept",
 		        frames / (now - last), work / frames * 1000, worst * 1000, s_stats.draws / frames, s_stats.cached / frames,
 		        s_stats.vertices / frames, s_stats.indices / frames, GeometryKept() >> 20);
+#ifdef __vita__
+		HostLog("   of a frame's ms: %.1f game, %.1f blank, %.1f draws, %.1f copy, %.1f end, %.1f wait, %.1f swap", (work - s_parts.draws - s_parts.blank) / frames * 1000, s_parts.blank / frames * 1000,
+		        s_parts.draws / frames * 1000, s_parts.copy / frames * 1000, s_parts.end / frames * 1000, s_parts.wait / frames * 1000, s_parts.swap / frames * 1000);
+#endif
+		s_parts = {};
 		s_stats = {};
 		work = worst = 0;
 		frames = 0;
@@ -1930,11 +1964,11 @@ void __stdcall D3DDevice_Swap(DWORD flags) {
 void __stdcall D3DDevice_SetVerticalBlankCallback(void(__cdecl * callback)(XVBlankData *)) { s_vblankCallback = callback; }
 
 void __stdcall D3DDevice_BlockUntilVerticalBlank() {
-	double t0 = Seconds();   // (temporary: who blocks eight seconds for a blank?)
+	double from = Seconds();
 	if (!s_fast) WaitUntil((floor(Seconds() * REFRESH) + 1) / REFRESH);
 	WaitInFront();
-	double ms = (Seconds() - t0) * 1000.0;
-	if (ms > 1000) HostLog("blocked %d ms for vertical blank", (int)ms);
+	static const DWORD first = GetCurrentThreadId();   // (the game's thread is the first here; the music's wait too)
+	if (GetCurrentThreadId() == first) s_parts.blank += Seconds() - from;
 }
 
 void __stdcall D3DDevice_GetRasterStatus(XRasterStatus * status) {
@@ -1946,6 +1980,7 @@ void __stdcall D3DDevice_GetRasterStatus(XRasterStatus * status) {
 
 void __stdcall D3DDevice_GetBackBuffer(INT index, DWORD, XHostResource ** out) {
 	XHostResource * surface = index == -1 ? s_frontSurface : s_backSurface;
+	if (index == -1) s_frontAsked = true;
 	D3DResource_AddRef(surface);
 	*out = surface;
 }
@@ -3619,7 +3654,7 @@ static void DrawPlaced(Place place, uint16_t attributes, gpu::Topology topology,
 		s_frameStats.kept += geometry != nullptr;
 		if (!geometry) s_frameStats.streamed += vertexCount;
 		if (r.copyTo) g_gpu->Copy(r.copyTo, r.copyFrom);
-		double start = s_slow ? Seconds() : 0;
+		double start = Seconds();
 		// DEBUG: JSRF_SKIP=a-b leaves out the frame's draws a to b-1 (of those drawn here)
 		static long skipA = -1, skipB = -1;
 		static bool skipRead = (sscanf(getenv("JSRF_SKIP") ? getenv("JSRF_SKIP") : "", "%ld-%ld", &skipA, &skipB), true);
@@ -3631,8 +3666,9 @@ static void DrawPlaced(Place place, uint16_t attributes, gpu::Topology topology,
 		static long only = getenv("JSRF_ONLY") ? atol(getenv("JSRF_ONLY")) : -1;   // DEBUG: that draw of the scene alone
 		if (!(drawIndex >= skipA && drawIndex < skipB) && (only < 0 || drawIndex == only || drawIndex < 3))
 		g_gpu->Submit(d);
+		double end = Seconds();
+		s_parts.draws += end - start;
 		if (s_slow) {
-			double end = Seconds();
 			s_frameStats.draw += end - start;
 			if (!s_frameStats.first) {
 				s_frameStats.first = start;

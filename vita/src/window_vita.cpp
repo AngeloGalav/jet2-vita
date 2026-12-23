@@ -3,6 +3,7 @@
 // about it, mostly fixed ones.
 #include <windows.h>
 
+#include <psp2/kernel/processmgr.h>
 #include <psp2/apputil.h>
 #include <psp2/gxm.h>
 #include <psp2/power.h>
@@ -180,7 +181,12 @@ void HostCreateWindow() {
 	// emulator answers by ignoring it — badly, as it turns out. vitaGL sets it with each render target)
 }
 
-void HostPumpMessages() {}
+// (once a frame. The console dims and sleeps when no button is pressed for a while, a cutscene or a load as much as a
+// game left alone: it is told that this one is awake.)
+void HostPumpMessages() {
+	static unsigned frames;
+	if (frames++ % 64 == 0) sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
+}
 void HostResizeWindow() {}
 
 void HostMonitorSize(int & width, int & height) { width = 960; height = 544; }

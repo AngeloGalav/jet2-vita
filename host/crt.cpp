@@ -128,7 +128,14 @@ static void Unlock(volatile long * lock) { _InterlockedExchange(lock, 0); }
 extern "C" char * g_image;   // posix/memory.cpp
 #define CALLER __builtin_return_address(0)
 static char * Image() { return g_image; }
+#ifdef __vita__   // (a thread spinning keeps every one below its priority from its core, the lock's holder among them)
+extern "C" int sceKernelDelayThread(unsigned microseconds);
+static void Lock(volatile long * lock) {
+	for (int tries = 0; __sync_lock_test_and_set(lock, 1); tries++) if (tries > 100) sceKernelDelayThread(20);
+}
+#else
 static void Lock(volatile long * lock) { while (__sync_lock_test_and_set(lock, 1)) {} }
+#endif
 static void Unlock(volatile long * lock) { __sync_lock_release(lock); }
 #endif
 static const unsigned char TAIL[8] = { 0x4A, 0x65, 0x74, 0x32, 0xE7, 0x1D, 0xB1, 0x0C };

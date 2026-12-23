@@ -940,7 +940,7 @@ DWORD SleepEx(DWORD milliseconds, BOOL alertable) {
 		return result == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION : 0;
 	}
 	if (!milliseconds) {
-		sched_yield();
+		SwitchToThread();
 		return 0;
 	}
 	uint64_t t0 = Nanoseconds();   // (temporary: who sleeps eight seconds?)
@@ -951,7 +951,11 @@ DWORD SleepEx(DWORD milliseconds, BOOL alertable) {
 	return 0;
 }
 void Sleep(DWORD milliseconds) { SleepEx(milliseconds, FALSE); }
+#ifdef __vita__   // (its yield is to threads of the same priority alone; a delay lets any run)
+BOOL SwitchToThread(void) { sceKernelDelayThread(50); return TRUE; }
+#else
 BOOL SwitchToThread(void) { sched_yield(); return TRUE; }
+#endif
 
 // A critical section's lock is made when it is first used: the game has some it never initializes.
 static pthread_mutex_t * LockOf(void ** slot, bool recursive) {
@@ -1136,6 +1140,9 @@ BOOL KernelReadFile(HANDLE handle, void * buffer, DWORD bytes, DWORD * done, OVE
 		SetLastError(ERROR_INVALID_HANDLE);
 		return FALSE;
 	}
+#ifdef __vita__
+	const uint64_t began = Nanoseconds();
+#endif
 	ssize_t total = 0;
 	while ((DWORD)total < bytes) {
 		ssize_t got = size >= 0 ? pread(fd, (char *)buffer + total, bytes - total, (off_t)(base + from + total))
@@ -1150,6 +1157,19 @@ BOOL KernelReadFile(HANDLE handle, void * buffer, DWORD bytes, DWORD * done, OVE
 		total += got;
 	}
 	if (done) *done = (DWORD)total;
+#ifdef __vita__
+	{   // what the card takes, said once a second while it is much
+		static uint64_t since, spent, most;
+		static unsigned reads, kilobytes;
+		uint64_t now = Nanoseconds(), took = now - began;
+		spent += took, reads++, kilobytes += (unsigned)total >> 10;
+		if (took > most) most = took;
+		if (now - since > 1000000000ull) {
+			if (spent > 100000000ull) HostLog("files: %u reads, %u KB in %u ms, the longest %u", reads, kilobytes, (unsigned)(spent / 1000000), (unsigned)(most / 1000000));
+			since = now, spent = most = 0, reads = kilobytes = 0;
+		}
+	}
+#endif
 	if (overlapped) {
 		overlapped->Internal = 0;
 		overlapped->InternalHigh = (ULONG_PTR)total;
@@ -1410,6 +1430,14 @@ HANDLE FindFirstFileW(const wchar_t * pattern, WIN32_FIND_DATAW * data) {
 	while (dirent * entry = readdir(dir)) {
 		if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
 		if (!Matches(mask.c_str(), entry->d_name)) continue;
+#ifdef __vita__
+		// (the folder's listing has it all already. Asked for by name each file is some 8 ms, and the start of the game
+		// lists the whole disc: 26 seconds of a black screen.) The time is only ever compared with itself.
+		const SceDateTime & t = entry->d_stat.st_mtime;
+		listing->entries.push_back({ entry->d_name, SCE_S_ISDIR(entry->d_stat.st_mode) != 0, (uint64_t)entry->d_stat.st_size,
+			(((((t.year - 1970) * 372ll + t.month * 31 + t.day) * 24 + t.hour) * 60 + t.minute) * 60 + t.second) });
+		continue;
+#endif
 		struct stat status;
 		if (stat((folder + "/" + entry->d_name).c_str(), &status)) continue;
 		listing->entries.push_back({ entry->d_name, S_ISDIR(status.st_mode), (uint64_t)status.st_size, status.st_mtime });
@@ -1534,7 +1562,16 @@ int MultiByteToWideChar(UINT, DWORD, const char * text, int count, wchar_t * out
 
 // ---- the rest ------------------------------------------------------------------------------------------------------------
 
+#ifdef __vita__
+void HostLogKept(void);   // host/log.cpp
+void ExitProcess(UINT code) {
+	HostLog("exit %u, from %p", code, __builtin_return_address(0));
+	HostLogKept();
+	_exit((int)code);
+}
+#else
 void ExitProcess(UINT code) { _exit((int)code); }
+#endif
 BOOL TerminateProcess(HANDLE, UINT code) { _exit((int)code); }
 void OutputDebugStringA(const char * text) { fputs(text, stderr); }
 BOOL MessageBeep(UINT) { return TRUE; }

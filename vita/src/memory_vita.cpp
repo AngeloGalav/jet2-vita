@@ -6,6 +6,7 @@
 // the arena wants real pieces of its own, of the 64 KB the blocks are handed out in anyway.
 #include <windows.h>
 #include <psp2/kernel/sysmem.h>
+#include <psp2/kernel/threadmgr.h>
 #include <psp2/io/fcntl.h>
 
 #include <errno.h>
@@ -53,7 +54,9 @@ struct Locked {
 	volatile long * lock;
 	explicit Locked(volatile long * l) : lock(l) {
 		KernelCritical(1);
-		while (__sync_lock_test_and_set(lock, 1)) {}
+		// (spun for a moment only: a thread that spins keeps every one below its priority from its core, and the
+		// lock's holder may be one)
+		for (int tries = 0; __sync_lock_test_and_set(lock, 1); tries++) if (tries > 100) sceKernelDelayThread(20);
 	}
 	~Locked() {
 		__sync_lock_release(lock);
@@ -81,32 +84,6 @@ size_t RunBytes(const void * base) {
 	return (size_t)(end - piece) * PIECE;
 }
 
-// The lowest and the highest address handed out (logged when either goes further, by more than a megabyte)
-static char s_notes[2][96];
-static volatile int s_noted;
-void Note(void * p, size_t bytes) {
-	static volatile unsigned long long lowest = ~0ull, highest = 0;
-	unsigned long long a = (unsigned long long)(uintptr_t)p;
-	bool low = a + (1ull << 20) < lowest, high = a + bytes > highest + (1ull << 20);
-	if (low) lowest = a;
-	if (high) highest = a + bytes;
-	if (low) snprintf(s_notes[0], sizeof s_notes[0], "wide: lowest address handed out 0x%llx (%llu bytes)", a, (unsigned long long)bytes);
-	if (high) snprintf(s_notes[1], sizeof s_notes[1], "wide: highest address handed out 0x%llx (%llu bytes)", a + bytes, (unsigned long long)bytes);
-	if (low || high) s_noted = 1;
-}
-
-static void NoteSay() {
-	if (!s_noted) return;
-	s_noted = 0;
-	for (char * line : s_notes)
-		if (line[0]) {
-			char said[96];
-			memcpy(said, line, sizeof said);
-			line[0] = 0;
-			HostLog("%s", said);
-		}
-}
-
 void * TakePages(size_t bytes) {
 	size_t size = (bytes + PIECE - 1) & ~(PIECE - 1);
 	if (!size || size > (size_t)512 << 20) return nullptr;   // (the Vita's whole memory, generously)
@@ -131,7 +108,6 @@ void * TakePages(size_t bytes) {
 	SetBits(s_first, piece, 1, true);
 	for (uint64_t i = piece; i < piece + size / PIECE; i++) s_block[i] = block;
 	}
-	Note(base, size);   // (said outside the locks: logging may allocate)
 	memset(base, 0, size);   // (the game's pages start as zeros, as a fresh mapping would)
 	return base;
 }
@@ -200,7 +176,6 @@ void Remove(Block * block) {
 static void * HeapTakeLocked(size_t bytes);
 void * HeapTake(size_t bytes) {
 	void * taken = HeapTakeLocked(bytes);
-	NoteSay();   // (the heap's lock let go)
 	return taken;
 }
 

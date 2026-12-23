@@ -27,6 +27,8 @@
 
 #include "host.h"
 
+double HostSeconds();
+
 namespace gpu {
 
 struct gpu::Texture {
@@ -220,6 +222,8 @@ public:
 		else if (d.format == FORMAT_FLOAT16) internal = GL_RGBA16F, format = GL_RGBA, type = GL_HALF_FLOAT;
 		UINT levels = d.generateMips ? 1 : d.levels;
 		UINT faces = d.kind == KIND_CUBE ? 6 : 1;
+		struct Blocks { std::vector<uint8_t> bytes; UINT wide, high; };
+		std::vector<Blocks> blocks;
 		for (UINT face = 0; face < faces; face++)
 			for (UINT level = 0; level < levels; level++) {
 				UINT w = std::max(d.width >> level, 1u), h = std::max(d.height >> level, 1u);
@@ -239,16 +243,40 @@ public:
 					data = packed.data();
 				}
 				UINT texH = h * z;   // a 3D texture is its slices stacked in one tall 2D one
+				// (vitaGL has the graphics chip put the blocks in their places, and for some textures it never does: they stay
+				// zeros, all of them, and most of the HUD was such. The processor does it here, when they are all there.)
+				bool ours = compressed && data && t->target == GL_TEXTURE_2D && !(d.width & (d.width - 1)) && !(d.height * d.depth & (d.height * d.depth - 1));
 				if (compressed)
-					glCompressedTexImage2D(faceTarget, level, internal, w, texH, 0, GLsizei(packed.size()), data);
-				else
+					glCompressedTexImage2D(faceTarget, level, internal, w, texH, 0, GLsizei(packed.size()), ours ? nullptr : data);
+				if (ours) blocks.push_back({ std::move(packed), (w + 3) / 4, (texH + 3) / 4 });
+				if (!compressed)
 					glTexImage2D(faceTarget, level, GLint(internal), GLsizei(w), GLsizei(texH), 0, format, type, data);
 			}
+		if (uint8_t * to = blocks.empty() ? nullptr : (uint8_t *)vglGetTexDataPointer(GL_TEXTURE_2D))
+			for (const Blocks & b : blocks) to = PlaceBlocks(to, b.bytes.data(), b.wide, b.high, blockBytes);
 		if (d.generateMips) glGenerateMipmap(t->target);
 		glBindTexture(t->target, 0);
 		boundTex[0] = ~0u;   // (the next draw binds its own again)
 		if (GLenum error = glGetError()) HostLog("vitaGL: texture %ux%u x%u kind %d format %d had error %04x", d.width, d.height, d.depth, d.kind, d.format, error);
 		return t;
+	}
+
+	// A level's blocks from rows to the chip's order: the bits of the column and the row by turns, the row's first, and
+	// what the longer side has more of above them. Written from the first to the last, as that memory likes. Returns where the next level goes.
+	static uint8_t * PlaceBlocks(uint8_t * to, const uint8_t * from, UINT wide, UINT high, UINT blockBytes) {
+		UINT side = std::min(wide, high), count = wide * high, bits = 0;
+		while (1u << bits < side) bits++;
+		for (UINT i = 0; i < count; i++, to += blockBytes) {
+			UINT x = 0, y = 0;
+			for (UINT bit = 0; bit < bits; bit++) y |= (i >> bit * 2 & 1) << bit, x |= (i >> (bit * 2 + 1) & 1) << bit;
+			UINT more = i >> bits * 2;
+			if (wide > high) x += more << bits; else y += more << bits;
+			const uint32_t * s = (const uint32_t *)(from + size_t(y * wide + x) * blockBytes);
+			uint32_t * d = (uint32_t *)to;
+			d[0] = s[0], d[1] = s[1];
+			if (blockBytes == 16) d[2] = s[2], d[3] = s[3];
+		}
+		return to;
 	}
 
 	void Release(Texture * t) override {
@@ -286,11 +314,14 @@ public:
 	}
 
 	void Copy(Texture * to, Texture * from) override {
+		bool larger = to->width > from->width;
+		if (larger) Clock(0);
 		glBindFramebuffer(GL_FRAMEBUFFER, TargetFbo(to));
 		glViewport(0, 0, GLsizei(to->width), GLsizei(to->height));
 		glDisable(GL_SCISSOR_TEST);   // (the last draw's: the whole picture is copied)
 		DrawQuad(from->tex, to->width == from->width && to->height == from->height ? GL_NEAREST : GL_LINEAR);
 		glEnable(GL_SCISSOR_TEST);
+		if (larger) Clock(1);
 	}
 
 	bool Read(Texture * texture, std::vector<uint8_t> & pixels, UINT & width, UINT & height) override {
@@ -304,10 +335,17 @@ public:
 			FloatToBgra(halfs.data(), width * 16, width, height, pixels);
 			return true;
 		}
+		// (straight from the texture's memory. glReadPixels has the graphics chip copy it, into memory of the game's heap,
+		// which the chip has no access to: on the console it never came back.)
 		pixels.resize(size_t(width) * height * 4);
-		glReadPixels(0, 0, GLsizei(width), GLsizei(height), GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-		for (size_t i = 0; i + 3 < pixels.size(); i += 4)   // GL's RGBA to the BGRA the game reads
-			std::swap(pixels[i], pixels[i + 2]);
+		glBindTexture(GL_TEXTURE_2D, texture->tex);
+		boundTex[0] = ~0u;
+		const uint8_t * from = (const uint8_t *)vglGetTexDataPointer(GL_TEXTURE_2D);
+		if (!from) return false;
+		for (UINT y = 0; y < height; y++) memcpy(&pixels[size_t(y) * width * 4], from + size_t(y) * ((width + 7) & ~7u) * 4, width * 4);
+		if (sceGxmTextureGetFormat(vglGetGxmTexture(GL_TEXTURE_2D)) != SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ARGB)
+			for (size_t i = 0; i + 3 < pixels.size(); i += 4)   // RGBA to the BGRA the game reads
+				std::swap(pixels[i], pixels[i + 2]);
 		return true;
 	}
 
@@ -512,6 +550,7 @@ public:
 	}
 
 	void EndFrame(Texture * back, UINT pictureWidth, UINT pictureHeight) override {
+		Clock(2);
 		stateKnown = false;
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 		glViewport(0, 0, 960, 544);
@@ -533,8 +572,27 @@ public:
 		glEnable(GL_SCISSOR_TEST);
 	}
 
-	void Present() override { vglSwapBuffers(vsync ? GL_TRUE : GL_FALSE); }
-	void SetVSync(bool on) override { vsync = on; }
+	// JSRF_GPUTIME=1 (a test): how long the graphics chip is at each part of a frame after the last of it was given to
+	// it: the scene before its enlarging, the enlarging, what is drawn over it, and the picture put on the screen
+	void Clock(int part) {
+		static const bool timed = getenv("JSRF_GPUTIME") && atoi(getenv("JSRF_GPUTIME"));
+		if (!timed) return;
+		static double spent[4];
+		static int count;
+		double from = HostSeconds();
+		glFinish();
+		spent[part] += HostSeconds() - from;
+		if (part == 3 && ++count == 60) {
+			HostLog("   the graphics chip, ms a frame: scene %.1f, enlarging %.1f, over it %.1f, to the screen %.1f", spent[0] / 60 * 1000, spent[1] / 60 * 1000, spent[2] / 60 * 1000, spent[3] / 60 * 1000);
+			memset(spent, 0, sizeof spent), count = 0;
+		}
+	}
+
+	void Present() override {
+		Clock(3);
+		vglSwapBuffers(GL_FALSE);   // (what it asks is whether a dialog of the system's is up, not whether to wait for a blank)
+	}
+	void SetVSync(bool on) override { vglWaitVblankStart(on ? GL_TRUE : GL_FALSE); }   // (vitaGL's own setting is on)
 	void Resize(UINT, UINT) override {}
 	UINT Samples(UINT) override { return 1; }
 
@@ -548,7 +606,6 @@ private:
 	GLuint boundTex[4] = { 0, 0, 0, 0 };
 	char boundSampler[4][sizeof(Sampler)];
 	int enabled = 0;
-	bool vsync = true;
 	GLuint dynVbo = 0, dynIbo = 0;
 	std::vector<float> lastVertex, lastPixel;
 	bool haveConstants = false;
@@ -670,7 +727,7 @@ private:
 	// The programs, compiled, are kept in shaders\, as the other renderers' are: Sony's compiler takes a second or more
 	// for each, half a minute for the title's. In front of each its length, so that one half written is not used.
 	static std::wstring ProgramPath(const Shader * vs, const Shader * ps) {
-		return ShaderCachePath(vs->text + "\n----\n" + ps->text, "vitagl", 1);
+		return ShaderCachePath(vs->text + "\n----\n" + ps->text, "vitagl", 2);
 	}
 	static const DWORD PROGRAM_MARK = 0x31504756;   // "VGP1"
 
@@ -704,15 +761,46 @@ private:
 		CloseHandle(file);
 	}
 
+	// What the vertex shader sends and this pixel shader does not read is not sent: every vertex's is written to memory
+	// and read back for every triangle, and most draws read one of the four coordinates. The vertex shader keeps it as
+	// a variable of its own, which the compiler then finds unused with all that makes it.
+	static void Trim(std::string & vertex, std::string & pixel) {
+		for (size_t at = 0; (at = pixel.find("varying ", at)) != std::string::npos;) {
+			size_t end = pixel.find(";\n", at), name = pixel.rfind(' ', end) + 1;
+			std::string line = pixel.substr(at, end + 2 - at), what = pixel.substr(name, end - name);
+			bool read = false;
+			for (size_t use = end; !read && (use = pixel.find(what, use)) != std::string::npos; use += what.size())
+				read = !isalnum((unsigned char)pixel[use + what.size()]) && pixel[use + what.size()] != '_';
+			size_t sent = vertex.find(line), body = vertex.find("void main() {");
+			if (read || sent == std::string::npos || body == std::string::npos) { at = end; continue; }
+			pixel.erase(at, line.size());
+			vertex.insert(body + 13, "\n\t" + line.substr(8, line.size() - 9));
+			vertex.erase(sent, line.size());
+		}
+	}
+
 	Linked * LinkFor(Shader * vs, Shader * ps) {
 		auto key = std::make_pair(vs->shader, ps->shader);
 		auto it = linked.find(key);
 		if (it != linked.end()) return it->second;
 		GLuint prog = glCreateProgram();
 		if (!LoadProgram(prog, vs, ps)) {
-			glAttachShader(prog, vs->shader);
-			glAttachShader(prog, ps->shader);
+			std::string vertex = vs->text, pixel = ps->text;
+			Trim(vertex, pixel);
+			// (the colours in halves, which the pixel processor works on two at a time; the coordinates stay whole)
+			size_t body = pixel.find("void main() {");
+			for (size_t at = body; body != std::string::npos && (at = pixel.find("\tvec4 ", at)) != std::string::npos; at += 6) pixel.replace(at + 1, 4, "half4");
+			static int shown;
+			if (getenv("JSRF_SHADERS") && shown++ < 6) HostLog("---- vertex\n%s\n---- pixel\n%s", vertex.c_str(), pixel.c_str());
+			GLuint both[2] = { glCreateShader(GL_VERTEX_SHADER), glCreateShader(GL_FRAGMENT_SHADER) };
+			const char * texts[2] = { vertex.c_str(), pixel.c_str() };
+			for (int i = 0; i < 2; i++) {
+				glShaderSource(both[i], 1, &texts[i], nullptr);
+				glCompileShader(both[i]);
+				glAttachShader(prog, both[i]);
+			}
 			glLinkProgram(prog);
+			for (GLuint made : both) glDeleteShader(made);
 			SaveProgram(prog, vs, ps);
 		}
 		GLint ok = 0;
