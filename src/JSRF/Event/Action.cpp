@@ -21,10 +21,17 @@ source order is not unique, only its result is checked.
 // port: the action being drawn, for widescreen's HUD (src/JSRF/Event/HostGlue.cpp, host/device.cpp): set around
 // each action's draw list, and given back when it returns, so a parent drawing after its children is its own again
 CActBase * g_hostDrawAction;
+#ifdef __ARM_ARCH_7A__   // (the Vita)
+extern "C" void HostProfileEnter(void * object, int draw);   // vita/src/prof_vita.cpp
+extern "C" void HostProfileLeave(void);
+#else
+#define HostProfileEnter(object, draw)
+#define HostProfileLeave()
+#endif
 struct HostDrawScope {
 	CActBase * previous;
-	HostDrawScope(CActBase * action) : previous(g_hostDrawAction) { g_hostDrawAction = action; }
-	~HostDrawScope() { g_hostDrawAction = previous; }
+	HostDrawScope(CActBase * action) : previous(g_hostDrawAction) { g_hostDrawAction = action; HostProfileEnter(action, 1); }
+	~HostDrawScope() { HostProfileLeave(); g_hostDrawAction = previous; }
 };
 
 // Address: 0x00012100

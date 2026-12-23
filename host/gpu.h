@@ -85,6 +85,7 @@ struct Draw {
 	UINT stride, vertexCount;
 	const uint32_t * indices;
 	UINT indexCount;
+	bool later = false;   // may wait until the frame's solid draws are drawn (Vita: device.cpp's Prepare; the others draw it at once)
 };
 
 enum Stage { STAGE_VERTEX, STAGE_PIXEL };

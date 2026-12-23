@@ -470,6 +470,7 @@ struct CacheEntry {
 	uint32_t sample = 0;    // what was in some places of it when it was last hashed, and
 	uint8_t same = 0;       // the times running that found it the same (where writes are not watched)
 	bool hd = false;        // drawn from a replacement in the hd folder
+	bool solid = false;     // every texel is opaque (known on the Vita only)
 	int skin = -1;          // character texture id (host/skins.cpp), or -1
 	unsigned checked = 0;
 	unsigned used = 0;
@@ -499,6 +500,24 @@ void HostTextureTouched(size_t data) {
 		if (key.data == data) entry.checked = 0, entry.written = ~0u, entry.same = 0;   // hashed again, written or not
 }
 
+#ifdef __vita__
+// Whether nothing of these pixels (BGRA) or blocks lets anything through
+static bool AllOpaque(DWORD format, const void * data, size_t bytes) {
+	const uint32_t * p = (const uint32_t *)data;
+	if (format == 0x0C) {   // (the fourth choice of a block whose first colour is not the larger is nothing)
+		for (size_t i = 0; i + 1 < bytes / 4; i += 2)
+			if ((p[i] & 0xFFFF) <= p[i] >> 16 && p[i + 1] & p[i + 1] >> 1 & 0x55555555) return false;
+	} else if (format == 0x0E) {
+		for (size_t i = 0; i + 3 < bytes / 4; i += 4) if (p[i] != ~0u || p[i + 1] != ~0u) return false;
+	} else if (format == 0x0F) {
+		return false;
+	} else {
+		for (size_t i = 0; i < bytes / 4; i++) if (p[i] >> 24 != 255) return false;
+	}
+	return true;
+}
+#endif
+
 static bool Create(const XTextureInfo & info, const uint8_t * data, CacheEntry & entry) {
 	UINT faces = info.cube ? 6 : 1;
 	bool compressed = XIsCompressed(info.format);
@@ -520,13 +539,23 @@ static bool Create(const XTextureInfo & info, const uint8_t * data, CacheEntry &
 	UINT possible = 1;
 	while (largest >> possible) possible++;
 	if (levels > possible) levels = possible;
-	desc.levels = levels;
+	UINT skip = 0;   // the largest levels left out
+#ifdef __vita__
+	// JSRF_TEXSMALL=1: without the largest level of the world's big textures, three quarters of their memory. (Not as a
+	// rule: to the chip's time it makes no difference, measured on the garage's street.)
+	static const bool small = getenv("JSRF_TEXSMALL") && atoi(getenv("JSRF_TEXSMALL"));
+	if (small && desc.kind == gpu::KIND_2D && !info.linear && levels > 2 && std::min(info.width, info.height) >= 256 && largest >= 512) {
+		skip = 1;
+		desc.width >>= 1, desc.height >>= 1;
+	}
+#endif
+	desc.levels = levels - skip;
 	std::vector<std::vector<uint8_t>> storage;
 	std::vector<gpu::SubData> initial;
 	storage.reserve(faces * levels);
 	UINT bytes = XBitsPerPixel(info.format) / 8;
 	for (UINT face = 0; face < faces; face++) {
-		for (UINT level = 0; level < levels; level++) {
+		for (UINT level = skip; level < levels; level++) {
 			const uint8_t * source = data + XLevelOffset(info, face, level);
 			UINT width = Max1(info.width >> level), height = Max1(info.height >> level);
 			UINT depth = info.volume ? Max1(info.depth >> level) : 1;
@@ -555,6 +584,11 @@ static bool Create(const XTextureInfo & info, const uint8_t * data, CacheEntry &
 			initial.push_back(sub);
 		}
 	}
+#ifdef __vita__
+	entry.solid = desc.kind == gpu::KIND_2D;
+	for (UINT level = 0; level < desc.levels && entry.solid; level++)
+		entry.solid = AllOpaque(info.format, initial[level].data, initial[level].slicePitch);
+#endif
 	entry.texture = g_gpu->CreateTexture(desc, initial.data());
 	if (!entry.texture) HostLog("texture %ux%u format %02lx failed", info.width, info.height, info.format);
 	return entry.texture != nullptr;
@@ -621,6 +655,7 @@ bool HostGetTexture(const XPixelContainer * texture, HostTexture & out) {
 	out.scaleV = info.linear ? 1.0f / info.height : 1.0f;
 	out.dimension = info.cube ? 6 : info.volume ? 3 : 2;
 	out.hd = entry.hd;
+	out.solid = entry.solid && !entry.hd && entry.skin < 0;
 	if (entry.skin >= 0)
 		if (gpu::Texture * skin = HostSkinTexture(entry.skin)) out.texture = skin, out.hd = true;
 	return true;

@@ -567,10 +567,18 @@ std::string Format(const char * format) {
 	return out;
 }
 
+#ifdef __vita__
+}
+void HostProfileThread(void * entry);   // vita/src/prof_vita.cpp
+namespace {
+#endif
 void * ThreadMain(void * data) {
 	Thread * self = (Thread *)data;
 	t_self = self;
 	if (self->suspended > 0) Park(self);   // created suspended
+#ifdef __vita__
+	HostProfileThread((void *)self->routine);
+#endif
 	DWORD code = self->routine(self->parameter);
 	ExitThread(code);
 	return nullptr;

@@ -25,7 +25,7 @@ struct HostOptions {
 #ifdef __vita__   // (what its graphics chip can bear: the game's own settings and jsrf.ini change them)
 	int anisotropy = 1;
 	int msaa = 1;
-	int renderScale = 50;
+	int renderScale = 100;
 #else
 	int anisotropy = 16;        // anisotropic filtering of every smoothed texture: 1 (off, as on the Xbox), 2, 4, 8 or 16
 	int msaa = 4;               // anti-aliasing: the samples of a pixel, 1 (none, as on the Xbox), 2, 4 or 8 (MSAA)

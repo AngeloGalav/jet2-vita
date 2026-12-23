@@ -157,6 +157,7 @@ static void ReadOptions() {
 	g_options.objectDistance = std::clamp(g_options.objectDistance, 500, 10000);
 	g_options.anisotropy = std::clamp(g_options.anisotropy, 1, 16);
 	g_options.msaa = g_options.msaa >= 8 ? 8 : g_options.msaa >= 4 ? 4 : g_options.msaa >= 2 ? 2 : 1;
+	if (getenv("JSRF_SCALE")) g_options.renderScale = atoi(getenv("JSRF_SCALE"));   // (a test)
 	g_options.renderScale = std::clamp(g_options.renderScale, 50, 400);
 	if (g_options.renderScale > 100) g_options.renderScale -= g_options.renderScale % 100;   // (150 of an older jsrf.ini is 100)
 	if (g_options.language > 5) g_options.language = -1;

@@ -28,6 +28,9 @@
 #include "host.h"
 
 double HostSeconds();
+extern "C" SceGxmContext * gxm_context;   // vitaGL's
+void HostProfileFrame();
+extern "C" int HostCurrentDrawAction(void ** vtable);   // src/JSRF/Event/HostGlue.cpp
 
 namespace gpu {
 
@@ -281,6 +284,7 @@ public:
 
 	void Release(Texture * t) override {
 		if (!t) return;
+		if (waits) DrawWaiting();
 		if (t->fbo) {
 			glDeleteFramebuffers(1, &t->fbo);
 		}
@@ -293,6 +297,7 @@ public:
 	}
 
 	void ClearColour(Texture * target, const float rgba[4], const RECT * rects, UINT count) override {
+		if (waits) DrawWaiting();
 		if (!target->tex) return;
 		stateKnown = false;
 		glBindFramebuffer(GL_FRAMEBUFFER, TargetFbo(target));
@@ -309,11 +314,13 @@ public:
 	}
 
 	void ClearDepth(Texture * target, bool depth, bool stencil, float z, uint8_t s) override {
+		if (waits) DrawWaiting();
 		if (depth) target->depthClears++, target->clearZ = z;
 		if (stencil) target->stencilClears++, target->clearStencil = s;
 	}
 
 	void Copy(Texture * to, Texture * from) override {
+		if (waits) DrawWaiting();
 		bool larger = to->width > from->width;
 		if (larger) Clock(0);
 		glBindFramebuffer(GL_FRAMEBUFFER, TargetFbo(to));
@@ -427,6 +434,7 @@ public:
 
 	void Release(Geometry * g) override {
 		if (!g) return;
+		if (waits) DrawWaiting();
 		if (g->vbo == boundVbo) boundVbo = 0;
 		if (g->ibo == boundIbo) boundIbo = 0;
 		if (g->vbo) glDeleteBuffers(1, &g->vbo);
@@ -436,7 +444,32 @@ public:
 
 	// ---- drawing ----------------------------------------------------------------------------------------------
 
+	// The draws that wait (Draw::later), with their constants, which are the next draw's by the time they are drawn
+	struct Waiting { Draw draw; std::vector<uint8_t> vertex, pixel; };
+	std::vector<Waiting> waiting;
+	size_t waits = 0;
+	void DrawWaiting() {
+		size_t count = waits;
+		waits = 0;
+		for (size_t i = 0; i < count; i++) DrawNow(waiting[i].draw);
+	}
+
 	void Submit(const Draw & r) override {
+		if (r.later && r.geometry && waits < 16) {
+			if (waiting.size() <= waits) waiting.emplace_back();
+			Waiting & w = waiting[waits++];
+			w.draw = r;
+			w.vertex.assign((const uint8_t *)r.vertexConstants, (const uint8_t *)r.vertexConstants + r.vertexConstantBytes);
+			w.pixel.assign((const uint8_t *)r.pixelConstants, (const uint8_t *)r.pixelConstants + r.pixelConstantBytes);
+			w.draw.vertexConstants = w.vertex.data();
+			w.draw.pixelConstants = w.pixel.data();
+			return;
+		}
+		if (waits && (r.state.blendEnable || r.colour != waiting[0].draw.colour)) DrawWaiting();
+		DrawNow(r);
+	}
+
+	void DrawNow(const Draw & r) {
 		if (!r.colour || !r.vertexShader || !r.pixelShader) return;
 		RECT s = r.scissor;
 		s.left = std::max(s.left, LONG(0));
@@ -445,6 +478,25 @@ public:
 		s.bottom = std::min(s.bottom, (LONG)r.colour->height);
 		UINT indexCount = r.geometry ? r.geometry->indexCount : r.indexCount;
 		if (s.right <= s.left || s.bottom <= s.top || !indexCount) return;
+		if (kind) {   // JSRF_KINDS=1 (Clock)
+			const State & k = r.state;
+			bool textured = r.textures[0] && r.textures[0]->tex;
+			if ((kind == 1 && !textured) || (kind == 2 && k.stencilEnable) || (kind == 3 && k.blendEnable) ||
+			    (kind == 4 && !k.blendEnable) || (kind == 5 && !r.geometry) || kind == 6) return;
+		}
+		if (costing) {   // JSRF_DRAWCOST=1 (Cost)
+			int index = drawnNow++;
+			if (index >= drawLimit) return;
+			if (index == drawLimit - 1) {
+				void * vtable = nullptr;
+				HostCurrentDrawAction(&vtable);
+				Texture * t0 = r.textures[0], * t1 = r.textures[1];
+				snprintf(lastDraw, sizeof lastDraw, "%08x %u indices %u vertices%s%s%s%s tex %ux%u f%d + %ux%u f%d ps %u", (unsigned)(uintptr_t)vtable, indexCount,
+				         r.geometry ? r.geometry->vertexCount : r.vertexCount, r.state.blendEnable ? " blended" : "", r.state.stencilEnable ? " stencil" : "",
+				         r.state.writeMask ? "" : " colourless", r.geometry ? "" : " streamed", t0 ? t0->width : 0, t0 ? t0->height : 0, t0 ? t0->format : 0,
+				         t1 ? t1->width : 0, t1 ? t1->height : 0, t1 ? t1->format : 0, r.pixelShader->shader);
+			}
+		}
 		Linked * l = LinkFor(r.vertexShader, r.pixelShader);
 		if (!l) return;
 		if (l->program != boundProgram) {
@@ -544,13 +596,19 @@ public:
 		enabled = want;
 
 		Said("before a draw");
+		// (a draw of no colour is one of depth and stencil alone: the chip is told so. With a pixel shader that writes
+		// nothing it is taken for a solid surface, and hides whatever it is in front of.)
+		if (!r.state.writeMask) sceGxmSetFrontFragmentProgramEnable(gxm_context, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
 		glDrawElements(topologies[r.state.topology], GLint(indexCount),
 		               r.geometry ? r.geometry->indexType : GL_UNSIGNED_INT, nullptr);
+		if (!r.state.writeMask) sceGxmSetFrontFragmentProgramEnable(gxm_context, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
 		Said("at a draw");
 	}
 
 	void EndFrame(Texture * back, UINT pictureWidth, UINT pictureHeight) override {
+		if (waits) DrawWaiting();
 		Clock(2);
+		Cost();
 		stateKnown = false;
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 		glViewport(0, 0, 960, 544);
@@ -574,6 +632,31 @@ public:
 
 	// JSRF_GPUTIME=1 (a test): how long the graphics chip is at each part of a frame after the last of it was given to
 	// it: the scene before its enlarging, the enlarging, what is drawn over it, and the picture put on the screen
+	// JSRF_DRAWCOST=seconds (a test): from then on what each draw of the frame costs the graphics chip: the frame is
+	// drawn up to its first draw, its second and so on, a few times each, and what each adds is said, with whose it is
+	bool costing = false;
+	int drawnNow = 0, drawLimit = 0;
+	char lastDraw[200] = "";
+	void Cost() {
+		static const double start = getenv("JSRF_DRAWCOST") ? atof(getenv("JSRF_DRAWCOST")) : 0;
+		if (start <= 0 || (!costing && HostSeconds() < start) || costed) return;
+		static double least = 1, before = 0;
+		static int times;
+		if (!costing) { costing = true, drawLimit = 0, drawnNow = 0; return; }
+		double from = HostSeconds();
+		glFinish();
+		least = std::min(least, HostSeconds() - from);
+		int drawn = drawnNow;
+		drawnNow = 0;
+		if (++times < 4) return;
+		if (!drawLimit) HostLog("cost: HostProfileFrame() is at %08x", (unsigned)(uintptr_t)&HostProfileFrame & ~1u);
+		HostLog("cost: %d %.3f ms (%.2f so far) %s", drawLimit, (least - before) * 1000, least * 1000, drawLimit ? lastDraw : "nothing drawn");
+		before = least, least = 1, times = 0;
+		if (++drawLimit > drawn) costing = false, costed = true, HostLog("cost: that is all of them");
+	}
+	bool costed = false;
+
+	int kind = 0;
 	void Clock(int part) {
 		static const bool timed = getenv("JSRF_GPUTIME") && atoi(getenv("JSRF_GPUTIME"));
 		if (!timed) return;
@@ -582,8 +665,12 @@ public:
 		double from = HostSeconds();
 		glFinish();
 		spent[part] += HostSeconds() - from;
-		if (part == 3 && ++count == 60) {
-			HostLog("   the graphics chip, ms a frame: scene %.1f, enlarging %.1f, over it %.1f, to the screen %.1f", spent[0] / 60 * 1000, spent[1] / 60 * 1000, spent[2] / 60 * 1000, spent[3] / 60 * 1000);
+		if (part == 3 && ++count == 40) {
+			HostLog("   the graphics chip, ms a frame: scene %.1f, enlarging %.1f, over it %.1f, to the screen %.1f", spent[0] / 40 * 1000, spent[1] / 40 * 1000, spent[2] / 40 * 1000, spent[3] / 40 * 1000);
+			static const char * const kinds[] = { "all", "all but the untextured", "all but the stencil's", "all but the blended", "all but the solid", "all but the streamed", "none" };
+			HostLog("   (drawn: %s)", kinds[kind]);
+			static const bool each = getenv("JSRF_KINDS") != nullptr;   // each kind of draw left out in turn, to see what it costs
+			if (each) kind = (kind + 1) % 7;
 			memset(spent, 0, sizeof spent), count = 0;
 		}
 	}

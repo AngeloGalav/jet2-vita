@@ -130,8 +130,19 @@ void TickRateInputRead() {
 	}
 }
 
+#ifdef __ARM_ARCH_7A__   // (the Vita)
+extern "C" void HostProfileEnter(void * object, int draw);   // vita/src/prof_vita.cpp
+extern "C" void HostProfileLeave(void);
+#define PROFILE_ENTER(object) HostProfileEnter((void *)object, 0)
+#define PROFILE_LEAVE() HostProfileLeave()
+#else
+#define PROFILE_ENTER(object)
+#define PROFILE_LEAVE()
+#endif
+
 BOOL TickRateEnter(const CActBase * lpAct) {
 	if (Converted(lpAct)) {
+		PROFILE_ENTER(lpAct);
 		g_step = g_colliderStep = g_tickStep;
 		g_frame = g_tick60;
 		return TRUE;
@@ -139,6 +150,7 @@ BOOL TickRateEnter(const CActBase * lpAct) {
 	g_step = g_colliderStep = 1.0f;
 	g_frame = TRUE;
 	if (!g_tick60) return FALSE;
+	PROFILE_ENTER(lpAct);
 	if (g_tickRate != 60) {
 		for (UINT i = 0; i < 4; i++) {
 			s_tickPressed[i] = g_inputs[i].pressedButtonMask;
@@ -154,6 +166,7 @@ BOOL TickRateEnter(const CActBase * lpAct) {
 }
 
 void TickRateLeave() {
+	PROFILE_LEAVE();
 	g_step = g_colliderStep = 1.0f;   // outside the actions (the managers' work on a 60 Hz frame)
 	g_frame = TRUE;
 	if (!s_entered) return;

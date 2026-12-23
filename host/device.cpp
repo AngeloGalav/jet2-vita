@@ -546,7 +546,7 @@ double g_spent[SPENT_KINDS];
 unsigned g_spentCount[SPENT_KINDS];
 // what the frames since the last fps line drew: draws, their vertices and indices, and the draws whose geometry came
 // from the cache (see the geometry cache)
-static struct { unsigned long long draws, vertices, indices, cached; } s_stats;
+static struct { unsigned long long draws, vertices, indices, cached, solid; } s_stats;
 // JSRF_SLOW=ms: a line in the log for every frame whose work took longer, with what it did: its draws, those from
 // kept geometry, the geometry newly kept, and the time in the draws themselves and in looking at what may be kept
 static const double s_slow = getenv("JSRF_SLOW") ? atof(getenv("JSRF_SLOW")) / 1000 : 0;
@@ -1543,8 +1543,14 @@ static void ShowAtRenderScale() {
 // Where the frames since the last fps line spent their time, in seconds: the draws' calls, and Present's own parts
 static struct { double draws, blank, copy, end, wait, swap; } s_parts;
 
+#ifdef __vita__
+void HostProfileFrame();   // vita/src/prof_vita.cpp
+#endif
+static DWORD s_presenter;   // the thread that presents
+
 static void Present() {
 	s_lastPresent = GetTickCount();
+	s_presenter = GetCurrentThreadId();
 	double & next = s_next;
 	double now = Seconds();
 	if (next < now - 0.1) next = now;
@@ -1581,6 +1587,9 @@ static void Present() {
 			callback(&data);
 		}
 	}
+#ifdef __vita__
+	HostProfileFrame();
+#endif
 	HostTextureFrame();
 	HostWatchFrame();
 	GeometryFrame();
@@ -1638,7 +1647,7 @@ static void Present() {
 		        frames / (now - last), work / frames * 1000, worst * 1000, s_stats.draws / frames, s_stats.cached / frames,
 		        s_stats.vertices / frames, s_stats.indices / frames, GeometryKept() >> 20);
 #ifdef __vita__
-		HostLog("   of a frame's ms: %.1f game, %.1f blank, %.1f draws, %.1f copy, %.1f end, %.1f wait, %.1f swap", (work - s_parts.draws - s_parts.blank) / frames * 1000, s_parts.blank / frames * 1000,
+		HostLog("   of a frame's ms: %llu draws solid, %.1f game, %.1f blank, %.1f draws, %.1f copy, %.1f end, %.1f wait, %.1f swap", s_stats.solid / frames, (work - s_parts.draws - s_parts.blank) / frames * 1000, s_parts.blank / frames * 1000,
 		        s_parts.draws / frames * 1000, s_parts.copy / frames * 1000, s_parts.end / frames * 1000, s_parts.wait / frames * 1000, s_parts.swap / frames * 1000);
 #endif
 		s_parts = {};
@@ -1967,8 +1976,8 @@ void __stdcall D3DDevice_BlockUntilVerticalBlank() {
 	double from = Seconds();
 	if (!s_fast) WaitUntil((floor(Seconds() * REFRESH) + 1) / REFRESH);
 	WaitInFront();
-	static const DWORD first = GetCurrentThreadId();   // (the game's thread is the first here; the music's wait too)
-	if (GetCurrentThreadId() == first) s_parts.blank += Seconds() - from;
+	if (GetCurrentThreadId() == s_presenter)   // (the music's two wait for blanks as well)
+		 s_parts.blank += Seconds() - from;
 }
 
 void __stdcall D3DDevice_GetRasterStatus(XRasterStatus * status) {
@@ -2986,6 +2995,55 @@ static void NextScene() {
 	s_scaleScene = false;
 }
 
+#ifdef __vita__
+// The game draws all but everything blended by its alpha and tested for it, the walls with the glass. On a chip that
+// finds what is hidden before it is coloured that is dear: of a draw that blends or leaves pixels out it colours
+// every one, whatever comes to lie in front. So a draw whose alpha is one all over (its texture's, its vertices', the
+// constants') is drawn as what it is, a solid one: to blend it, or test it, changes nothing.
+static bool s_geometryNow;   // the draw at hand is of kept geometry
+static float s_colourLeast;   // the least alpha of the vertices' colours of the draw at hand
+
+// The least alpha a pixel of the draw may have, as far as it is known (0 where it is not)
+static float LeastAlpha(const uint32_t * key, const uint32_t fixed[4], bool transformed, uint16_t attributes, const bool textures[4]) {
+	const DWORD * rs = D3D__RenderState;
+	if (key[0]) return 0;   // (combiners)
+	float diffuse = attributes & 8 ? s_colourLeast : s_vertexData[3][3];
+	if (!transformed && fixed[0] & FIXED_LIGHTING) {
+		int source = fixed[0] & FIXED_COLORVERTEX ? fixed[3] & 3 : 0;
+		if (source == 2) return 0;
+		if (source != 1 || !(attributes & 8)) diffuse = s_material.Diffuse[3];
+	}
+	diffuse = std::clamp(diffuse, 0.0f, 1.0f);
+	float current = diffuse;
+	for (int stage = 0; stage < 4; stage++) {
+		const uint32_t * k = key + 8 + 9 * stage;
+		if (key[4 + stage] & 0xFF && !textures[stage] && key[4 + stage] & 0x100) return 0;   // (its holes are left out)
+		if (!k[0]) break;
+		if ((k[8] & 0xF) == 5) return 0;
+		if (k[4] <= 1) continue;
+		auto least = [&](uint32_t argument) -> float {
+			if (argument & 0x10) return 0;
+			switch (argument & 0xF) {
+			case 0: return diffuse;
+			case 1: return current;
+			case 2: return key[4 + stage] & 0xFF && textures[stage] ? 1 : 0;
+			case 3: return (rs[RS_TEXTUREFACTOR] >> 24) / 255.0f;
+			default: return 0;
+			}
+		};
+		// (a stage that reads the texture it has not got leaves the colour as it was: shaders.cpp's readsMissing)
+		if (!(key[4 + stage] & 0xFF) && ((k[4] != 3 && (k[6] & 0xF) == 2) || (k[4] != 2 && (k[7] & 0xF) == 2))) continue;
+		switch (k[4]) {
+		case 2: current = least(k[6]); break;
+		case 3: current = least(k[7]); break;
+		case 4: current = least(k[6]) * least(k[7]); break;
+		default: return 0;
+		}
+	}
+	return current;
+}
+#endif
+
 static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 	const DWORD * rs = D3D__RenderState;
 	Bound b = CurrentTargets();
@@ -2994,7 +3052,7 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 	gpu::Texture * views[4] = {};
 	int dimensions[4] = {};
 	float scales[4][2] = { { 1, 1 }, { 1, 1 }, { 1, 1 }, { 1, 1 } };
-	bool smooth[4] = {}, hd[4] = {};
+	bool smooth[4] = {}, hd[4] = {}, opaque[4] = {};
 	float blur[4][2] = {};   // the blur's step on the texture, 0 for none (textureScale.zw in the pixel shader)
 	for (int i = 0; i < 4; i++) {
 		XPixelContainer * t = s_textures[i];
@@ -3059,6 +3117,7 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 			scales[i][0] = memo.host.scaleU;
 			scales[i][1] = memo.host.scaleV;
 			hd[i] = memo.host.hd;
+			opaque[i] = memo.host.solid;
 		}
 	}
 	gpu::Draw & d = r.draw;
@@ -3205,6 +3264,32 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 
 	uint32_t pixelKey[PIXEL_KEY_SIZE];
 	MakePixelKey(pixelKey, s_pixelShader != nullptr, dimensions);
+#ifdef __vita__
+	// (the shadows' volumes, which only count in the stencil: they are blended so that none of their colour is left,
+	// and coloured all the same, all over the screen, several deep, they were two thirds of the chip's frame. No colour is made
+	// of them, and the alpha they are tested by is that of their vertices, never zero.)
+	bool unseen = rs[RS_ALPHABLENDENABLE] && rs[RS_SRCBLEND] == 0 && rs[RS_DESTBLEND] == 1 && rs[RS_BLENDOP] == 0x8006 &&
+	              rs[RS_STENCILENABLE] && !views[0] && !views[1] && !views[2] && !views[3];
+	if (unseen) memset(pixelKey, 0, sizeof pixelKey);
+	float alpha = unseen || programmed ? 0 : LeastAlpha(pixelKey, fixed, transformed, attributes, opaque) * 255;
+	float reference = (float)(rs[RS_ALPHAREF] & 255);
+	// (a test every pixel passes is left out, blended or not: it keeps the chip from what it could tell before colouring)
+	if (pixelKey[1] == 8 || (pixelKey[1] == 5 && alpha >= reference + 0.51f) || (pixelKey[1] == 7 && alpha >= reference - 0.49f)) pixelKey[1] = 0;
+	for (int i = 0; i < 4; i++) if (opaque[i]) pixelKey[4 + i] &= ~0x100u;
+	bool plain = rs[RS_SRCBLEND] == 0x302 && rs[RS_DESTBLEND] == 0x303 && rs[RS_BLENDOP] == 0x8006;
+	bool solid = !unseen && !pixelKey[1] && !rs[RS_ALPHABLENDENABLE];
+	if (!solid && !pixelKey[1] && plain && alpha >= 254.9f) solid = true;
+	s_stats.solid += solid;
+	// The sky's layers are blended and come first, and then most of a street is drawn over them. They are kept back
+	// (gpu_vita.cpp) until something else is blended, and what is hidden of them by then is not drawn at all.
+	static unsigned sceneOf;
+	static bool begun;   // something of the world has been drawn in this frame
+	if (sceneOf != s_swapCount) sceneOf = s_swapCount, begun = false;
+	bool layer = !begun && !solid && !unseen && !programmed && !transformed && plain && rs[RS_ALPHABLENDENABLE] && rs[RS_ZENABLE] &&
+	             !rs[RS_STENCILENABLE] && s_geometryNow && b.colour == BackTarget() && b.depth && !r.copyTo;
+	if (!layer && views[0]) begun = true;
+	d.later = layer;
+#endif
 	gpu::Shader * pixel = PixelShader(pixelKey);
 	if (!pixel) return false;
 
@@ -3274,6 +3359,10 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 	for (int i = 0; i < 4; i++)
 		if (views[i]) d.samplers[i] = SamplerOf(i, smooth[i], hd[i]);
 	FixedState(b.depth != nullptr, programmed, d);
+#ifdef __vita__
+	if (solid || unseen) d.state.blendEnable = 0;
+	if (unseen) d.state.writeMask = 0;
+#endif
 	// (the game's own 2D draws in the scene, the shadows' quad over the screen, are no action's)
 	s_hdrOverlay = s_hdr && s_hdrSceneDrawn && !s_hdrSceneEnded && transformed && b.colour == BackTarget() && HostDrawActionObject();
 	s_scaleOverlay = s_scaleScene && !s_shown.target && transformed && b.colour == BackTarget() && HostDrawActionObject();
@@ -3612,6 +3701,14 @@ static void DrawPlaced(Place place, uint16_t attributes, gpu::Topology topology,
 	UINT width = 0;
 	for (int i = 0; i < 16; i++)
 		if (attributes & (1 << i)) width += 4;
+#ifdef __vita__
+	s_geometryNow = geometry != nullptr;
+	if (!geometry && attributes & 8) {   // (kept geometry's is known since it was kept: DrawKept)
+		s_colourLeast = 1;
+		for (size_t at = __builtin_popcount(attributes & 7) * 4 + 3; at < (size_t)width * vertexCount; at += width)
+			s_colourLeast = std::min(s_colourLeast, s_fetched[at]);
+	}
+#endif
 	// a picture extended to the edges is drawn three times: in the middle, then over each bar
 	Place passes[3] = { place, PLACE_BAR_LEFT, PLACE_BAR_RIGHT };
 	int count = place == PLACE_EXTEND ? 3 : 1;
@@ -3813,6 +3910,7 @@ struct GeometryEntry {
 	uint8_t changes = 0;    // the times it was found changed
 	uint8_t same = 0;       // the times running its hashes were found the same (SURE)
 	bool seen = false;      // its hashes are of a draw
+	float colourLeast = 0;  // the least alpha of its vertices' colours
 	unsigned seenFrame = 0;
 	unsigned frame = 0;     // the frame it was last drawn
 	unsigned retry = 0;     // the frame it is looked at again, after changing too often
@@ -3900,6 +3998,9 @@ static bool DrawKept(DWORD type, UINT count, const WORD * indices, UINT first) {
 	}
 	Place place = PlaceQuick(e.vertexCount);
 	if (place == PLACE_UNKNOWN) return false;   // its place depends on its vertices: the long way
+#ifdef __vita__
+	s_colourLeast = e.colourLeast;
+#endif
 	DrawPlaced(place, e.attributes, (gpu::Topology)e.topology, e.geometry, e.vertexCount, e.indexCount);
 	return true;
 }
@@ -3936,6 +4037,9 @@ static void Watch(GeometryEntry & e, const WORD * indices, UINT count, UINT firs
 	UINT bytes = (UINT)(s_fetched.size() + s_expanded.size()) * 4;
 	e.geometry = g_gpu->CreateGeometry(s_fetched.data(), width * 4, vertexCount, s_expanded.data(), (UINT)s_expanded.size());
 	if (!e.geometry) return;
+#ifdef __vita__
+	e.colourLeast = attributes & 8 ? s_colourLeast : 0;   // (of the draw just made from the same)
+#endif
 	s_keepRoom -= std::min(s_keepRoom, bytes);
 	s_frameStats.made++;
 	s_geometryBytes += bytes;

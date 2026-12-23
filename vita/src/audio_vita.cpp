@@ -35,6 +35,7 @@ struct SDL_AudioStream {
 static const char * s_error = "";
 
 void HostLog(const char * format, ...);   // host/log.cpp
+void HostProfileThread(void * entry);        // prof_vita.cpp
 
 extern "C" {
 
@@ -83,6 +84,7 @@ static int RecordThread(SceSize, void *) {
 
 static void * AudioThread(void * arg) {
 	SDL_AudioStream * s = (SDL_AudioStream *)arg;
+	HostProfileThread((void *)&AudioThread);
 	sceKernelChangeThreadPriority(sceKernelGetThreadId(), 64);   // (before everything: it only copies, and is never to be late)
 	// (the device plays a frame from where it lies, after the call that gave it has returned: the next one is made
 	// elsewhere, or it is heard half wiped and half the one after)
