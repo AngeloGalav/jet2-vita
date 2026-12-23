@@ -231,6 +231,9 @@ extern "C" int __stdcall HostHeapFree(HANDLE heap, DWORD flags, void * p) {
 // 1 when [data, data + bytes) was written since the generation in seen (which it updates), 0 when not, -1 when the
 // memory is not watched and the caller must look for itself.
 int HostWatchChanged(const void * data, SIZE_T bytes, uint32_t & seen) {
+#ifdef __vita__
+	return bytes ? -1 : 0;   // (its system tells of no writes: said at once, as it is asked for every texture of every frame)
+#endif
 	if (!bytes) return 0;
 	if (!Inside(data)) return -1;
 	DWORD first = Offset(data) / PAGE, last = (DWORD)(((size_t)Offset(data) + bytes - 1) / PAGE);
@@ -263,6 +266,9 @@ int HostWatchChanged(const void * data, SIZE_T bytes, uint32_t & seen) {
 // when one of them is written. 0 when the memory is not watched. For what is asked of every draw (the geometry cache
 // of device.cpp): once a region's writes are read this frame, no lock is taken.
 uint32_t HostWatchGeneration(const void * data, SIZE_T bytes) {
+#ifdef __vita__
+	return 0;
+#endif
 	if (!bytes || !Inside(data)) return 0;
 	DWORD first = Offset(data) / PAGE, last = (DWORD)(((size_t)Offset(data) + bytes - 1) / PAGE);
 	if (last >= PAGES) return 0;

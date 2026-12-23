@@ -139,7 +139,10 @@ public:
 	bool ShaderCached(Stage stage, const std::string & source) override { return inner->ShaderCached(stage, source); }
 
 	void Submit(const Draw & r) override {
-		uint32_t vertex = Up(r.vertexConstantBytes), pixel = Up(r.pixelConstantBytes);
+		// (the pixel's constants, mostly the last draw's, are then not sent again: comparing them is in the cache, the ring
+		// is not. The vertices' are nearly always others, and comparing them cost more than it saved.)
+		uint32_t vertex = Up(r.vertexConstantBytes);
+		uint32_t pixel = sentPixel.Same(r.pixelConstants, r.pixelConstantBytes) ? 0 : Up(r.pixelConstantBytes);
 		uint32_t vertices = r.geometry || !r.vertices ? 0 : Up(r.vertexCount * r.stride), indices = r.geometry ? 0 : Up(r.indexCount * 4);
 		uint8_t * at = Begin(OP_DRAW, Up(sizeof(DrawCommand)) + vertex + pixel + vertices + indices);
 		DrawCommand & c = *(DrawCommand *)at;
@@ -170,7 +173,7 @@ public:
 		asked++;
 		Put(OP_PRESENT, 0);
 		Wake();
-		shown = written.load();
+		shown = mine;
 		static const bool said = getenv("JSRF_PROFILE") != nullptr;
 		static uint64_t from;
 		uint64_t now = sceKernelGetProcessTimeWide();
@@ -190,12 +193,37 @@ private:
 	Renderer * (*make)();
 	Renderer * inner = nullptr;
 	uint8_t * ring;
+	// The constants of the last draw, as this side sent them and as the other has them
+	struct Constants {
+		alignas(64) uint32_t words[1024];
+		uint32_t bytes = 0;
+		bool Same(const void * from, uint32_t size) {
+			if (!size || size > sizeof words || size % 4) { bytes = 0; return false; }
+			const uint32_t * p = (const uint32_t *)from;
+			uint32_t n = size / 4, i = 0;
+			if (size == bytes) while (i < n && words[i] == p[i]) i++;
+			if (size == bytes && i == n) return true;
+			sceClibMemcpy(words + i, p + i, (n - i) * 4);
+			bytes = size;
+			return false;
+		}
+		const void * Take(const void * from, uint32_t size) {
+			if (!from) return words;
+			if (size <= sizeof words) sceClibMemcpy(words, from, size);
+			return from;
+		}
+	} sentPixel, hasPixel;
 	// how many bytes were ever written and read (they run over together: only their difference is looked at)
-	std::atomic<uint32_t> written{ 0 }, read{ 0 };
-	std::atomic<bool> idle{ false }, wanting{ false };   // that thread waits for work; the game waits for it, to read to:
+	// (What the two threads tell each other has lines of the cache of its own, one a side. Beside what one side alone
+	// uses, every command read took that from the other core, several times a draw.)
+	alignas(64) std::atomic<uint32_t> written{ 0 };
+	alignas(64) std::atomic<uint32_t> read{ 0 };
+	alignas(64) uint32_t mine = 0;   // as far as this side has written, told (written) for some commands at a time: Wake
+	uint32_t gone = 0;   // as far as that thread was last seen to have read: looked at again only when that is not enough
+	alignas(64) std::atomic<bool> idle{ false }, wanting{ false };   // that thread waits for work; the game waits for it, to read to:
 	std::atomic<uint32_t> wantedAt{ 0 };
 	std::atomic<uint32_t> busy{ 0 }, swapping{ 0 };
-	uint32_t opened = 0, shown = 0 /* where the last picture's commands end */, asked = 0, saidAt = 0, saidBusy = 0, saidSwap = 0;
+	alignas(64) uint32_t opened = 0, shown = 0 /* where the last picture's commands end */, asked = 0, saidAt = 0, saidBusy = 0, saidSwap = 0;
 	uint64_t waited = 0;
 	size_t copied = 0;
 	bool direct = false;   // the texture being made is the game's memory, not a copy to free
@@ -203,7 +231,8 @@ private:
 
 	// Until the other thread has read as far as this
 	void WaitFor(uint32_t position) {
-		auto done = [&] { return int32_t(read.load() - position) >= 0; };
+		if (int32_t(gone - position) >= 0) return;
+		auto done = [&] { return int32_t((gone = read.load()) - position) >= 0; };
 		if (done()) return;
 		Wake();
 		uint64_t from = sceKernelGetProcessTimeWide();
@@ -218,12 +247,12 @@ private:
 		waited += sceKernelGetProcessTimeWide() - from;
 	}
 	void Drain() {
-		WaitFor(written.load());
+		WaitFor(mine);
 		copied = 0;
 	}
 
 	uint8_t * Begin(Op op, uint32_t bytes) {
-		uint32_t size = Up(sizeof(Head)) + Up(bytes), at = written.load(std::memory_order_relaxed), place = at % RING;
+		uint32_t size = Up(sizeof(Head)) + Up(bytes), at = mine, place = at % RING;
 		if (size > RING / 2) {   // (never seen: said, so that it would be)
 			HostLog("a graphics command of %u bytes is more than the ring takes", bytes);
 			abort();
@@ -239,14 +268,16 @@ private:
 		return ring + place + Up(sizeof(Head));
 	}
 	void End() {
-		written.store(opened);
-		if (++unsaid >= 32) Wake();
+		mine = opened;
+		if (++unsaid >= 16) Wake();
 	}
 	// (that thread is often done before the next draw comes, and sleeps: waking it is a call of the system's and longer
 	// than the draw's own copying, so it is woken for some draws at a time, and at what ends a frame or is waited for)
+	// (telling it how far to read is a barrier too, which waits until all that was just written is out of this core)
 	uint32_t unsaid = 0;
 	void Wake() {
 		unsaid = 0;
+		written.store(mine);
 		if (idle.exchange(false)) sceKernelSignalSema(work, 1);
 	}
 	template <class T> void Put(Op op, const T & command) {
@@ -299,6 +330,7 @@ private:
 		case OP_DRAW: {
 			DrawCommand & c = *(DrawCommand *)at;
 			inner->owner = c.owner;
+			c.draw.pixelConstants = hasPixel.Take(c.draw.pixelConstants, c.draw.pixelConstantBytes);
 			inner->Submit(c.draw);
 			break;
 		}

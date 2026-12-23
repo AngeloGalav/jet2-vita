@@ -380,6 +380,9 @@ POSIX_SKIP = {'memory.cpp'}   # the x64 arena: vita/src/memory_vita.cpp is the V
 
 
 ALIGNED = {'atomic_vita', 'gpu_vita', 'audio_vita', 'device', 'textures', 'sound', 'spatial'}
+# Their functions' statics are first come to on the game's thread (or are a setting read twice, at worst): without the
+# guard, which is a memory barrier at every one of them, some twenty a draw.
+UNGUARDED = {'device', 'textures', 'gpu_thread'}
 
 
 def host_command(src, obj):
@@ -387,6 +390,7 @@ def host_command(src, obj):
     # The units that do the most work go without it: a float loaded by ldr and moved across costs several times a
     # vldr, and what these read of the game's is aligned (vertices, textures and samples as the Xbox's chips want them).
     arch = [a for a in ARCH if src.stem not in ALIGNED or not a.startswith('-fmax-type-align')]
+    if src.stem in UNGUARDED: arch.append('-fno-threadsafe-statics')
     return [CLANGXX, *arch, '-c', '-g', '-O2', '-std=c++20', '-fms-extensions', '-fdeclspec', '-ffp-contract=off',
             '-w', '-ferror-limit=40', '-DNOMINMAX', '-D__vita__', '-DJET2_VITA=1',
             f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *up.online_defines('-D'),

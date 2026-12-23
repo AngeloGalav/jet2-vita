@@ -1762,6 +1762,13 @@ static void Present() {
 			auto ms = [&](int part) { float x = DrawPart::spent[part] / 1000.0f / frames; DrawPart::spent[part] = 0; return x; };
 			float other = ms(DrawPart::OTHER), hash = ms(DrawPart::HASH), prepare = ms(DrawPart::PREPARE), hand = ms(DrawPart::HAND_OVER), fetch = ms(DrawPart::FETCH);
 			HostLog("profile: of their state, ms: textures %.1f, the pixel shader %.1f, its constants and the chip's state %.1f, the rest above", ms(DrawPart::TEXTURES), ms(DrawPart::KEYS), ms(DrawPart::REST));
+			extern unsigned g_textureCounts[5];
+			unsigned from = sceKernelGetProcessTimeLow();
+			for (int i = 0; i < 999; i++) sceKernelGetProcessTimeLow();
+			HostLog("profile: textures a frame: %.1f looked up, %.1f first, %.1f sampled, %.1f hashed, %.1f touched; asking the time takes %.2f us", g_textureCounts[0] / (float)frames,
+			        g_textureCounts[1] / (float)frames, g_textureCounts[2] / (float)frames, g_textureCounts[3] / (float)frames, g_textureCounts[4] / (float)frames,
+			        (sceKernelGetProcessTimeLow() - from) / 1000.0f);
+			memset(g_textureCounts, 0, sizeof g_textureCounts);
 			HostLog("profile: of a frame's draws, ms: finding them %.1f, looking for changes %.1f, their state %.1f, handing over %.1f, those made anew %.1f", other, hash, prepare, hand, fetch);
 		}
 #endif
@@ -2472,9 +2479,19 @@ static VertexShaderObject * CurrentProgramObject() {
 	static DWORD handle;
 	static unsigned epoch;
 	static VertexShaderObject * object;
+#ifdef __vita__   // (that being so, no barrier: half a dozen a draw were a good part of it)
+	unsigned now = __atomic_load_n(&s_handleEpoch, __ATOMIC_RELAXED);
+	// (and the last answers, not only the last)
+	static struct { DWORD handle; unsigned epoch; VertexShaderObject * object; } had[64];
+	if (handle == s_vertexHandle && epoch == now) return object;
+	auto & h = had[s_vertexHandle >> 4 & 63];
+	if (h.handle != s_vertexHandle || h.epoch != now) h = { s_vertexHandle, now, (VertexShaderObject *)HandleObject(s_vertexHandle - 1) };
+	return handle = s_vertexHandle, epoch = now, object = h.object;
+#else
 	unsigned now = __atomic_load_n(&s_handleEpoch, __ATOMIC_ACQUIRE);
 	if (handle != s_vertexHandle || epoch != now) object = (VertexShaderObject *)HandleObject(s_vertexHandle - 1), handle = s_vertexHandle, epoch = now;
 	return object;
+#endif
 }
 
 static const VertexLayout & CurrentLayout() {
@@ -3173,7 +3190,7 @@ struct TextureMemo {
 	bool found;
 	HostTexture host;
 };
-static TextureMemo s_textureMemo[256];
+static TextureMemo s_textureMemo[1024];
 
 extern "C" void * HostDrawActionObject(void);   // src/JSRF/Event/HostGlue.cpp
 
@@ -3265,7 +3282,7 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 	for (int i = 0; i < 4; i++) {
 		XPixelContainer * t = s_textures[i];
 		if (!t) continue;
-		TextureMemo & memo = s_textureMemo[((size_t)t >> 4 ^ (size_t)t >> 12) & 255];
+		TextureMemo & memo = s_textureMemo[(uint32_t)((size_t)t >> 2) * 0x9E3779B1u >> 22];
 		if (memo.texture != t || memo.data != t->Data || memo.format != t->Format || memo.size != t->Size ||
 		    memo.textureEpoch != g_textureEpoch || memo.targetEpoch != s_targetEpoch) {
 			auto it = s_colourTargets.find(t->Data);
@@ -3513,7 +3530,8 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 	bool unseen = rs[RS_ALPHABLENDENABLE] && rs[RS_SRCBLEND] == 0 && rs[RS_DESTBLEND] == 1 && rs[RS_BLENDOP] == 0x8006 &&
 	              rs[RS_STENCILENABLE] && !views[0] && !views[1] && !views[2] && !views[3];
 	if (unseen) memset(pixelKey, 0, sizeof pixelKey);
-	float alpha = unseen ? 0 : LeastAlpha(pixelKey, fixed, transformed, attributes, least, programmed ? object : nullptr) * 255;
+	// (asked only where something hangs on it: a test, or blending)
+	float alpha = unseen || (!pixelKey[1] && !rs[RS_ALPHABLENDENABLE] && !Dumping()) ? 0 : LeastAlpha(pixelKey, fixed, transformed, attributes, least, programmed ? object : nullptr) * 255;
 	static const bool asked = getenv("JSRF_NOSOLID") != nullptr;   // (a test: everything as the game asks for it)
 	if (asked) alpha = 0;
 	// JSRF_ALPHATEST=s: the alpha test left out altogether every other s seconds, to see what it costs the chip
@@ -4127,6 +4145,7 @@ static uint64_t HashBytes(const void * data, size_t bytes) {
 	uint32x4_t by = vld1q_u32(lanes);
 	for (; bytes >= 64; bytes -= 64, p += 64) {
 		__builtin_prefetch(p + 256);
+		__builtin_prefetch(p + 288);   // (its cache's lines are of 32 bytes)
 		for (int i = 0; i < 4; i++) {
 			uint32x4_t x = vmulq_u32(veorq_u32(h[i], vreinterpretq_u32_u8(vld1q_u8(p + 16 * i))), by);
 			h[i] = veorq_u32(x, vshrq_n_u32(x, 15));
@@ -4170,7 +4189,8 @@ static uint64_t HashBytes(const void * data, size_t bytes) {
 // hundred thousand vertices, is a good part of the frame. So what was found the same SURE times running is hashed one
 // frame in EVERY, each thing in a frame of its own, and looked at in some places in the others: Sample.
 constexpr uint8_t SURE = 8;
-constexpr unsigned EVERY = 16;
+constexpr unsigned EVERY = 64;
+uint64_t HostHashBytes(const void * data, size_t bytes) { return HashBytes(data, bytes); }   // (textures.cpp)
 static uint64_t Sample(const void * data, size_t bytes) {
 	const BYTE * p = (const BYTE *)data;
 	uint32_t h = 0x9E3779B9u ^ (uint32_t)bytes, w = 0;
@@ -4304,12 +4324,20 @@ static bool DrawKept(DWORD type, UINT count, const WORD * indices, UINT first) {
 	}
 	const BYTE * vertices = (const BYTE *)(size_t)buffer->Data + (size_t)(first + e.low) * stride;
 	size_t vertexBytes = (size_t)e.vertexCount * stride, indexBytes = (size_t)count * 2;
-	uint32_t indexWritten = indices ? HostWatchGeneration(indices, indexBytes) : 1;
-	uint32_t vertexWritten = HostWatchGeneration(vertices, vertexBytes);
-	uint64_t sample = Sample(vertices, vertexBytes) ^ (indices ? Sample(indices, indexBytes) * 3 : 0);
-	bool look = !indexWritten || !vertexWritten || indexWritten != e.indexWritten || vertexWritten != e.vertexWritten || sample != e.sample;
 #ifdef __vita__
-	if (sample == e.sample && e.same >= SURE && (s_drawFrame + ((uint32_t)(size_t)&e * 0x9E3779B1u >> 16)) % EVERY) look = false;
+	// (even Sample's places are dear, each a line of memory the cache has not got: what is SURE is sampled in every
+	// fourth frame, each thing in a frame of its own)
+	uint32_t turn = s_drawFrame + ((uint32_t)(size_t)&e * 0x9E3779B1u >> 16);
+	bool rests = e.same >= SURE && turn % 4;
+#else
+	const bool rests = false;
+#endif
+	uint32_t indexWritten = rests ? e.indexWritten : indices ? HostWatchGeneration(indices, indexBytes) : 1;
+	uint32_t vertexWritten = rests ? e.vertexWritten : HostWatchGeneration(vertices, vertexBytes);
+	uint64_t sample = rests ? e.sample : Sample(vertices, vertexBytes) ^ (indices ? Sample(indices, indexBytes) * 3 : 0);
+	bool look = !rests && ( !indexWritten || !vertexWritten || indexWritten != e.indexWritten || vertexWritten != e.vertexWritten || sample != e.sample);
+#ifdef __vita__
+	if (sample == e.sample && e.same >= SURE && turn % EVERY) look = false;
 #endif
 	if (look) {
 #ifdef __vita__

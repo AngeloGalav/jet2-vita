@@ -498,7 +498,9 @@ static void DropUnused() {
 	since = s_frame;
 }
 
+unsigned g_textureCounts[5];   // for the profile: looked up, of a frame's first time, sampled, hashed; and times one was touched
 void HostTextureTouched(size_t data) {
+	g_textureCounts[4]++;
 	g_textureEpoch++;
 	for (auto & [key, entry] : s_cache)
 		if (key.data == data) entry.checked = 0, entry.written = ~0u, entry.same = 0;   // hashed again, written or not
@@ -668,13 +670,18 @@ static uint32_t Sample(const uint8_t * data, size_t bytes) {
 }
 #endif
 
+#ifdef __vita__
+uint64_t HostHashBytes(const void * data, size_t bytes);   // device.cpp
+#endif
 bool HostGetTexture(const XPixelContainer * texture, HostTexture & out) {
 	if (!texture->Data) return false;
 	XTextureInfo info = XDecodeTexture(texture);
 	if (XIsDepth(info.format) || info.width > 4096 || info.height > 4096) return false;
 	CacheKey key = { texture->Data, texture->Format & ~3u, texture->Size };
 	CacheEntry & entry = s_cache[key];
+	g_textureCounts[0]++;
 	if (entry.checked != s_frame) {
+		g_textureCounts[1]++;
 		entry.checked = s_frame;
 #ifdef __vita__
 		// (made at another Texture Quality: made anew, a dozen a frame, so that the change is no freeze)
@@ -702,8 +709,11 @@ bool HostGetTexture(const XPixelContainer * texture, HostTexture & out) {
 			double start = HostSeconds();
 #ifdef __vita__
 			uint32_t sample = Sample(data, bytes);
-			bool sure = entry.texture && entry.same >= 2 && sample == entry.sample && turn % 64;
-			uint64_t hash = sure ? entry.hash : Hash(data, bytes, info.format);
+			bool sure = entry.texture && entry.same >= 2 && sample == entry.sample && turn % 256;
+			g_textureCounts[2]++, g_textureCounts[3] += !sure;
+			// (the hash the replacements' files are named by takes this processor a millisecond for a texture, and the
+			// geometry's a fraction: that one is only made when there are such files)
+			uint64_t hash = sure ? entry.hash : HostHashBytes(data, bytes) ^ info.format;
 			if (!entry.texture || hash != entry.hash) entry.same = 0;
 			else if (!sure && entry.same < 255) entry.same++;
 			entry.sample = sample;
@@ -715,8 +725,14 @@ bool HostGetTexture(const XPixelContainer * texture, HostTexture & out) {
 				g_gpu->Release(entry.texture);
 				entry.texture = nullptr;
 				start = HostSeconds();
-				Dump(info, data, hash);
-				entry.hd = CreateReplacement(info, hash, entry.texture);
+#ifdef __vita__
+				static const bool named = !Replacements().empty() || getenv("JSRF_TEXDUMP");
+				uint64_t name = named ? Hash(data, bytes, info.format) : hash;
+#else
+				uint64_t name = hash;
+#endif
+				Dump(info, data, name);
+				entry.hd = CreateReplacement(info, name, entry.texture);
 				bool made = entry.hd || Create(info, data, entry);
 				g_spent[SPENT_CREATE] += HostSeconds() - start;
 				g_spentCount[SPENT_CREATE]++;
