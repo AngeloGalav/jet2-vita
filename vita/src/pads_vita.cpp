@@ -5,12 +5,16 @@
 
 #include <psp2/ctrl.h>
 
+#include <math.h>
+#include <stdlib.h>
 #include <algorithm>
 
 #ifndef SCE_CTRL_L   // (the shoulders: this SDK's ctrl.h names the triggers but not these)
 #define SCE_CTRL_L 0x00020000
 #define SCE_CTRL_R 0x00040000
 #endif
+
+double HostSeconds();
 
 namespace pads {
 
@@ -43,6 +47,17 @@ State Read(int port) {
 	s.ly = axis(128 - d.ly);
 	s.rx = axis(d.rx - 128);
 	s.ry = axis(128 - d.ry);
+	// JSRF_AUTOPLAY=seconds (a test): A is tapped through whatever is being said until then, and after that the player
+	// skates about: the same play each time, for its speed to be measured
+	static const double talk = getenv("JSRF_AUTOPLAY") ? atof(getenv("JSRF_AUTOPLAY")) : 0;
+	if (talk > 0) {
+		double now = HostSeconds();
+		if (now > 10 && now < talk && fmod(now, 0.5) < 0.12) s.buttons |= 1u << A;
+		if (now >= talk) {
+			s.lx = (short)(20000 * sin(now * 0.7)), s.ly = 28000;
+			if (fmod(now, 4) < 0.3) s.buttons |= 1u << A;   // (a jump)
+		}
+	}
 	return s;
 }
 

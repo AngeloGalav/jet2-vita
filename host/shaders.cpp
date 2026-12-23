@@ -128,14 +128,29 @@ std::string ProgramVertexSource(const DWORD * program, UINT length, uint16_t att
 	s += VertexConstantsHead;
 	Add(s, "\tfloat4 c[%u];\n", constants);
 	s += "};\n";
+#ifdef __vita__   // (a character's bones, a dozen of them a vertex: the asking cost more than the skinning)
+	s += "float4 Constant(int index) { return c[index]; }\n";
+#else
 	Add(s, "float4 Constant(int index) { return (index < 0 || index > %u) ? float4(0,0,0,0) : c[index]; }\n", constants - 1);
+#endif
 	s += R"(
 float Rcc(float x) {
 	float r = x == 0 ? 1.884467e19 : 1.0 / x;
 	return r > 0 ? clamp(r, 5.42101e-20, 1.884467e19) : clamp(r, -1.884467e19, -5.42101e-20);
 }
+)"
+#ifdef __vita__   // (bounded here, for Mul's sake)
+R"(
+float4 Rcp(float x) { float r = x == 0 ? 1.8446e19 : 1.0 / x; return r.xxxx; }
+float4 Rsq(float x) { float r = x == 0 ? 1.8446e19 : rsqrt(abs(x)); return r.xxxx; }
+)"
+#else
+R"(
 float4 Rcp(float x) { float r = x == 0 ? 1e38 : 1.0 / x; return r.xxxx; }
 float4 Rsq(float x) { float r = x == 0 ? 1e38 : rsqrt(abs(x)); return r.xxxx; }
+)"
+#endif
+R"(
 float4 Expp(float x) { return float4(exp2(floor(x)), x - floor(x), exp2(x), 1); }
 float4 Logp(float x) {
 	float a = abs(x);
@@ -155,10 +170,11 @@ float4 Lit(float4 v) {
 )"
 #ifdef __vita__
 // (Sony's compiler gives up, with "fatal internal error", on a skinned character's shader where each of the four is
-// asked whether it is zero. What the asking is for is that nothing times infinity is nothing: with both sides kept
-// to what a float can multiply, it is.)
+// asked whether it is zero. What the asking is for is that nothing times infinity is nothing: the infinities are
+// kept from being made instead, where one is divided by nothing (Rcp, Rsq). Both sides of every product were kept
+// within what a float can multiply before, which was more work for the chip than all the rest of a vertex.)
 R"(
-float4 Mul(float4 a, float4 b) { return clamp(a, -1.8446e19, 1.8446e19) * clamp(b, -1.8446e19, 1.8446e19); }
+float4 Mul(float4 a, float4 b) { return a * b; }
 )"
 #else
 R"(
@@ -269,6 +285,91 @@ void ProgramConstantsRead(const DWORD * program, UINT length, bool used[192]) {
 		}
 		if (Field(in[3], 0, 1)) break;
 	}
+}
+
+// Where the alpha of the first colour a program leaves comes from: a c register's component (register * 4 + component,
+// + 1024 when it is negated), -1 when it is the one it has without being written, -2 when it is made in the program.
+int ProgramAlpha(const DWORD * program, UINT length) {
+	int from = -1;
+	for (UINT n = 0; n < length; n++) {
+		const uint32_t * in = (const uint32_t *)program + 4 * n;
+		uint32_t ilu = Field(in[1], 25, 3), mac = Field(in[1], 21, 4), outFromIlu = Field(in[3], 2, 1);
+		if ((Field(in[3], 12, 4) & 1) && Field(in[3], 11, 1) && (Field(in[3], 3, 8) & 15) == 3 && (outFromIlu ? ilu : mac)) {
+			bool c = outFromIlu;   // a move by the one unit of its C, or by the other of its A
+			uint32_t mux = c ? Field(in[3], 28, 2) : Field(in[2], 26, 2), index = Field(in[1], 13, 8);
+			from = -2;
+			if ((c ? ilu : mac) == 1 && mux == 3 && !Field(in[3], 1, 1) && index < 192)
+				from = index * 4 + (c ? Field(in[2], 2, 8) & 3 : Field(in[1], 0, 8) & 3) + ((c ? Field(in[2], 10, 1) : Field(in[1], 8, 1)) ? 1024 : 0);
+		}
+		if (Field(in[3], 0, 1)) break;
+	}
+	return from;
+}
+
+// The alpha register combiners end with, where it can be told: textures[i] says that stage's texture has an alpha of
+// one all over, diffuse is the first colour's (NAN: not known). As Combiners, below, writes it; 0 when it is not known.
+float CombinerAlpha(const uint32_t * key, const bool textures[4], float diffuse) {
+	const float no = NAN;
+	const DWORD * rs = D3D__RenderState;
+	float a[16] = { 0, no, no, key[2] ? no : 1, diffuse, no, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0 };
+	for (int stage = 0; stage < 4; stage++) {
+		uint32_t mode = (key[9] >> (5 * stage)) & 31;
+		if (mode == 5) return 0;
+		if (!mode || mode == 0x11) continue;
+		if (mode == 4) a[8 + stage] = no;
+		else if ((key[4 + stage] & 0xFF) && !textures[stage]) {
+			if (key[4 + stage] & 0x100) return 0;   // (its holes are left out)
+			a[8 + stage] = no;
+		}
+	}
+	if (key[9] & 31) a[12] = a[8];
+	auto input = [&](uint32_t byte) {
+		float x = byte & 0x10 || !(byte & 15) ? a[byte & 15] : no, m = x > 0 ? x : 0, s = m < 1 ? m : 1;
+		if (std::isnan(x)) return no;
+		switch (byte & 0xE0) {
+		case 0x00: return s;
+		case 0x20: return 1 - s;
+		case 0x40: return 2 * m - 1;
+		case 0x60: return 1 - 2 * m;
+		case 0x80: return m - 0.5f;
+		case 0xA0: return 0.5f - m;
+		case 0xC0: return x;
+		default: return -x;
+		}
+	};
+	auto product = [](float x, float y) { return x == 0 || y == 0 ? 0 : x * y; };
+	uint32_t count = key[8] & 0xFF, countFlags = key[8] >> 8;
+	for (uint32_t i = 0; i < count && i < 8; i++) {
+		uint32_t rgbOut = key[13 + 4 * i], in = key[14 + 4 * i], out = key[15 + 4 * i], flags = out >> 12;
+		a[1] = (rs[RS_PSCONSTANT0 + ((countFlags & 0x10) ? i : 0)] >> 24) / 255.0f;
+		a[2] = (rs[RS_PSCONSTANT0 + 8 + ((countFlags & 0x100) ? i : 0)] >> 24) / 255.0f;
+		float ab = product(input(in >> 24), input(in >> 16 & 0xFF)), cd = product(input(in >> 8 & 0xFF), input(in & 0xFF));
+		float sum = !(flags & 4) ? ab + cd : std::isnan(a[12]) ? (ab == cd ? ab : no) : a[12] >= 0.5f ? cd : ab;
+		auto left = [&](float x) {
+			switch (flags & 0x38) {
+			case 0x08: x -= 0.5f; break;
+			case 0x10: x *= 2; break;
+			case 0x18: x = (x - 0.5f) * 2; break;
+			case 0x20: x *= 4; break;
+			case 0x30: x *= 0.5f; break;
+			}
+			return x < -1 ? -1.0f : x > 1 ? 1.0f : x;
+		};
+		uint32_t rgbFlags = rgbOut >> 12;   // (the blue of a colour put in its alpha)
+		if ((rgbOut >> 4 & 15) && rgbFlags & 0x80) a[rgbOut >> 4 & 15] = no;
+		if ((rgbOut & 15) && rgbFlags & 0x40) a[rgbOut & 15] = no;
+		if (out >> 4 & 15) a[out >> 4 & 15] = left(ab);
+		if (out & 15) a[out & 15] = left(cd);
+		if (out >> 8 & 15) a[out >> 8 & 15] = left(sum);
+	}
+	float end = a[12];
+	if (key[10] || key[11]) {
+		a[1] = (rs[RS_PSFINALCONSTANT0] >> 24) / 255.0f;
+		a[2] = (rs[RS_PSFINALCONSTANT1] >> 24) / 255.0f;
+		a[14] = a[15] = 0;
+		end = input(key[11] >> 8 & 0xFF);
+	}
+	return std::isnan(end) ? 0 : end;
 }
 
 // How many of the c registers a program's shader has: up to the last it reads, one at least.

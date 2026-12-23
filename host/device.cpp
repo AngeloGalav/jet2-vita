@@ -1,6 +1,9 @@
 // The Xbox D3D8 device, drawn through Vulkan, or Metal on a Mac (gpu.h). The XDK's inline functions keep D3D__RenderState and D3D__TextureState up to date,
 // so the state is read from them when something is drawn.
 #ifdef __vita__
+#ifdef __vita__
+#include <arm_neon.h>
+#endif
 #include <psp2/kernel/threadmgr.h>
 #endif
 #include <chrono>
@@ -90,6 +93,7 @@ static bool s_frontAsked;   // the game has had the front buffer (D3DDevice_GetB
 static XPixelContainer * s_renderTarget, * s_depthStencil;
 static XViewport s_viewport = { 0, 0, 640, 480, 0, 1 };
 static XMatrix s_transforms[TS_MAX];
+static unsigned s_transformEpoch = 1;   // moves on when one of them is set
 static XPixelContainer * s_textures[4];
 static struct { XResource * buffer; UINT stride; } s_streams[16];
 static UINT s_baseVertex;
@@ -113,6 +117,7 @@ extern "C" bool HostWatchFree(void * base);
 static SRWLOCK s_handleLock = SRWLOCK_INIT;
 static std::vector<void *> s_handleObjects(1);
 static std::vector<size_t> s_handleFree;
+static unsigned s_handleEpoch;   // moves on when a handle is given or taken back (CurrentProgramObject)
 static DWORD NewHandle(void * object, DWORD tag) {
 	AcquireSRWLockExclusive(&s_handleLock);
 	size_t index;
@@ -124,6 +129,7 @@ static DWORD NewHandle(void * object, DWORD tag) {
 		index = s_handleObjects.size();
 		s_handleObjects.push_back(object);
 	}
+	__atomic_add_fetch(&s_handleEpoch, 1, __ATOMIC_RELEASE);
 	ReleaseSRWLockExclusive(&s_handleLock);
 	return (DWORD)(index << 4) | tag;
 }
@@ -141,6 +147,7 @@ static void ForgetHandle(DWORD handle) {
 		s_handleObjects[index] = nullptr;
 		s_handleFree.push_back(index);
 	}
+	__atomic_add_fetch(&s_handleEpoch, 1, __ATOMIC_RELEASE);
 	ReleaseSRWLockExclusive(&s_handleLock);
 }
 void HostWatchFrame();
@@ -990,6 +997,15 @@ static void TestFrame() {
 // Whether the game should run this tick's logic without drawing it: when the frames fall more than a tick behind (the
 // GPU or the draws cannot keep up with the tick rate), the logic keeps to its clock and frames are left out instead,
 // or the game itself slows down with the frame rate. At least 30 frames a second are drawn.
+bool HostActionUp(unsigned id);   // host/start.cpp
+#ifdef __vita__
+static double s_workLately;           // the game's own time of the last frames drawn, about
+bool g_hostHalfRate;                  // each picture stays for two refreshes (gpu_vita.cpp)
+extern volatile float g_hostGpuBusy;   // the graphics thread's time a frame, about (gpu_thread.cpp)
+void HostShownFor(unsigned shown[4]);  // gpu_vita.cpp
+extern volatile float g_hostSlack;      // and how long before its refresh a picture was ready
+static double s_slackSum, s_slackLeast = 1, s_slackMost;   // the same since the last word of it in the log
+#endif
 extern "C" int HostSkipDraw(void) {
 	static int skipped;
 	// every tick, not only those drawn: at 240 Hz a hitch at boot left the one tick of the logos' load undrawn, and a
@@ -1011,6 +1027,33 @@ extern "C" int HostSkipDraw(void) {
 	int per = g_options.logic / 60, phase = (int)((s_ticks - 1) % per);
 	if (phase == 0) drawn = false;
 	double period = 1.0 / (REFRESH * g_options.logic / 60), now = Seconds();
+#ifdef __vita__
+	if (g_options.logic == 60) {
+		// Sixty frames a second where they can be held, and an even thirty where they cannot: a frame left out now and
+		// then, whenever one was late, showed one picture for a refresh and the next for two, and looked worse than thirty
+		// that all stay as long. The title, with its street full of people behind the menu, is always drawn at thirty.
+		// (JSRF_PACE=0: as many as it can, everywhere)
+		static const bool any = getenv("JSRF_PACE") && !atoi(getenv("JSRF_PACE"));
+		static bool half;
+		static unsigned ticks, late;
+		static double since, hold = 3;   // when it last changed; how long it stays at thirty before it tries sixty again
+		if (now > s_next + period) late++;
+		if (++ticks >= 40) {
+			if (!half && late >= 4) {
+				// (sixty tried and lost at once: the next try waits longer)
+				hold = now - since < 6 ? std::min(hold * 2, 24.0) : 3;
+				half = true, since = now;
+			} else if (half && now - since > hold && s_workLately < 0.0150 && g_hostGpuBusy < 0.0150f) half = false, since = now;
+			ticks = late = 0;
+		}
+		g_hostHalfRate = !any && (half || HostActionUp(0x1DD9));   // eACTID_TITLESCREEN
+		if (g_hostHalfRate && !skipped) {
+			s_next += period;
+			skipped++;
+			return 1;
+		}
+	}
+#endif
 	if (now > s_next + period && skipped + 1 < g_options.logic / 30 && !(per > 1 && phase == per - 1 && !drawn)) {
 		s_next += period;   // the tick Present would have counted
 		skipped++;
@@ -1540,6 +1583,26 @@ static void ShowAtRenderScale() {
 	s_targetEpoch++;
 }
 
+#ifdef __vita__
+// JSRF_PROFILE: what the draws take of the game's thread, by part, in the log with the frame rate's line. Each part
+// is timed without what is timed inside it.
+extern "C" unsigned sceKernelGetProcessTimeLow(void);
+struct DrawPart {
+	enum { OTHER, HASH, PREPARE, HAND_OVER, FETCH, TEXTURES, PARTS };
+	static inline unsigned spent[PARTS], at;
+	static inline int now = -1;
+	static inline const bool on = getenv("JSRF_PROFILE") != nullptr;
+	int before;
+	DrawPart(int part) : before(now) { if (on) Turn(part); }
+	~DrawPart() { if (on) Turn(before); }
+	static void Turn(int part) {
+		unsigned time = sceKernelGetProcessTimeLow();
+		if (now >= 0) spent[now] += time - at;
+		at = time, now = part;
+	}
+};
+#endif
+
 // Where the frames since the last fps line spent their time, in seconds: the draws' calls, and Present's own parts
 static struct { double draws, blank, copy, end, wait, swap; } s_parts;
 
@@ -1578,6 +1641,13 @@ static void Present() {
 	s_hdrShowing = -1;
 	// a frame a tick of the game's logic, at the same pace the Xbox's 59.94 Hz has to 60
 	next += 1.0 / (REFRESH * g_options.logic / 60) * net::Pace() / (s_fast && s_fastTimes > 1 ? s_fastTimes : 1);   // (a network session keeps its machines together)
+#ifdef __vita__
+	// The game's clock keeps in step with the screen's: beside it, pictures were ready now just before a refresh and now
+	// just after. It is moved by a tenth of a millisecond at most, until they are ready some six before.
+	double slack = g_hostSlack;
+	s_slackSum += slack, s_slackLeast = std::min(s_slackLeast, slack), s_slackMost = std::max(s_slackMost, slack);
+	if (!s_fast && !net::Session()) next += std::clamp((slack - 0.006) * 0.05, -0.0001, 0.0001);
+#endif
 	s_swapCount = s_swapCount + 1;
 	if (s_fast) {
 		// a blank a frame, as the game's waits for one count them (CActMan::IdleSub)
@@ -1623,6 +1693,9 @@ static void Present() {
 	lastFrame = now;
 	double took = lastPresent ? now - lastPresent : 0;   // the game's work since the last Present
 	lastPresent = Seconds();
+#ifdef __vita__
+	if (took < 0.2) s_workLately += (took - s_workLately) * 0.05;
+#endif
 	if (s_slow && took > s_slow)
 		HostLog("slow frame %.2f ms (logic %.2f of which running %.0f%%, drawing %.2f, longest between draws %.2f, after %.2f, present %.2f): %u draws, %u kept, %u newly kept, %u vertices sent, draws %.2f ms, watch %.2f ms, texture hash %.2f ms, create %.2f ms x%u",
 		        took * 1000, (s_frameStats.first - (now - took)) * 1000,
@@ -1647,6 +1720,20 @@ static void Present() {
 		        frames / (now - last), work / frames * 1000, worst * 1000, s_stats.draws / frames, s_stats.cached / frames,
 		        s_stats.vertices / frames, s_stats.indices / frames, GeometryKept() >> 20);
 #ifdef __vita__
+#ifdef __vita__
+		unsigned shown[4];
+		HostShownFor(shown);
+		HostLog("   pictures on the screen for one refresh: %u, two: %u, three: %u, longer: %u%s; ready %.1f ms before (%.1f to %.1f)", shown[0], shown[1], shown[2], shown[3], g_hostHalfRate ? " (thirty a second)" : "",
+		        s_slackSum / frames * 1000, s_slackLeast * 1000, s_slackMost * 1000);
+		s_slackSum = s_slackMost = 0, s_slackLeast = 1;
+#endif
+#ifdef __vita__
+		if (DrawPart::on) {
+			auto ms = [&](int part) { float x = DrawPart::spent[part] / 1000.0f / frames; DrawPart::spent[part] = 0; return x; };
+			float other = ms(DrawPart::OTHER), hash = ms(DrawPart::HASH), prepare = ms(DrawPart::PREPARE), hand = ms(DrawPart::HAND_OVER), fetch = ms(DrawPart::FETCH);
+			HostLog("profile: of a frame's draws, ms: finding them %.1f, looking for changes %.1f, their state %.1f, handing over %.1f, those made anew %.1f", other, hash, prepare, hand, fetch);
+		}
+#endif
 		HostLog("   of a frame's ms: %llu draws solid, %.1f game, %.1f blank, %.1f draws, %.1f copy, %.1f end, %.1f wait, %.1f swap", s_stats.solid / frames, (work - s_parts.draws - s_parts.blank) / frames * 1000, s_parts.blank / frames * 1000,
 		        s_parts.draws / frames * 1000, s_parts.copy / frames * 1000, s_parts.end / frames * 1000, s_parts.wait / frames * 1000, s_parts.swap / frames * 1000);
 #endif
@@ -2118,6 +2205,7 @@ void __stdcall D3DDevice_SetTextureState_BumpEnv(DWORD stage, DWORD type, DWORD 
 void __stdcall D3DDevice_SetTransform(DWORD state, const XMatrix * matrix) {
 	if (state >= TS_MAX) return;
 	s_transforms[state] = *matrix;
+	s_transformEpoch++;
 	// the game culls against the 4:3 view it asked for: widen its two side planes to what the window shows
 	if (state == TS_PROJECTION && (const void *)matrix == (const void *)&g_projectionBuffer && s_wideScale < 1.0f) {
 		float tangent = matrix->m[2][3] / s_wideScale;
@@ -2260,6 +2348,7 @@ struct VertexShaderObject {
 	uint64_t id = 0;
 	uint64_t serial = 0;        // of this object: no other has it, as one made later may have its address
 	UINT constantCount = 1;     // the c registers its shader has (ProgramConstantCount)
+	int alphaFrom = -2;         // where its colour's alpha comes from (ProgramAlpha)
 	// its shader on the host for the attributes a draw supplies: found once (see ProgramShader)
 	struct { uint16_t attributes; gpu::Shader * shader; } shaders[4] = {};
 	int shaderCount = 0;
@@ -2343,7 +2432,15 @@ static void LayoutFromFvf(DWORD fvf, VertexLayout & layout) {
 }
 
 static VertexShaderObject * CurrentProgramObject() {
-	return (s_vertexHandle & 1) ? (VertexShaderObject *)HandleObject(s_vertexHandle - 1) : nullptr;
+	if (!(s_vertexHandle & 1)) return nullptr;
+	// (a draw asks this half a dozen times, and the table is behind a lock: the last answer is kept. The game's own
+	// thread alone asks.)
+	static DWORD handle;
+	static unsigned epoch;
+	static VertexShaderObject * object;
+	unsigned now = __atomic_load_n(&s_handleEpoch, __ATOMIC_ACQUIRE);
+	if (handle != s_vertexHandle || epoch != now) object = (VertexShaderObject *)HandleObject(s_vertexHandle - 1), handle = s_vertexHandle, epoch = now;
+	return object;
 }
 
 static const VertexLayout & CurrentLayout() {
@@ -2369,6 +2466,7 @@ HRESULT __stdcall D3DDevice_CreateVertexShader(const DWORD * declaration, const 
 		for (DWORD word : shader->program) hash = (hash ^ word) * 0x100000001B3ull;
 		shader->id = hash;
 		shader->constantCount = ProgramConstantCount(shader->program.data(), length);
+		shader->alphaFrom = ProgramAlpha(shader->program.data(), length);
 	}
 	*handle = NewHandle(shader, 0) | 1;
 	return S_OK;
@@ -2565,6 +2663,11 @@ struct PixelKey {
 };
 struct PixelKeyHash {
 	size_t operator()(const PixelKey & k) const {
+#ifdef __vita__   // (by 32 bits, which is what it multiplies at once)
+		uint32_t n = 0x9E3779B9u;
+		for (int i = 0; i < PIXEL_KEY_USED; i++) n = (n ^ k.words[i]) * 0x01000193u, n ^= n >> 15;
+		return n;
+#endif
 		uint64_t h = 0;
 		for (int i = 0; i < PIXEL_KEY_USED; i += 2) h = Mix(h ^ (k.words[i] | (uint64_t)k.words[i + 1] << 32));
 		return (size_t)h;
@@ -2639,6 +2742,11 @@ static FixedConstants s_fixedConstants;
 static PixelConstants s_pixelConstants;
 
 static void Unpack(DWORD colour, float * out) {
+#ifdef __vita__   // (no division: there are seventy of these in a draw whose constants changed)
+	static const struct Shares { float of[256]; Shares() { for (int i = 0; i < 256; i++) of[i] = i / 255.0f; } } shares;
+	out[0] = shares.of[colour >> 16 & 255], out[1] = shares.of[colour >> 8 & 255], out[2] = shares.of[colour & 255], out[3] = shares.of[colour >> 24];
+	return;
+#endif
 	out[0] = ((colour >> 16) & 255) / 255.0f;
 	out[1] = ((colour >> 8) & 255) / 255.0f;
 	out[2] = (colour & 255) / 255.0f;
@@ -2653,6 +2761,18 @@ static float AsFloat(DWORD v) {
 
 static XMatrix Multiply(const XMatrix & a, const XMatrix & b) {
 	XMatrix r;
+#ifdef __vita__   // (the compiler is told that no float is where it should be, vita/build.py, and does these one at a time)
+	float32x4_t b0 = vld1q_f32(b.m[0]), b1 = vld1q_f32(b.m[1]), b2 = vld1q_f32(b.m[2]), b3 = vld1q_f32(b.m[3]);
+	for (int i = 0; i < 4; i++) {
+		float32x4_t row = vld1q_f32(a.m[i]);
+		float32x4_t sum = vmulq_lane_f32(b0, vget_low_f32(row), 0);
+		sum = vmlaq_lane_f32(sum, b1, vget_low_f32(row), 1);
+		sum = vmlaq_lane_f32(sum, b2, vget_high_f32(row), 0);
+		sum = vmlaq_lane_f32(sum, b3, vget_high_f32(row), 1);
+		vst1q_f32(r.m[i], sum);
+	}
+	return r;
+#endif
 	for (int i = 0; i < 4; i++)
 		for (int j = 0; j < 4; j++)
 			r.m[i][j] = a.m[i][0] * b.m[0][j] + a.m[i][1] * b.m[1][j] + a.m[i][2] * b.m[2][j] + a.m[i][3] * b.m[3][j];
@@ -2804,6 +2924,13 @@ static gpu::Sampler SamplerOf(int stage, bool smooth, bool hd) {
 		}
 	};
 	gpu::Sampler s;
+#ifdef __vita__   // (most draws' are those of the draw before)
+	static struct Memo { DWORD of[10]; gpu::Sampler made; } memos[4];
+	const DWORD of[10] = { t[TSS_MINFILTER], t[TSS_MAGFILTER], t[TSS_MIPFILTER], t[TSS_ADDRESSU], t[TSS_ADDRESSV], t[TSS_ADDRESSW],
+	                       t[TSS_MIPMAPLODBIAS], t[TSS_MAXANISOTROPY], t[TSS_BORDERCOLOR], DWORD(smooth | hd << 1 | 4) };
+	Memo & memo = memos[stage];
+	if (!memcmp(of, memo.of, sizeof of)) return memo.made;
+#endif
 	memset(&s, 0, sizeof s);
 	bool minLinear = smooth || t[TSS_MINFILTER] >= 2, magLinear = smooth || t[TSS_MAGFILTER] >= 2, mipLinear = t[TSS_MIPFILTER] >= 2;
 	s.minLinear = minLinear;
@@ -2824,6 +2951,10 @@ static gpu::Sampler SamplerOf(int stage, bool smooth, bool hd) {
 		s.minLinear = s.magLinear = s.mipLinear = 1;
 		s.maxLod = 1000.0f;
 	}
+#ifdef __vita__
+	memcpy(memo.of, of, sizeof of);
+	memo.made = s;
+#endif
 	return s;
 }
 
@@ -3004,10 +3135,18 @@ static bool s_geometryNow;   // the draw at hand is of kept geometry
 static float s_colourLeast;   // the least alpha of the vertices' colours of the draw at hand
 
 // The least alpha a pixel of the draw may have, as far as it is known (0 where it is not)
-static float LeastAlpha(const uint32_t * key, const uint32_t fixed[4], bool transformed, uint16_t attributes, const bool textures[4]) {
+static float LeastAlpha(const uint32_t * key, const uint32_t fixed[4], bool transformed, uint16_t attributes, const bool textures[4],
+                        const VertexShaderObject * program) {
 	const DWORD * rs = D3D__RenderState;
-	if (key[0]) return 0;   // (combiners)
 	float diffuse = attributes & 8 ? s_colourLeast : s_vertexData[3][3];
+	bool known = true;
+	if (program) {
+		int from = program->alphaFrom;
+		known = from != -2;
+		diffuse = from == -1 ? 1 : from == -2 ? 0 : ((const float *)s_constants)[from & 1023] * (from & 1024 ? -1 : 1);
+	}
+	// (the least of the vertices' is not what each pixel has, but where it is one)
+	if (key[0]) return CombinerAlpha(key, textures, known && diffuse >= 1 ? 1 : NAN);
 	if (!transformed && fixed[0] & FIXED_LIGHTING) {
 		int source = fixed[0] & FIXED_COLORVERTEX ? fixed[3] & 3 : 0;
 		if (source == 2) return 0;
@@ -3045,6 +3184,9 @@ static float LeastAlpha(const uint32_t * key, const uint32_t fixed[4], bool tran
 #endif
 
 static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
+#ifdef __vita__
+	DrawPart part(DrawPart::PREPARE);
+#endif
 	const DWORD * rs = D3D__RenderState;
 	Bound b = CurrentTargets();
 
@@ -3251,12 +3393,27 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 				Unpack(rs[RS_AMBIENT], vc.ambient);
 				d.vertexConstantBytes = sizeof(FixedConstants);
 			}
+#ifdef __vita__
+			// (made again only when a matrix was set since; the normals' only for a draw whose shader looks at its normals)
+			static unsigned made, madeNormal;
+			bool normals = rs[RS_LIGHTING];
+			for (int s = 0; s < 4; s++) normals |= (fixed[1] >> (8 * s + 4) & 15) == 1 || (fixed[1] >> (8 * s + 4) & 15) == 3;
+			if (made != s_transformEpoch) {
+				made = s_transformEpoch;
+				vc.worldView = Multiply(s_transforms[TS_WORLD], s_transforms[TS_VIEW]);
+				vc.view = s_transforms[TS_VIEW];
+				vc.worldViewProjection = Multiply(vc.worldView, s_transforms[TS_PROJECTION]);
+				for (int s = 0; s < 4; s++) vc.texture[s] = s_transforms[TS_TEXTURE0 + s];
+			}
+			if (normals && madeNormal != s_transformEpoch) madeNormal = s_transformEpoch, vc.normal = NormalMatrix(vc.worldView);
+#else
 			XMatrix worldView = Multiply(s_transforms[TS_WORLD], s_transforms[TS_VIEW]);
 			vc.worldView = worldView;
 			vc.normal = NormalMatrix(worldView);
 			vc.view = s_transforms[TS_VIEW];
 			vc.worldViewProjection = Multiply(worldView, s_transforms[TS_PROJECTION]);
 			for (int s = 0; s < 4; s++) vc.texture[s] = s_transforms[TS_TEXTURE0 + s];
+#endif
 		}
 		vertex = FixedShader(fixed, attributes);
 	}
@@ -3271,7 +3428,9 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 	bool unseen = rs[RS_ALPHABLENDENABLE] && rs[RS_SRCBLEND] == 0 && rs[RS_DESTBLEND] == 1 && rs[RS_BLENDOP] == 0x8006 &&
 	              rs[RS_STENCILENABLE] && !views[0] && !views[1] && !views[2] && !views[3];
 	if (unseen) memset(pixelKey, 0, sizeof pixelKey);
-	float alpha = unseen || programmed ? 0 : LeastAlpha(pixelKey, fixed, transformed, attributes, opaque) * 255;
+	float alpha = unseen ? 0 : LeastAlpha(pixelKey, fixed, transformed, attributes, opaque, programmed ? object : nullptr) * 255;
+	static const bool asked = getenv("JSRF_NOSOLID") != nullptr;   // (a test: everything as the game asks for it)
+	if (asked) alpha = 0;
 	float reference = (float)(rs[RS_ALPHAREF] & 255);
 	// (a test every pixel passes is left out, blended or not: it keeps the chip from what it could tell before colouring)
 	if (pixelKey[1] == 8 || (pixelKey[1] == 5 && alpha >= reference + 0.51f) || (pixelKey[1] == 7 && alpha >= reference - 0.49f)) pixelKey[1] = 0;
@@ -3286,7 +3445,7 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 	static bool begun;   // something of the world has been drawn in this frame
 	if (sceneOf != s_swapCount) sceneOf = s_swapCount, begun = false;
 	bool layer = !begun && !solid && !unseen && !programmed && !transformed && plain && rs[RS_ALPHABLENDENABLE] && rs[RS_ZENABLE] &&
-	             !rs[RS_STENCILENABLE] && s_geometryNow && b.colour == BackTarget() && b.depth && !r.copyTo;
+	             !rs[RS_STENCILENABLE] && s_geometryNow && b.colour == BackTarget() && b.depth && !r.copyTo && !asked;
 	if (!layer && views[0]) begun = true;
 	d.later = layer;
 #endif
@@ -3751,7 +3910,12 @@ static void DrawPlaced(Place place, uint16_t attributes, gpu::Topology topology,
 		s_frameStats.kept += geometry != nullptr;
 		if (!geometry) s_frameStats.streamed += vertexCount;
 		if (r.copyTo) g_gpu->Copy(r.copyTo, r.copyFrom);
+#ifdef __vita__
+		DrawPart part(DrawPart::HAND_OVER);
+		double start = s_slow || DrawPart::on ? Seconds() : 0;   // (asking the time twice a draw is a millisecond of a frame)
+#else
 		double start = Seconds();
+#endif
 		// DEBUG: JSRF_SKIP=a-b leaves out the frame's draws a to b-1 (of those drawn here)
 		static long skipA = -1, skipB = -1;
 		static bool skipRead = (sscanf(getenv("JSRF_SKIP") ? getenv("JSRF_SKIP") : "", "%ld-%ld", &skipA, &skipB), true);
@@ -3763,7 +3927,11 @@ static void DrawPlaced(Place place, uint16_t attributes, gpu::Topology topology,
 		static long only = getenv("JSRF_ONLY") ? atol(getenv("JSRF_ONLY")) : -1;   // DEBUG: that draw of the scene alone
 		if (!(drawIndex >= skipA && drawIndex < skipB) && (only < 0 || drawIndex == only || drawIndex < 3))
 		g_gpu->Submit(d);
+#ifdef __vita__
+		double end = start ? Seconds() : 0;
+#else
 		double end = Seconds();
+#endif
 		s_parts.draws += end - start;
 		if (s_slow) {
 			s_frameStats.draw += end - start;
@@ -3828,6 +3996,30 @@ static uint64_t Rotate(uint64_t v, int n) { return v << n | v >> (64 - n); }
 
 static uint64_t HashBytes(const void * data, size_t bytes) {
 	const BYTE * p = (const BYTE *)data;
+#ifdef __vita__   // (the below multiplies by 64 bits, which this processor does in five steps: four times 32 here, sixteen at once)
+	uint32x4_t h[4] = { vdupq_n_u32(0x9E3779B9u ^ (uint32_t)bytes), vdupq_n_u32(0xC2B2AE3Du), vdupq_n_u32(0x27D4EB2Fu), vdupq_n_u32(0x165667B1u) };
+	static const uint32_t lanes[4] = { 0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE35u };
+	uint32x4_t by = vld1q_u32(lanes);
+	for (; bytes >= 64; bytes -= 64, p += 64) {
+		__builtin_prefetch(p + 256);
+		for (int i = 0; i < 4; i++) {
+			uint32x4_t x = vmulq_u32(veorq_u32(h[i], vreinterpretq_u32_u8(vld1q_u8(p + 16 * i))), by);
+			h[i] = veorq_u32(x, vshrq_n_u32(x, 15));
+		}
+	}
+	uint32_t all[16], sum[2] = { 0x9E3779B9u, 0x85EBCA77u };
+	for (int i = 0; i < 4; i++) vst1q_u32(all + 4 * i, h[i]);
+	auto add = [&](uint32_t w) {
+		sum[0] = (sum[0] ^ w) * 0x01000193u, sum[0] ^= sum[0] >> 15;
+		sum[1] = (sum[1] + w) * 0x9E3779B1u, sum[1] ^= sum[1] >> 13;
+	};
+	for (uint32_t w : all) add(w);
+	for (; bytes >= 4; bytes -= 4, p += 4) { uint32_t w; memcpy(&w, p, 4); add(w); }
+	uint32_t last = 0;
+	memcpy(&last, p, bytes);
+	add(last);
+	return (uint64_t)sum[0] << 32 | sum[1];
+#endif
 	uint64_t a = 0x9E3779B97F4A7C15ull ^ bytes, b = 0xC2B2AE3D27D4EB4Full, c = 0x165667B19E3779F9ull, d = 0x27D4EB2F165667C5ull;
 	for (; bytes >= 32; bytes -= 32, p += 32) {
 		uint64_t w[4];
@@ -3893,6 +4085,12 @@ struct GeometryKey {
 };
 struct GeometryKeyHash {
 	size_t operator()(const GeometryKey & k) const {
+#ifdef __vita__
+		uint32_t n = 0x9E3779B9u;
+		for (uint32_t w : { (uint32_t)k.indices, (uint32_t)k.vertices, (uint32_t)k.layout, (uint32_t)k.count, (uint32_t)k.first, (uint32_t)(k.stride << 8 | k.type) })
+			n = (n ^ w) * 0x01000193u, n ^= n >> 15;
+		return n;
+#endif
 		uint64_t h = Mix(k.indices ^ Mix(k.vertices));
 		h = Mix(h ^ k.layout);
 		h = Mix(h ^ (k.count | (uint64_t)k.first << 32));
@@ -3962,6 +4160,9 @@ static void GeometryFrame() {
 // entry for Watch to look at after.
 static bool DrawKept(DWORD type, UINT count, const WORD * indices, UINT first) {
 	s_watching = nullptr;
+#ifdef __vita__
+	DrawPart part(DrawPart::OTHER);
+#endif
 	if (Dumping()) return false;
 	const VertexLayout & layout = CurrentLayout();
 	const XResource * buffer = s_streams[0].buffer;
@@ -3985,6 +4186,9 @@ static bool DrawKept(DWORD type, UINT count, const WORD * indices, UINT first) {
 	if (sample == e.sample && e.same >= SURE && (s_drawFrame + ((uint32_t)(size_t)&e * 0x9E3779B1u >> 16)) % EVERY) look = false;
 #endif
 	if (look) {
+#ifdef __vita__
+		DrawPart part(DrawPart::HASH);
+#endif
 		if ((indices && HashBytes(indices, indexBytes) != e.indexHash) || HashBytes(vertices, vertexBytes) != e.vertexHash) {
 			Drop(e);
 			Changed(e);
@@ -4061,6 +4265,9 @@ static void DrawIndices(DWORD type, UINT count, const WORD * indices, UINT base,
 		if (DrawKept(type, count, indices, base)) return;
 		watching = s_watching;
 	}
+#ifdef __vita__
+	DrawPart part(DrawPart::FETCH);
+#endif
 	UINT low = 0xFFFFFFFF, high = 0;
 	for (UINT i = 0; i < count; i++) {
 		low = std::min<UINT>(low, indices[i]);

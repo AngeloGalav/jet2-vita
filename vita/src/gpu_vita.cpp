@@ -13,14 +13,18 @@
 // texture costs its disc size twice: once in the game's arena, once here. The init (window_vita.cpp) sizes the
 // pools with that in mind.
 #include "gpu.h"
+#include "gpu_thread.h"
 #include "hlsl2glsl.h"
 
 #include <vitaGL.h>
 #include <vitashark.h>
+#include <psp2/display.h>
+#include <psp2/kernel/processmgr.h>
 
 #include <stdio.h>
 #include <string.h>
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <utility>
 #include <vector>
@@ -30,7 +34,35 @@
 double HostSeconds();
 extern "C" SceGxmContext * gxm_context;   // vitaGL's
 void HostProfileFrame();
-extern "C" int HostCurrentDrawAction(void ** vtable);   // src/JSRF/Event/HostGlue.cpp
+extern bool g_hostHalfRate;   // host/device.cpp
+extern "C" uint32_t vsync_interval;   // vitaGL's own wait for the refresh
+
+// How many pictures stayed on the screen for one refresh, two, three and more since it was last asked
+static volatile unsigned s_shownFor[4];
+void HostShownFor(unsigned shown[4]) { for (int i = 0; i < 4; i++) shown[i] = __atomic_exchange_n(&s_shownFor[i], 0, __ATOMIC_RELAXED); }
+volatile float g_hostSlack = 0.006f;   // how long a picture was ready before the refresh that showed it, seconds (device.cpp)
+// Called as each is put up, by the display's own thread. vitaGL's wait after it counts from the wait before and is
+// over at once when a picture was late: the next was then put up within the same refresh, and one of the two was never
+// seen. So the picture is put up here, and stays for the refreshes it should (vitaGL puts the same one up again after,
+// which changes nothing, and does not wait).
+static void Showing(void * picture) {
+	static int last;   // the refresh that showed the one before
+	uint64_t ready = sceKernelGetProcessTimeWide();
+	int least = g_hostHalfRate ? 2 : 1;
+	for (int i = 0; i < least && sceDisplayGetVcount() - last < least - 1; i++) sceDisplayWaitVblankStart();
+	SceDisplayFrameBuf up = {};
+	up.size = sizeof up;
+	up.base = picture;
+	up.pitch = up.width = 960;
+	up.height = 544;
+	up.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
+	sceDisplaySetFrameBuf(&up, SCE_DISPLAY_SETBUF_NEXTFRAME);
+	sceDisplayWaitVblankStart();
+	g_hostSlack = float(sceKernelGetProcessTimeWide() - ready) * 1e-6f;
+	int now = sceDisplayGetVcount(), stayed = now - last;
+	last = now;
+	__atomic_add_fetch(&s_shownFor[stayed <= 1 ? 0 : stayed > 4 ? 3 : stayed - 1], 1, __ATOMIC_RELAXED);
+}
 
 namespace gpu {
 
@@ -52,7 +84,7 @@ struct gpu::Texture {
 
 struct gpu::Shader {
 	std::string text;    // its GLSL: what a linked program is kept in the cache by
-	GLuint shader = 0;   // compiled, not yet linked: a program needs both halves
+	GLuint shader = 0;   // its number
 	bool vertex = false;
 	std::vector<hlsl2glsl::Constant> constants;
 	uint16_t attributes = 0;
@@ -79,6 +111,7 @@ struct Linked {
 		bool pixel;   // from the pixel constants, else the vertex ones
 	};
 	std::vector<Upload> uploads;
+	std::vector<uint8_t> had[2];   // the vertex and the pixel constants it was last given
 	GLint attr[16];
 	GLint vertexId = -1;
 	GLint slices[4] = { -1, -1, -1, -1 }, texel[4] = { -1, -1, -1, -1 };
@@ -141,7 +174,7 @@ GLuint MakeProgram(const char * vertex, const char * fragment, const char * what
 	return prog;
 }
 
-class Vita : public Device {
+class Vita : public Renderer {
 public:
 	Vita() {
 		// Shark's own words on a shader it refuses. vitaGL only runs the compiler at link time, so a bad shader
@@ -152,11 +185,11 @@ public:
 		});
 		glFrontFace(GL_CCW);   // (D3D's front is clockwise, and the pictures are drawn upside down: see CreateShader)
 		glDisable(GL_CULL_FACE);
-		glEnable(GL_SCISSOR_TEST);
 		glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 		glPixelStorei(GL_PACK_ALIGNMENT, 1);
 
 		Said("as the renderer began");
+		vglSetDisplayCallback(Showing);
 		GLuint quad[16] = { 0 };
 		glGenBuffers(1, &quad[0]);
 		glBindBuffer(GL_ARRAY_BUFFER, quad[0]);
@@ -198,7 +231,12 @@ public:
 	// ---- textures ---------------------------------------------------------------------------------------------
 
 	Texture * CreateTexture(const TextureDesc & d, const SubData * initial) override {
-		Said("before a texture");
+		Texture * t = NewTexture(d);
+		Fill(t, d, initial);
+		return t;
+	}
+
+	Texture * NewTexture(const TextureDesc & d) override {
 		Texture * t = new Texture;
 		t->serial = ++textureSerial;
 		t->width = d.width;
@@ -206,9 +244,13 @@ public:
 		t->depth = d.depth;
 		t->format = d.format;
 		t->kind = d.kind;
-		if (d.format == FORMAT_DEPTH) {   // a depth surface: the target it is used with has the buffer itself
-			return t;   // (nothing of GL's: see Texture's depthClears)
-		}
+		return t;
+	}
+
+	void Fill(Texture * t, const TextureDesc & d, const SubData * initial) override {
+		Said("before a texture");
+		// a depth surface: the target it is used with has the buffer itself (nothing of GL's: see Texture's depthClears)
+		if (d.format == FORMAT_DEPTH) return;
 		glGenTextures(1, &t->tex);
 		t->target = d.kind == KIND_CUBE ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
 		glBindTexture(t->target, t->tex);
@@ -261,7 +303,6 @@ public:
 		glBindTexture(t->target, 0);
 		boundTex[0] = ~0u;   // (the next draw binds its own again)
 		if (GLenum error = glGetError()) HostLog("vitaGL: texture %ux%u x%u kind %d format %d had error %04x", d.width, d.height, d.depth, d.kind, d.format, error);
-		return t;
 	}
 
 	// A level's blocks from rows to the chip's order: the bits of the column and the row by turns, the row's first, and
@@ -303,11 +344,10 @@ public:
 		glBindFramebuffer(GL_FRAMEBUFFER, TargetFbo(target));
 		glViewport(0, 0, GLsizei(target->width), GLsizei(target->height));
 		if (!rects) {
-			glDisable(GL_SCISSOR_TEST);   // (the last draw's: the whole target is cleared)
+			Scissor(nullptr);   // (the last draw's: the whole target is cleared)
 			glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 			glClearColor(rgba[0], rgba[1], rgba[2], rgba[3]);
 			glClear(GL_COLOR_BUFFER_BIT);
-			glEnable(GL_SCISSOR_TEST);
 			return;
 		}
 		for (UINT i = 0; i < count; i++) FillRect(target, rects[i], rgba);
@@ -325,9 +365,8 @@ public:
 		if (larger) Clock(0);
 		glBindFramebuffer(GL_FRAMEBUFFER, TargetFbo(to));
 		glViewport(0, 0, GLsizei(to->width), GLsizei(to->height));
-		glDisable(GL_SCISSOR_TEST);   // (the last draw's: the whole picture is copied)
+		Scissor(nullptr);   // (the last draw's: the whole picture is copied)
 		DrawQuad(from->tex, to->width == from->width && to->height == from->height ? GL_NEAREST : GL_LINEAR);
-		glEnable(GL_SCISSOR_TEST);
 		if (larger) Clock(1);
 	}
 
@@ -372,22 +411,9 @@ public:
 			if (end == std::string::npos) end = p.glsl.rfind('}');
 			p.glsl.insert(end, "\tgl_Position.y = -gl_Position.y;\n");
 		}
-		GLuint sh = glCreateShader(stage == STAGE_VERTEX ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER);
-		const char * text = p.glsl.c_str();
-		glShaderSource(sh, 1, &text, nullptr);
-		glCompileShader(sh);
-		GLint ok = 0;
-		glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
-		if (!ok) {
-			char log[4096];
-			glGetShaderInfoLog(sh, sizeof log, nullptr, log);
-			HostLog("vitaGL: %s would not compile: %s", stage == STAGE_VERTEX ? "vertex" : "pixel", log);
-			HostLog("---- GLSL ----\n%s", p.glsl.c_str());
-			glDeleteShader(sh);
-			return nullptr;
-		}
 		Shader * s = new Shader;
-		s->shader = sh;
+		static std::atomic<GLuint> made{ 0 };   // (a number of ours: GL has nothing of it until it is linked, LinkFor)
+		s->shader = ++made;
 		s->text = p.glsl;
 		s->vertex = stage == STAGE_VERTEX;
 		s->constants = p.constants;
@@ -397,16 +423,27 @@ public:
 		return s;
 	}
 
-	bool ShaderCached(Stage, const std::string &) override { return true; }   // made here, now, on this thread
+	bool ShaderCached(Stage, const std::string &) override { return true; }   // (translated at once, on the thread that asks)
 
 	// ---- geometry ---------------------------------------------------------------------------------------------
 
 	Geometry * CreateGeometry(const float * vertices, UINT stride, UINT vertexCount, const uint32_t * indices,
 	                          UINT indexCount) override {
+		Geometry * g = NewGeometry(stride, vertexCount, indexCount);
+		Fill(g, vertices, indices);
+		return g;
+	}
+
+	Geometry * NewGeometry(UINT stride, UINT vertexCount, UINT indexCount) override {
 		Geometry * g = new Geometry;
 		g->stride = stride;
 		g->vertexCount = vertexCount;
 		g->indexCount = indexCount;
+		return g;
+	}
+
+	void Fill(Geometry * g, const float * vertices, const uint32_t * indices) override {
+		UINT stride = g->stride, vertexCount = g->vertexCount, indexCount = g->indexCount;
 		if (indexCount) {
 			glGenBuffers(1, &g->ibo);
 			glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g->ibo);
@@ -429,7 +466,6 @@ public:
 		glBindBuffer(GL_ARRAY_BUFFER, 0);
 		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 		boundVbo = boundIbo = 0;
-		return g;
 	}
 
 	void Release(Geometry * g) override {
@@ -469,7 +505,28 @@ public:
 		DrawNow(r);
 	}
 
+	// JSRF_PROFILE: which part of handing a draw to the chip takes the time, in the log every five seconds
+	enum Part { PART_TARGET, PART_STATE, PART_TEXTURES, PART_CONSTANTS, PART_STREAMED, PART_ATTRIBUTES, PART_DRAW, PARTS };
+	uint32_t partAt = 0, partSpent[PARTS] = {}, partDraws = 0, partStreamed = 0;
+	const bool parts = getenv("JSRF_PROFILE") != nullptr;
+	void Spent(Part part) {
+		if (!parts) return;
+		uint32_t now = sceKernelGetProcessTimeLow();
+		partSpent[part] += now - partAt;
+		partAt = now;
+	}
+	void SayParts() {
+		static double last;
+		if (!parts || HostSeconds() - last < 5) return;
+		last = HostSeconds();
+		float n = std::max(partDraws, 1u);
+		HostLog("profile: us a draw of %u (%u streamed): program and target %.1f, state %.1f, textures %.1f, constants %.1f, streamed %.1f, attributes %.1f, draw %.1f", partDraws, partStreamed,
+		        partSpent[0] / n, partSpent[1] / n, partSpent[2] / n, partSpent[3] / n, partSpent[4] / n, partSpent[5] / n, partSpent[6] / n);
+		memset(partSpent, 0, sizeof partSpent), partDraws = partStreamed = 0;
+	}
+
 	void DrawNow(const Draw & r) {
+		if (parts) partAt = sceKernelGetProcessTimeLow(), partDraws++, partStreamed += !r.geometry;
 		if (!r.colour || !r.vertexShader || !r.pixelShader) return;
 		RECT s = r.scissor;
 		s.left = std::max(s.left, LONG(0));
@@ -477,21 +534,21 @@ public:
 		s.right = std::min(s.right, (LONG)r.colour->width);
 		s.bottom = std::min(s.bottom, (LONG)r.colour->height);
 		UINT indexCount = r.geometry ? r.geometry->indexCount : r.indexCount;
+		if (kind == 10) indexCount = std::min(indexCount, 3u);
 		if (s.right <= s.left || s.bottom <= s.top || !indexCount) return;
 		if (kind) {   // JSRF_KINDS=1 (Clock)
 			const State & k = r.state;
 			bool textured = r.textures[0] && r.textures[0]->tex;
 			if ((kind == 1 && !textured) || (kind == 2 && k.stencilEnable) || (kind == 3 && k.blendEnable) ||
 			    (kind == 4 && !k.blendEnable) || (kind == 5 && !r.geometry) || kind == 6) return;
+			if (kind >= 7) s = { s.left, s.top, std::min(s.right, s.left + 8), std::min(s.bottom, s.top + 8) };
 		}
 		if (costing) {   // JSRF_DRAWCOST=1 (Cost)
 			int index = drawnNow++;
 			if (index >= drawLimit) return;
 			if (index == drawLimit - 1) {
-				void * vtable = nullptr;
-				HostCurrentDrawAction(&vtable);
 				Texture * t0 = r.textures[0], * t1 = r.textures[1];
-				snprintf(lastDraw, sizeof lastDraw, "%08x %u indices %u vertices%s%s%s%s tex %ux%u f%d + %ux%u f%d ps %u", (unsigned)(uintptr_t)vtable, indexCount,
+				snprintf(lastDraw, sizeof lastDraw, "%08x %u indices %u vertices%s%s%s%s tex %ux%u f%d + %ux%u f%d ps %u", (unsigned)(uintptr_t)owner, indexCount,
 				         r.geometry ? r.geometry->vertexCount : r.vertexCount, r.state.blendEnable ? " blended" : "", r.state.stencilEnable ? " stencil" : "",
 				         r.state.writeMask ? "" : " colourless", r.geometry ? "" : " streamed", t0 ? t0->width : 0, t0 ? t0->height : 0, t0 ? t0->format : 0,
 				         t1 ? t1->width : 0, t1 ? t1->height : 0, t1 ? t1->format : 0, r.pixelShader->shader);
@@ -502,14 +559,14 @@ public:
 		if (l->program != boundProgram) {
 			glUseProgram(l->program);
 			boundProgram = l->program;
-			haveConstants = false;
 		}
 
 		glBindFramebuffer(GL_FRAMEBUFFER, TargetFbo(r.colour));
 		if (r.depth) ReadyDepth(r.colour, r.depth);
 
 		glViewport(GLint(r.viewport[0]), GLint(r.viewport[1]), GLint(r.viewport[2]), GLint(r.viewport[3]));
-		glScissor(s.left, s.top, GLint(s.right - s.left), GLint(s.bottom - s.top));
+		Scissor(s.left == 0 && s.top == 0 && s.right == (LONG)r.colour->width && s.bottom == (LONG)r.colour->height ? nullptr : &s);
+		Spent(PART_TARGET);
 		// (most draws are drawn as the one before)
 		if (stateKnown && appliedRef == r.stencilRef && appliedDepth == !!r.depth && !memcmp(&applied, &r.state, sizeof applied))
 			goto stated;
@@ -524,6 +581,7 @@ public:
 			glDepthMask(GL_FALSE);
 		}
 	stated:
+		Spent(PART_STATE);
 
 		for (int i = 0; i < 4; i++) {
 			glActiveTexture(GL_TEXTURE0 + i);
@@ -547,8 +605,11 @@ public:
 			}
 		}
 		glActiveTexture(GL_TEXTURE0);
+		Spent(PART_TEXTURES);
 
-		UploadConstants(l, r);
+		UploadStage(l, r.vertexConstants, r.vertexConstantBytes, false);
+		UploadStage(l, r.pixelConstants, r.pixelConstantBytes, true);
+		Spent(PART_CONSTANTS);
 
 		GLuint vbo = 0, ibo = 0;
 		UINT stride = r.stride;
@@ -569,6 +630,7 @@ public:
 		if (vbo != boundVbo) glBindBuffer(GL_ARRAY_BUFFER, vbo), boundVbo = vbo;
 		if (ibo != boundIbo) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo), boundIbo = ibo;
 
+		Spent(PART_STREAMED);
 		uint16_t attributes = r.vertexShader->attributes;
 		int want = 0;
 		for (int i = 0, dense = 0; i < 16; i++) {
@@ -579,7 +641,8 @@ public:
 				continue;
 			}
 			glEnableVertexAttribArray(GLuint(loc));
-			glVertexAttribPointer(GLuint(loc), 4, GL_FLOAT, GL_FALSE, GLint(stride), (const void *)(uintptr_t)(dense * 16));
+			if (kind == 9 && i) { glDisableVertexAttribArray(GLuint(loc)); dense++; continue; }
+			glVertexAttribPointer(GLuint(loc), kind != 8 ? 4 : i == 0 ? 3 : i >= 9 ? 2 : 4, GL_FLOAT, GL_FALSE, GLint(stride), (const void *)(uintptr_t)(dense * 16));
 			want |= 1 << loc;
 			dense++;
 		}
@@ -596,6 +659,7 @@ public:
 		enabled = want;
 
 		Said("before a draw");
+		Spent(PART_ATTRIBUTES);
 		// (a draw of no colour is one of depth and stencil alone: the chip is told so. With a pixel shader that writes
 		// nothing it is taken for a solid surface, and hides whatever it is in front of.)
 		if (!r.state.writeMask) sceGxmSetFrontFragmentProgramEnable(gxm_context, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
@@ -603,16 +667,18 @@ public:
 		               r.geometry ? r.geometry->indexType : GL_UNSIGNED_INT, nullptr);
 		if (!r.state.writeMask) sceGxmSetFrontFragmentProgramEnable(gxm_context, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
 		Said("at a draw");
+		Spent(PART_DRAW);
 	}
 
 	void EndFrame(Texture * back, UINT pictureWidth, UINT pictureHeight) override {
 		if (waits) DrawWaiting();
+		SayParts();
 		Clock(2);
 		Cost();
 		stateKnown = false;
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 		glViewport(0, 0, 960, 544);
-		glDisable(GL_SCISSOR_TEST);
+		Scissor(nullptr);
 		glDisable(GL_DEPTH_TEST);
 		glDisable(GL_STENCIL_TEST);
 		glDisable(GL_BLEND);
@@ -627,7 +693,6 @@ public:
 			glViewport(GLint(x), GLint(544 - y - h), GLsizei(w), GLsizei(h));
 			DrawQuad(back->tex, GL_LINEAR, true);
 		}
-		glEnable(GL_SCISSOR_TEST);
 	}
 
 	// JSRF_GPUTIME=1 (a test): how long the graphics chip is at each part of a frame after the last of it was given to
@@ -665,18 +730,25 @@ public:
 		double from = HostSeconds();
 		glFinish();
 		spent[part] += HostSeconds() - from;
-		if (part == 3 && ++count == 40) {
-			HostLog("   the graphics chip, ms a frame: scene %.1f, enlarging %.1f, over it %.1f, to the screen %.1f", spent[0] / 40 * 1000, spent[1] / 40 * 1000, spent[2] / 40 * 1000, spent[3] / 40 * 1000);
-			static const char * const kinds[] = { "all", "all but the untextured", "all but the stencil's", "all but the blended", "all but the solid", "all but the streamed", "none" };
+		if (part == 3 && ++count == 15) {
+			HostLog("   the graphics chip, ms a frame: scene %.1f, enlarging %.1f, over it %.1f, to the screen %.1f", spent[0] / 15 * 1000, spent[1] / 15 * 1000, spent[2] / 15 * 1000, spent[3] / 15 * 1000);
+			static const char * const kinds[] = { "all", "all but the untextured", "all but the stencil's", "all but the blended", "all but the solid", "all but the streamed", "none", "all, in 8 pixels by 8: the vertices alone",
+				"the vertices, their attributes shorter", "the vertices, their first attribute alone", "of each draw one triangle" };
 			HostLog("   (drawn: %s)", kinds[kind]);
 			static const bool each = getenv("JSRF_KINDS") != nullptr;   // each kind of draw left out in turn, to see what it costs
-			if (each) kind = (kind + 1) % 7;
+			if (each) {   // (JSRF_KINDS=0,7,10: those by turns)
+				static std::vector<int> turns;
+				static size_t turn;
+				if (turns.empty()) for (const char * at = getenv("JSRF_KINDS"); at && *at; at = strchr(at, ',') ? strchr(at, ',') + 1 : nullptr) turns.push_back(std::clamp(atoi(at), 0, 10));
+				kind = turns[turn++ % turns.size()];
+			}
 			memset(spent, 0, sizeof spent), count = 0;
 		}
 	}
 
 	void Present() override {
 		Clock(3);
+		vsync_interval = 0;   // (Showing waits)
 		vglSwapBuffers(GL_FALSE);   // (what it asks is whether a dialog of the system's is up, not whether to wait for a blank)
 	}
 	void SetVSync(bool on) override { vglWaitVblankStart(on ? GL_TRUE : GL_FALSE); }   // (vitaGL's own setting is on)
@@ -694,8 +766,6 @@ private:
 	char boundSampler[4][sizeof(Sampler)];
 	int enabled = 0;
 	GLuint dynVbo = 0, dynIbo = 0;
-	std::vector<float> lastVertex, lastPixel;
-	bool haveConstants = false;
 	std::map<std::pair<GLuint, GLuint>, Linked *> linked;
 
 	GLuint TargetFbo(Texture * t) {
@@ -718,6 +788,22 @@ private:
 		return t->fbo;
 	}
 
+	// The part of the target that is drawn to; null: all of it. Each time vitaGL is told, the same as before or not, it
+	// covers the whole target with a mask before the next draw. Told at every draw, that was more than half of the
+	// graphics chip's frame: it is told when it changes, and has no scissor at all where nothing is to be cut.
+	bool scissored = false;
+	RECT scissor = {};
+	void Scissor(const RECT * s) {
+		if (!s) {
+			if (scissored) glDisable(GL_SCISSOR_TEST), scissored = false;
+			return;
+		}
+		if (scissored && !memcmp(&scissor, s, sizeof scissor)) return;
+		if (!scissored) glEnable(GL_SCISSOR_TEST), scissored = true;
+		scissor = *s;
+		glScissor(s->left, s->top, GLint(s->right - s->left), GLint(s->bottom - s->top));
+	}
+
 	// The bound target's depth buffer, as the depth surface it is drawn to with was last cleared
 	void ReadyDepth(Texture * colour, const Texture * depth) {
 		bool other = colour->depthOf != depth->serial;   // (another surface's: what was in it is not this one's)
@@ -728,13 +814,12 @@ private:
 		colour->depthOf = depth->serial;
 		colour->depthSeen = depth->depthClears;
 		colour->stencilSeen = depth->stencilClears;
-		glDisable(GL_SCISSOR_TEST);
+		Scissor(nullptr);
 		glDepthMask(GL_TRUE);
 		glStencilMask(0xFF);
 		glClearDepthf(depth->clearZ);
 		glClearStencil(depth->clearStencil);
 		glClear(clear);
-		glEnable(GL_SCISSOR_TEST);
 	}
 
 	// What GL has had an error at since it was last asked, said where it was found: the error stays until it is asked
@@ -787,28 +872,22 @@ private:
 		} else glDisable(GL_POLYGON_OFFSET_FILL);
 	}
 
-	void UploadConstants(Linked * l, const Draw & r) {
-		if (!haveConstants || lastVertex.size() != r.vertexConstantBytes / 4 ||
-		    memcmp(lastVertex.data(), r.vertexConstants, r.vertexConstantBytes) != 0) {
-			lastVertex.assign((const float *)r.vertexConstants, (const float *)r.vertexConstants + r.vertexConstantBytes / 4);
-			for (const Linked::Upload & u : l->uploads) {
-				if (u.pixel || u.loc < 0 || size_t(u.offset) + size_t(u.slots) * 16 > r.vertexConstantBytes) continue;
-				const float * at = (const float *)r.vertexConstants + u.offset / 4;
-				if (u.matrix) glUniformMatrix4fv(u.loc, GLint(u.slots / 4), GL_FALSE, at);
-				else glUniform4fv(u.loc, GLint(u.slots), at);
-			}
+	// GL keeps a program's constants while others are drawn with, so what a program was last given is kept with it, and
+	// it is given what has changed since: of the world's draws mostly a matrix or two. (Given everything at each change
+	// of program, this was half of what a draw cost the processor.)
+	static void UploadStage(Linked * l, const void * constants, UINT bytes, bool pixel) {
+		std::vector<uint8_t> & had = l->had[pixel];
+		bool all = had.size() != bytes;
+		if (!all && !memcmp(had.data(), constants, bytes)) return;
+		if (all) had.resize(bytes);
+		for (const Linked::Upload & u : l->uploads) {
+			if (u.pixel != pixel || u.loc < 0 || size_t(u.offset) + size_t(u.slots) * 16 > bytes) continue;
+			const uint8_t * at = (const uint8_t *)constants + u.offset;
+			if (!all && !memcmp(&had[u.offset], at, size_t(u.slots) * 16)) continue;
+			if (u.matrix) glUniformMatrix4fv(u.loc, GLint(u.slots / 4), GL_FALSE, (const float *)at);
+			else glUniform4fv(u.loc, GLint(u.slots), (const float *)at);
 		}
-		if (!haveConstants || lastPixel.size() != r.pixelConstantBytes / 4 ||
-		    memcmp(lastPixel.data(), r.pixelConstants, r.pixelConstantBytes) != 0) {
-			lastPixel.assign((const float *)r.pixelConstants, (const float *)r.pixelConstants + r.pixelConstantBytes / 4);
-			for (const Linked::Upload & u : l->uploads) {
-				if (!u.pixel || u.loc < 0 || size_t(u.offset) + size_t(u.slots) * 16 > r.pixelConstantBytes) continue;
-				const float * at = (const float *)r.pixelConstants + u.offset / 4;
-				if (u.matrix) glUniformMatrix4fv(u.loc, GLint(u.slots / 4), GL_FALSE, at);
-				else glUniform4fv(u.loc, GLint(u.slots), at);
-			}
-		}
-		haveConstants = true;
+		memcpy(had.data(), constants, bytes);
 	}
 
 	// The programs, compiled, are kept in shaders\, as the other renderers' are: Sony's compiler takes a second or more
@@ -872,6 +951,7 @@ private:
 		if (it != linked.end()) return it->second;
 		GLuint prog = glCreateProgram();
 		if (!LoadProgram(prog, vs, ps)) {
+			double from = HostSeconds();
 			std::string vertex = vs->text, pixel = ps->text;
 			Trim(vertex, pixel);
 			// (the colours in halves, which the pixel processor works on two at a time; the coordinates stay whole)
@@ -889,6 +969,7 @@ private:
 			glLinkProgram(prog);
 			for (GLuint made : both) glDeleteShader(made);
 			SaveProgram(prog, vs, ps);
+			HostLog("a pair of shaders compiled in %.0f ms", (HostSeconds() - from) * 1000);
 		}
 		GLint ok = 0;
 		glGetProgramiv(prog, GL_LINK_STATUS, &ok);
@@ -925,7 +1006,6 @@ private:
 		bindTextures(vs);
 		bindTextures(ps);
 		linked[key] = l;
-		haveConstants = false;
 		return l;
 	}
 
@@ -946,6 +1026,7 @@ private:
 		LONG left = std::max(r.left, LONG(0)), top = std::max(r.top, LONG(0));
 		LONG right = std::min(r.right, (LONG)target->width), bottom = std::min(r.bottom, (LONG)target->height);
 		if (right <= left || bottom <= top) return;
+		Scissor(nullptr);   // (the viewport is the rectangle)
 		glViewport(GLint(left), GLint(top), GLint(right - left), GLint(bottom - top));
 		glUseProgram(solid);
 		glUniform4f(solidColour, rgba[0], rgba[1], rgba[2], rgba[3]);
@@ -990,7 +1071,6 @@ private:
 		boundVbo = quadVbo;
 		glDrawArrays(GL_TRIANGLE_STRIP, turned ? 4 : 0, 4);
 		boundProgram = ~0u;   // the caller's program is not current any more
-		haveConstants = false;
 	}
 
 };
@@ -998,8 +1078,12 @@ private:
 }  // namespace
 
 Device * CreateVulkan(SDL_Window *, UINT, UINT) {
-	static Vita device;
-	return &device;
+	auto make = []() -> Renderer * {
+		static Vita device;
+		return &device;
+	};
+	static const bool one = getenv("JSRF_ONETHREAD") && atoi(getenv("JSRF_ONETHREAD"));
+	return one ? make() : OnAThread(make);
 }
 
 bool DisplayHdr(SDL_Window *, float * peak) {
