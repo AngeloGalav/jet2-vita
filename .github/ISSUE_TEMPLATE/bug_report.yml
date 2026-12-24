@@ -1,0 +1,66 @@
+name: Bug report
+description: Something looks or plays differently from the Xbox game, crashes, or runs badly on the Vita
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please look at [what is already known to be open](https://github.com/AngeloGalav/jet2-vita#status) first.
+
+        Please don't attach the disc image or any of the game's files. Screenshots, photos, videos and crash dumps are fine.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release you installed, e.g. v0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device
+      options: [PS Vita 1000 (OLED), PS Vita 2000 (LCD), PS TV, Other]
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware and homebrew setup
+      description: Firmware version, and whether you use overclock or other plugins
+  - type: input
+    id: disc
+    attributes:
+      label: Game disc
+      description: The region of your Xbox disc. The USA disc is the one tested.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what the Xbox game does instead if you know
+    validations:
+      required: true
+  - type: textarea
+    id: where
+    attributes:
+      label: Where in the game
+      description: Level and mission, whether you started a new game or loaded a save, and what you were doing
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+  - type: textarea
+    id: settings
+    attributes:
+      label: Settings you changed
+      description: For slowness or wrong graphics, e.g. resolution, frame rate, draw distances, texture quality
+  - type: textarea
+    id: dump
+    attributes:
+      label: Crash dump
+      description: If the game crashed, the newest `psp2core` file from `ux0:data/`. Put it in a .zip and drag it in.
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or other notes

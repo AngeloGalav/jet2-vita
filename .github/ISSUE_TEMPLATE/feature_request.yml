@@ -1,0 +1,15 @@
+name: Suggestion
+description: An idea or a missing feature
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: What it fixes or improves, and how the Xbox game does it if you know
