@@ -22,10 +22,10 @@ jet2-vita plays Jet Set Radio Future from the Xbox disc's own files, as native c
 
 - The Xbox game itself, compiled for the Vita's processor: no emulation
 - Runs at the display's 960 x 544, or at 480p or 408p, which can be changed while playing
-- About 30 fps in the busiest streets, and more elsewhere; it can be capped at 60 or 30, or not at all
-- A thread of its own for the graphics, and only the draws that need it blended or tested: both cost this chip dearly
+- About 30 fps in the busiest streets, and more elsewhere; it is capped at 30 unless the settings say otherwise
+- The drawing spread over three of the processor's cores, and only the draws that need it blended or tested: both cost this chip dearly
 - The game's own shaders, translated on the console and kept on the card
-- Draw distances of the stage and of its objects, fog, the cans' glow, texture quality and texture filtering in the settings
+- Draw distances of the stage and of its objects, fog, the cans' glow, the number of pedestrians, texture quality and texture filtering in the settings
 - The PlayStation's buttons in the game's prompts, both sticks, and a free camera on the right one
 - Saves on the memory card, in `ux0:data/jet2/save`
 
@@ -38,7 +38,7 @@ You need:
 - your own Jet Set Radio Future disc for the Xbox, as an ISO (the USA disc is the one tested)
 - on your computer: Python 3
 
-1. Build `Jet2-vita.vpk` ([how](#building-and-working-on-it)) and install it with VitaShell. There is no release to download yet.
+1. Download `Jet2-vita.vpk` from the [latest release](https://github.com/AngeloGalav/jet2-vita/releases/latest) and install it with VitaShell.
 2. Take the game's files out of your ISO:
    ```sh
    git clone https://github.com/AngeloGalav/jet2-vita && cd jet2-vita
@@ -71,12 +71,13 @@ They are in the game's own settings, from the title or the pause menu. If the ga
 
 | Setting | Choices |
 | --- | --- |
-| Screen Resolution | 544p, 480p, 408p |
-| Frame Rate | Capped (60 or 30), Capped (30), Uncapped |
+| Screen Resolution | 544p (default), 480p, 408p |
+| Frame Rate | Capped (30) (default), Capped (60 or 30), Uncapped |
 | Draw Distance | 2000 to 5000 (the original's) |
 | Object Draw Distance | 250 to 1000 (the original's is 500) |
 | Texture Quality | High (original), Medium (half), Low (quarter) |
 | Fog, Can Glow (the light around the spray cans) | On, Off |
+| Pedestrians (how many people are in the streets) | All, Half, Few, None |
 
 The title screen always keeps to 30 fps.
 
@@ -106,7 +107,7 @@ Playable, from the title through the first stages, with sound, the HUD and graff
 | [docs/JET2.md](docs/JET2.md) | Jet2's own README: the PC, Mac and Android versions |
 | [docs/MODDING.md](docs/MODDING.md) | Jet2's modding guide |
 
-`vita/console.sh` puts a build on the console over Wi-Fi and fetches its logs and crash dumps. The log is `ux0:data/jet2/jsrf.log`, and those of runs that crashed are in `ux0:data/jet2/logs`: attach it to a report of a problem.
+`vita/console.sh` puts a build on the console over Wi-Fi and fetches its logs and crash dumps. `python3 vita/build.py --release` makes the package that is published: it has none of the tests' switches, menus, timing or logging. To report a problem, say what you were doing and where, and attach the newest `psp2core` file from `ux0:data/` if the game crashed.
 
 ## Thanks
 

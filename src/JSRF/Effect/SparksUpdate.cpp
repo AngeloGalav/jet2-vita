@@ -353,7 +353,7 @@ void CSparks::Exec1Default() {
 	for (UINT i = 0; i < this->count; i++) {
 		if (this->objects[i].data.flags & 0x10000000) {
 			// whether the frame's draws saw it (a tick's draw may be skipped)
-			if (g_frame) {
+			if (g_frame && g_drawFollows) {
 				if (this->objects[i].state == 3 && this->objects[i].drawn_MAYBE == 0) {
 					this->objects[i].state = 10;
 				}
@@ -532,7 +532,7 @@ void CSparks::Exec1Default() {
 				break;
 			}
 			}
-			if (g_frame) {
+			if (g_frame && g_drawFollows) {
 				this->objects[i].regionVisible = 0;
 				this->objects[i].drawn_MAYBE = 0;
 				this->objects[i].inView_MAYBE = 0;

@@ -1663,7 +1663,44 @@ void CMission::WaitStage1() {
 // Address: 0x000524E0
 // Status: matching
 // Plays the event of the blocking command (id 0x1DDB) and waits for it (state 0x13).
+#ifdef PORT_DEV
+// port: the test builds' menu (Menu/DevMenu.cpp)
+int DevMenuEvent();
+void DevMenuEventBegins(int event);
+void DevMenuEventFails();
+void DevMenuEventEnds(int event);
+
+// port: that menu's way out of the mission in play, asked each tick until the sequence is where a mission begins. The
+// mission ends as by the pause screen's Return to Title (RunTransition), from any step that neither reads files nor makes
+// or ends something; the pause and the choices end with it, a scene before it (CEventPlayer). The sequence goes on to its
+// step 14, the title's choice, which is New Game.
+void DevMenuLeave() {
+	static int s_reading;
+	CMission * mission = (CMission *)g_lpActMan->GetAction(eACTID_MISSION);
+	if (mission == NULL || g_lpActMan->m_bEvent || g_lpActMan->GetAction(eACTID_EVENT) != NULL) return;
+	if (mission->missionId == 90) return;   // (the title's own: its menu begins New Game)
+	UINT state = mission->nextSwitcherFunction;
+	if (!(state >= 0xF && state <= 0x5C) && state != 0x69 && state != 0x6A && state != 0x6E) return;
+	if (IsReadPending() && ++s_reading < 600) return;
+	s_reading = 0;
+	HostLog("dev menu: leaving mission %x in state %x", (unsigned)mission->missionId, state);
+	if (CActBase * pause = g_lpActMan->GetAction(eACTID_PAUSESCREEN)) {
+		pause->SetDelete(pause);
+		pause->SetDeleteChild(pause->m_lpChild);
+	}
+	g_lpActMan->setCoveredPauseNextFrame(FALSE);
+	g_lpActMan->setUncoveredPauseNextFrame(FALSE);
+	g_lpActMan->setFreezeCamNextFrame(FALSE);
+	g_lpActMan->SetGlobal((eGLOBAL)460, 0);
+	g_lpActMan->SetGlobal((eGLOBAL)0x199, 14);
+	mission->nextSwitcherFunction = 0x63;
+}
+
+#endif
 void CMission::playEvent_1() {
+#ifdef PORT_DEV
+	DevMenuEventBegins(currentBlockingCmd->args[0].i);
+#endif
 	new Event(this, eACTID_EVENT, (eACTFLAG)0x20, currentBlockingCmd->args[0].i);
 	setManyPlayerStateFieldsToOne();
 	nextSwitcherFunction = 0x13;
@@ -1678,6 +1715,9 @@ void CMission::playEvent_2() {
 	g_ResourceManager.FreeResource((eRESTYPE)9, currentBlockingCmd->args[0].i);
 	setManyPlayerStateFieldsToOne();
 	nextSwitcherFunction = returnSwitcherFunction;
+#ifdef PORT_DEV
+	DevMenuEventEnds(currentBlockingCmd->args[0].i);   // port
+#endif
 }
 
 // Address: 0x000525B0
@@ -9465,6 +9505,46 @@ void CMission::RunCmds() {
 	}
 	runListenerCmds((Cmd *)layout->listenerCmds.offset.p, layout->listenerCmds.count);
 	runNonblockingCmdsWithWait();
+#ifdef PORT_DEV
+	// port: the cutscene chosen in the test builds' menu, whatever its conditions, once what the mission itself reads
+	// is read and the cutscene's own file is there
+	if (DevMenuEvent() >= 0) {
+		static int s_waited;
+		const UINT wanted = (UINT)DevMenuEvent();
+		Cmd * scene = NULL;
+		const OffCnt lists[2] = { layout->blockingCmds, layout->immediateCmds };
+		for (int l = 0; l < 2 && !scene; l++)
+			for (UINT i = 0; i < lists[l].count && !scene; i++) {
+				Cmd * cmd = (Cmd *)lists[l].offset.p + i;
+				if (cmd->header.opcode == CMD_PLAYEVENT && (UINT)cmd->args[0].i == wanted) scene = cmd;
+			}
+		if (!scene) {
+			s_waited = 0;
+			DevMenuEventFails();
+			return;
+		}
+		bool loading = hasPendingLoaderCmd != 0 || IsReadPending();
+		Cmd * nb = (Cmd *)layout->nonblockingCmds.offset.p;
+		for (UINT i = 0; i < layout->nonblockingCmds.count && !loading; i++)
+			loading = nb[i].header.opcode >= CMD_LOADCURRENTPLAYER && nb[i].header.opcode <= CMD_LOADCURRENTCHARICON_MAYBE &&
+			          g_SaveData.CheckFlagConditions((DWORD *)nb[i].header.conditions.offset.p, nb[i].header.conditions.count);
+		if (loading && ++s_waited < 600) return;
+		if (!FileCheck(eFILETYPE_EVENT, wanted)) {
+			if (!IsReadPending()) FileQueue(eFILETYPE_EVENT, wanted);
+			return;
+		}
+		s_waited = 0;
+		ResourceNode * node = g_ResourceManager.m_lpFront;
+		while (node != NULL && !(node->resType == eRESTYPE_EVENT && node->dwResId == wanted)) node = node->lpNext;
+		if (node == NULL) g_ResourceManager.CreateResource(eRESTYPE_EVENT, wanted);
+		if (CMissionOverlay * overlay = (CMissionOverlay *)g_lpActMan->GetAction(eACTID_MISSIONOVERLAY))
+			overlay->SetObjects(0xFFF80001, 0, 0);
+		currentBlockingCmd = scene;
+		returnSwitcherFunction = 0xF;
+		setNextSwitchFuncFromCmdID(CMD_PLAYEVENT);
+		return;
+	}
+#endif
 	// port: a test's JSRF_BLOCKING=N starts the mission's blocking command N the first time the mission is free to,
 	// whatever its conditions: a mission's ending or its scenes without playing to them (a test). The
 	// mission's blocking commands are logged then, to choose from.

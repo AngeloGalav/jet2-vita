@@ -50,6 +50,10 @@ extern BOOL g_tick60;       // this tick starts a 60 Hz frame (and runs every ac
 
 extern BOOL g_draw60;       // this tick's draw is the first of its 60 Hz frame: what a draw counts, it counts now
 extern float g_drawStep;    // of a 60 Hz frame, the time since the last tick drawn
+// Whether a draw follows the actions of this 60 Hz frame. What a draw says of an object (that it was drawn, that it is
+// in sight) is cleared for the next one to say anew only then: at thirty frames a second every other tick is not
+// drawn, and an object that takes "not drawn since the last tick" for "out of sight" was gone as soon as it was hit.
+extern BOOL g_drawFollows;
 
 void TickRateDraw(BOOL drawn);                  // each tick, after its actions: whether it is drawn
 extern float g_step;        // while an action's Exec runs: the part of a 60 Hz frame it does (g_tickStep, or 1 if its class is not converted)

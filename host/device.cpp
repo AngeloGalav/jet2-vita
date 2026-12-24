@@ -47,20 +47,74 @@ static void AlignedFree(void * p) {
 	if (p) free(((void **)p)[-1]);
 }
 
+// The game's own render and texture states, which the XDK's inline functions write. What draws reads them by the names
+// they have there, which on the Vita may be the drawing thread's copy.
+static DWORD * const s_gameRender = D3D__RenderState;
+static DWORD (* const s_gameTexture)[32] = D3D__TextureState;
+#ifdef __vita__
+// ---- the draws on a thread of their own (vita/src/draw_queue.h; JSRF_DRAWTHREAD=0: they are not) ----
+//
+// In a full street the game's thread was a third of its frame finding its objects' draws and half of it making them the
+// graphics thread's. The second half can be another core's: what the game asks of the device while it draws is put in a
+// queue, and done by a thread from there, in order. All state below (s_transforms, s_textures...) is then that thread's,
+// and what the game may ask back has a copy on this side (s_game...).
+//
+// It is within the frame alone. Present waits for all of it, so nothing the logic frees or moves is still being drawn.
+// So does whatever makes, frees or locks a resource, or changes a target (SettleDraws). And a draw is only queued when
+// its vertices and indices are known not to change or are copied with it: any other is made as ever, by the game's thread,
+// after the queue is done (HowToDraw).
+#include "draw_queue.h"
+static DrawQueue s_queue;
+static bool s_async;      // the calls are queued in this frame; it changes in Present, when nothing is
+#define s_queued s_queue.Mine()   // a queued call is being done: this is the queue's thread
+alignas(16) static DWORD s_drawRender[RS_MAX], s_drawTexture[4][32];   // the states as of the draw being made
+DWORD * g_drawRender = D3D__RenderState;              // these, or the game's own when nothing is queued (shaders.cpp too)
+DWORD (* g_drawTexture)[32] = D3D__TextureState;
+#define D3D__RenderState g_drawRender
+#define D3D__TextureState g_drawTexture
+#define LATER(...) if (s_async && !s_queued) { s_queue.Put(__VA_ARGS__); return; }
+static DWORD s_sentRender[RS_MAX], s_sentTexture[4][32];   // the game's states as of the last call queued
+static void SettleDraws();
+static void RestQueue();
+static void ChooseQueue();
+#else
+#define LATER(...)
+static void SettleDraws() {}
+#endif
+void HostSettleDraws() { SettleDraws(); }
+
 // The stage's sky and skyline are being drawn (JSRF/Files/StageBin.cpp, DrawStatic): shells round the camera, 3700 to 5000
 // units away, drawn before anything else. With the draw distance past the original's they leave no depth, or they would
 // hide all of the stage that is farther than they are.
-static bool s_backdrop;
+static bool s_backdrop, s_gameBackdrop;   // (the draws', and the game's: the two are apart with the draws on a thread of their own)
 // With the draw distance below it they would be cut off with the rest: they are drawn as if at the far plane itself
 // (ReverseDepth), and the game's own test of what is too far (g_someMax, MUSASHI's) lets them by.
 extern float g_someMax;
 extern "C" void HostBackdrop(int on) {
 	static float farthest;
-	bool was = s_backdrop;
-	s_backdrop = on && g_options.drawDistance != 5000;
-	if (g_options.drawDistance < 5000 && s_backdrop && !was) farthest = g_someMax, g_someMax = std::max(g_someMax, 5000.0f);
-	if (was && !s_backdrop && farthest > 0) g_someMax = farthest, farthest = 0;
+	bool was = s_gameBackdrop, now = s_gameBackdrop = on && g_options.drawDistance != 5000;
+	if (g_options.drawDistance < 5000 && now && !was) farthest = g_someMax, g_someMax = std::max(g_someMax, 5000.0f);
+	if (was && !now && farthest > 0) g_someMax = farthest, farthest = 0;
+	LATER([now](const uint8_t *) { s_backdrop = now; });
+	s_backdrop = now;
 }
+// What is drawn meanwhile is drawn to know how much of it is seen (the sun: JSRF/Effect/CLensFlare.cpp). 0 where the
+// renderer cannot tell; HostSeen then has nothing to say either.
+static bool s_counted;
+static void Counted(bool on) {
+	LATER([on](const uint8_t *) { s_counted = on; });
+	s_counted = on;
+}
+extern "C" int HostCounted(int on) {
+#ifdef __vita__
+	Counted(on != 0);
+	return 1;
+#else
+	return 0;
+#endif
+}
+extern "C" float HostSeen(void) { return g_gpu ? g_gpu->Seen() : -1; }
+
 static bool s_menu;   // the HUD of play is not up (HostPlaying), as of the last frame: the 2D stays 4:3
 static bool s_stage;  // a stage is up, a menu over it or not (HostStageUp), as of the last frame
 bool HostStageUp();   // host/start.cpp
@@ -109,11 +163,25 @@ static UINT s_baseVertex;
 static float s_constants[192][4];
 static DWORD s_constantMode;
 static float s_vertexData[16][4];
+// The normal of the last vertex drawn that had one. The Xbox's chip keeps it, and a lit draw whose vertices have none is
+// lit by it: the pause screen's panel of the souls and the graffiti, white by the normals of the icon drawn before it.
+static float s_lastNormal[4] = { 0, 0, 0, 1 };
 static XLight s_lights[32];
 static bool s_lightOn[32];
 static XMaterial s_material;
 static float s_bump[4][6];
 static const DWORD * s_pixelShader;       // the D3DPIXELSHADERDEF of the shader selected
+// The game's side of what it may ask back, or a queued draw is chosen by
+static XMatrix s_gameTransforms[TS_MAX];
+static XPixelContainer * s_gameTextures[4];
+static struct { XResource * buffer; UINT stride; } s_gameStream;   // the first
+static const DWORD * s_gamePixelShader;
+static DWORD s_gameVertexHandle = 2;
+#ifdef __vita__
+static bool s_moreStreams;   // the game has set another stream than the first
+alignas(32) static volatile uint32_t s_known[4096][4];   // the draws known not to change (KnownAs): four places for each
+#endif
+static bool s_wideKnown;   // HostHudBar's answer about the target, asked for every part of the HUD
 
 extern "C" int HostPlayerState(float * f, int * i);   // x64/edits.py
 extern "C" unsigned HostStateHash(unsigned * parts);   // x64/edits.py
@@ -379,8 +447,11 @@ ULONG __stdcall D3DResource_Release(XResource * r) {
 			if (host->magic != XHOST_MAGIC) return 0;
 		}
 		if (host->magic != XHOST_MAGIC) return 0;
-		for (int i = 0; i < 4; i++)
+		SettleDraws();
+		for (int i = 0; i < 4; i++) {
 			if (s_textures[i] == (XPixelContainer *)r) s_textures[i] = nullptr;
+			if (s_gameTextures[i] == (XPixelContainer *)r) s_gameTextures[i] = nullptr;
+		}
 		if (host->memory) {
 			ForgetTargets((size_t)host->memory);
 			s_sceneTargets.erase((size_t)host->memory);
@@ -408,6 +479,7 @@ DWORD __stdcall D3DResource_GetType(XResource * r) {
 }
 
 void __stdcall D3DResource_Register(XResource * r, void * base) {
+	SettleDraws();
 	r->Data += (size_t)base;
 	ForgetTargets(r->Data);
 	HostTextureTouched(r->Data);
@@ -416,11 +488,13 @@ void __stdcall D3DResource_Register(XResource * r, void * base) {
 void * __stdcall D3D_AllocContiguousMemory(DWORD bytes, DWORD alignment) { return ContiguousAlloc(bytes, alignment); }
 
 void __stdcall D3D_FreeContiguousMemory(void * memory) {
+	SettleDraws();
 	ForgetTargets((size_t)memory);
 	ContiguousFree(memory);
 }
 
 HRESULT __stdcall D3DDevice_CreateTexture(UINT width, UINT height, UINT levels, DWORD usage, DWORD format, DWORD, XHostResource ** out) {
+	SettleDraws();
 	*out = NewTexture(XCOMMON_TEXTURE, width, height, 1, levels, format);
 	if (usage & 1) s_sceneTargets[(*out)->Data] = true;   // D3DUSAGE_RENDERTARGET
 	return S_OK;
@@ -454,7 +528,35 @@ HRESULT __stdcall D3DDevice_CreateIndexBuffer(UINT bytes, DWORD, DWORD, DWORD, X
 	return NewBuffer(XCOMMON_INDEXBUFFER, bytes, out);
 }
 
+static volatile DWORD s_vblankCount, s_swapCount;
+
+#ifdef __vita__
+// Whether the game is writing a vertex buffer anew all the time, as it does the quads of its texts and its HUD: what is
+// drawn of one is always its copy, and never kept. (Kept while it said the same, a line of a talk was drawn once more in
+// the place of the next one of as many letters.) One left alone for WRITING pictures may be kept again. Only what is
+// written after it was drawn from counts: a stage's buffers are locked too, to be filled, and with those taken for the
+// same the whole of the title's stage was sent anew with every picture of its first two seconds.
+constexpr DWORD WRITING = 64;
+static bool Rewritten(const XResource * buffer) {
+	if (!(buffer->Common & XCOMMON_CREATED)) return false;
+	const XHostResource * b = (const XHostResource *)buffer;
+	return b->again && s_swapCount - b->lockedAt < WRITING;
+}
+static DWORD Locks(const XResource * buffer) { return buffer->Common & XCOMMON_CREATED ? ((const XHostResource *)buffer)->locks : 0; }
+#endif
+
 void __stdcall D3DVertexBuffer_Lock(XResource * buffer, UINT offset, UINT, BYTE ** data, DWORD) {
+#ifdef __vita__
+	if (buffer->Common & XCOMMON_CREATED) {
+		XHostResource * b = (XHostResource *)buffer;
+		b->locks++;
+		if (b->drawn) {
+			if (!Rewritten(buffer)) SettleDraws();   // (what is queued may read it where it is)
+			b->lockedAt = s_swapCount;
+			b->again = 1;
+		}
+	}
+#endif
 	*data = (BYTE *)buffer->Data + offset;
 }
 
@@ -500,6 +602,7 @@ HRESULT __stdcall D3DTexture_GetLevelDesc(XPixelContainer * texture, UINT level,
 }
 
 static void LockLevel(XPixelContainer * t, UINT face, UINT level, XLockedRect * locked, const RECT * rect) {
+	SettleDraws();
 	XTextureInfo info = XDecodeTexture(t);
 	locked->Pitch = XLevelPitch(info, level);
 	BYTE * bits = (BYTE *)t->Data + XLevelOffset(info, face, level);
@@ -517,6 +620,7 @@ void __stdcall D3DTexture_LockRect(XPixelContainer * texture, UINT level, XLocke
 }
 
 void __stdcall D3DVolumeTexture_LockBox(XPixelContainer * texture, UINT level, XLockedBox * locked, const void *, DWORD) {
+	SettleDraws();
 	XTextureInfo info = XDecodeTexture(texture);
 	locked->RowPitch = XLevelPitch(info, level);
 	locked->SlicePitch = locked->RowPitch * std::max(info.height >> level, 1u);
@@ -548,7 +652,6 @@ void __stdcall XGSetIndexBufferHeader(UINT, DWORD, DWORD, DWORD, XResource * buf
 // ---- presentation -------------------------------------------------------------------------------------------------
 
 static void(__cdecl * volatile s_vblankCallback)(XVBlankData *);
-static volatile DWORD s_vblankCount, s_swapCount;
 static LARGE_INTEGER s_frequency, s_start;
 
 static double Seconds() {
@@ -1035,6 +1138,7 @@ void HostShownFor(unsigned shown[4]);  // gpu_vita.cpp
 extern volatile float g_hostSlack;      // and how long before its refresh a picture was ready
 static double s_slackSum, s_slackLeast = 1, s_slackMost;   // the same since the last word of it in the log
 #endif
+extern "C" int HostLoadingShown(void);   // src/JSRF/Event/HostGlue.cpp
 extern "C" int HostSkipDraw(void) {
 	static int skipped;
 	// every tick, not only those drawn: at 240 Hz a hitch at boot left the one tick of the logos' load undrawn, and a
@@ -1049,6 +1153,16 @@ extern "C" int HostSkipDraw(void) {
 	// a network session draws every tick: what is drawn decides what a player can touch (below), and which frames
 	// are late is each machine's own. A machine that cannot keep up slows the game down for everyone instead.
 	if (!s_device || s_fast || net::Session()) return 0;
+	// The loading screen draws one tick of five by itself and leaves the picture as it is in the others (CProgress). One
+	// of its ticks left out here is a picture cleared and not drawn, which the next tick shows: at a capped thirty a
+	// second, which leaves out every other tick, the screen was black.
+	if (HostLoadingShown()) {
+#ifdef __vita__
+		g_hostHalfRate = false;
+#endif
+		skipped = 0;
+		return 0;
+	}
 	// Above 60 Hz one tick of every 60 Hz frame is drawn whatever the delay: stage objects, pickups and doors take part
 	// in a frame's collisions only if the frame before drew them (they set a flag in their draw and clear it in their
 	// step), so a 60 Hz frame with none of its ticks drawn took the ground from under a player and the barrels out of reach
@@ -1706,11 +1820,14 @@ static void Present() {
 	HostLogWhere();    // host/start.cpp: where the player is, when it changes
 	HostDiscordFrame();   // host/discord.cpp: what Discord shows of the game, and a friend's Join
 	HostSyncFrame();      // host/sync.cpp: the story's save, the same on every device of the player's
+#ifndef PORT_RELEASE
 	HostFrameRecord(); // host/log.cpp: the flight recorder's line of this frame
+#endif
 	HostPumpMessages();
 	ApplyDisplaySettings();
 	// a frame that took longer than two refreshes, and what it spent its time on
 	static double lastFrame, lastPresent;
+#ifndef PORT_RELEASE
 #ifdef __vita__   // (a frame of two refreshes is an ordinary one there)
 	if (lastFrame && now - lastFrame > 0.25)
 #else
@@ -1719,6 +1836,7 @@ static void Present() {
 		HostLog("hitch %.1f ms (game %.1f): %u shaders queued, texture hash %.1f ms, texture create %.1f ms x%u",
 		        (now - lastFrame) * 1000, (now - lastPresent) * 1000, g_spentCount[SPENT_COMPILE],
 		        g_spent[SPENT_HASH] * 1000, g_spent[SPENT_CREATE] * 1000, g_spentCount[SPENT_CREATE]);
+#endif
 	if (lastFrame) WindowTitle(now, now - lastFrame);
 	lastFrame = now;
 	double took = lastPresent ? now - lastPresent : 0;   // the game's work since the last Present
@@ -1745,6 +1863,7 @@ static void Present() {
 	work += took;
 	worst = std::max(worst, took);
 	if (now - last >= 2) {
+#ifndef PORT_RELEASE   // (a released Vita build measures nothing for a log)
 		HostKeepCrashFilter();
 		HostLog("%.1f fps, work %.2f ms a frame, at most %.2f; a frame %llu draws (%llu kept), %llu vertices, %llu indices; %zu MB kept",
 		        frames / (now - last), work / frames * 1000, worst * 1000, s_stats.draws / frames, s_stats.cached / frames,
@@ -1774,6 +1893,7 @@ static void Present() {
 #endif
 		HostLog("   of a frame's ms: %llu draws solid, %.1f game, %.1f blank, %.1f draws, %.1f copy, %.1f end, %.1f wait, %.1f swap", s_stats.solid / frames, (work - s_parts.draws - s_parts.blank) / frames * 1000, s_parts.blank / frames * 1000,
 		        s_parts.draws / frames * 1000, s_parts.copy / frames * 1000, s_parts.end / frames * 1000, s_parts.wait / frames * 1000, s_parts.swap / frames * 1000);
+#endif
 #endif
 		s_parts = {};
 		s_stats = {};
@@ -1875,7 +1995,9 @@ static void InitDevice() {
 	_beginthreadex(nullptr, 0, VBlankThread, nullptr, 0, nullptr);
 	DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &s_gameThread, 0, FALSE, DUPLICATE_SAME_ACCESS);
 	s_lastPresent = GetTickCount();
+#ifndef PORT_RELEASE
 	_beginthreadex(nullptr, 0, Watchdog, nullptr, 0, nullptr);
+#endif
 #ifdef _WIN32
 	HostProfileStart(s_gameThread);
 #endif
@@ -1935,9 +2057,10 @@ extern "C" void HostApplyDisplaySettings(int width, int height, bool fullscreen)
 // Anti-aliasing or the render scale changed (the settings, host/window.cpp): the targets are made again, as for a
 // new resolution.
 void HostRemakeTargets() {
+	SettleDraws();
 	if (!s_display.pending) s_display = { true, g_options.width, g_options.height, g_options.fullscreen };
 }
-void HostSetVSync(bool on) { if (g_gpu) g_gpu->SetVSync(on); }
+void HostSetVSync(bool on) { SettleDraws(); if (g_gpu) g_gpu->SetVSync(on); }
 bool HostHdrShown() { return s_hdr10; }
 int HostMaxSamples() { return g_gpu ? (int)g_gpu->Samples(8) : 8; }
 
@@ -2005,6 +2128,7 @@ static void InitState() {
 	for (int i = 0; i < TS_MAX; i++) {
 		memset(&s_transforms[i], 0, sizeof(XMatrix));
 		for (int k = 0; k < 4; k++) s_transforms[i].m[k][k] = 1;
+		s_gameTransforms[i] = s_transforms[i];
 	}
 	for (int i = 0; i < 16; i++) s_vertexData[i][3] = 1;
 	for (int i = 0; i < 4; i++) s_vertexData[3][i] = 1;
@@ -2086,6 +2210,7 @@ HRESULT __stdcall Direct3D_CreateDevice(UINT, DWORD, void *, DWORD, XPresentPara
 }
 
 HRESULT __stdcall D3DDevice_Reset(XPresentParameters * pp) {
+	SettleDraws();
 	ResetSizes(pp);
 	return S_OK;
 }
@@ -2095,7 +2220,14 @@ ULONG __stdcall D3DDevice_Release() { return 0; }
 
 void __stdcall D3DDevice_Swap(DWORD flags) {
 	// 2 flips without showing: the finish (4) that follows presents
-	if (flags != 2) Present();
+	if (flags == 2) return;
+#ifdef __vita__
+	RestQueue();   // (what presents is no draw of the game's: it is this thread's, and nothing of it is queued)
+#endif
+	Present();
+#ifdef __vita__
+	ChooseQueue();
+#endif
 }
 
 void __stdcall D3DDevice_SetVerticalBlankCallback(void(__cdecl * callback)(XVBlankData *)) { s_vblankCallback = callback; }
@@ -2131,6 +2263,8 @@ LONG __stdcall D3DDevice_GetDepthStencilSurface(XHostResource ** out) {
 // The device holds a reference to its targets, as the Xbox's does: the game releases a surface of a texture right
 // after making it the target, and only this keeps it alive.
 void __stdcall D3DDevice_SetRenderTarget(XPixelContainer * colour, XPixelContainer * depth) {
+	SettleDraws();
+	s_wideKnown = false;
 	if (colour && colour != s_renderTarget) {
 		D3DResource_AddRef((XResource *)colour);
 		XPixelContainer * old = s_renderTarget;
@@ -2147,9 +2281,13 @@ void __stdcall D3DDevice_SetRenderTarget(XPixelContainer * colour, XPixelContain
 	s_viewport = { 0, 0, info.width, info.height, 0, 1 };
 }
 
-void __stdcall D3DDevice_SetViewport(const XViewport * viewport) { s_viewport = *viewport; }
+void __stdcall D3DDevice_SetViewport(const XViewport * viewport) {
+	LATER([v = *viewport](const uint8_t *) { s_viewport = v; });
+	s_viewport = *viewport;
+}
 
 void __stdcall D3DDevice_Clear(DWORD count, const XRect * rects, DWORD flags, DWORD colour, float z, DWORD stencil) {
+	LATER([=](const uint8_t * list) { D3DDevice_Clear(count, (const XRect *)list, flags, colour, z, stencil); }, rects, count * sizeof(XRect));
 	Bound b = CurrentTargets();
 	if (flags & 0xF0) {
 		std::array<float, 4> rgba = { ((colour >> 16) & 255) / 255.0f, ((colour >> 8) & 255) / 255.0f, (colour & 255) / 255.0f,
@@ -2175,6 +2313,7 @@ void __stdcall D3DDevice_Clear(DWORD count, const XRect * rects, DWORD flags, DW
 
 void __stdcall D3DDevice_CopyRects(XPixelContainer * source, const RECT * rects, UINT count, XPixelContainer * destination,
                                    const POINT * points) {
+	SettleDraws();
 	auto from = s_colourTargets.find(source->Data);
 	if (from != s_colourTargets.end()) {
 		Target * s = from->second;
@@ -2207,7 +2346,7 @@ void __stdcall D3DDevice_CopyRects(XPixelContainer * source, const RECT * rects,
 void __fastcall D3DDevice_SetRenderState_Simple(DWORD, DWORD) {}
 
 #define STATE_SETTER(name, index) \
-	void __stdcall D3DDevice_SetRenderState_##name(DWORD value) { D3D__RenderState[index] = value; }
+	void __stdcall D3DDevice_SetRenderState_##name(DWORD value) { s_gameRender[index] = value; }
 STATE_SETTER(PSTextureModes, RS_PSTEXTUREMODES)
 STATE_SETTER(VertexBlend, RS_VERTEXBLEND)
 STATE_SETTER(FogColor, RS_FOGCOLOR)
@@ -2238,15 +2377,17 @@ STATE_SETTER(RopZCmpAlwaysRead, RS_ROPZCMPALWAYSREAD)
 STATE_SETTER(RopZRead, RS_ROPZREAD)
 STATE_SETTER(DoNotCullUncompressed, RS_DONOTCULLUNCOMPRESSED)
 
-void __stdcall D3DDevice_SetTextureState_TexCoordIndex(DWORD stage, DWORD value) { D3D__TextureState[stage][TSS_TEXCOORDINDEX] = value; }
-void __stdcall D3DDevice_SetTextureState_BorderColor(DWORD stage, DWORD value) { D3D__TextureState[stage][TSS_BORDERCOLOR] = value; }
-void __stdcall D3DDevice_SetTextureState_ColorKeyColor(DWORD stage, DWORD value) { D3D__TextureState[stage][TSS_COLORKEYCOLOR] = value; }
-void __stdcall D3DDevice_SetTextureState_BumpEnv(DWORD stage, DWORD type, DWORD value) { D3D__TextureState[stage][type] = value; }
+void __stdcall D3DDevice_SetTextureState_TexCoordIndex(DWORD stage, DWORD value) { s_gameTexture[stage][TSS_TEXCOORDINDEX] = value; }
+void __stdcall D3DDevice_SetTextureState_BorderColor(DWORD stage, DWORD value) { s_gameTexture[stage][TSS_BORDERCOLOR] = value; }
+void __stdcall D3DDevice_SetTextureState_ColorKeyColor(DWORD stage, DWORD value) { s_gameTexture[stage][TSS_COLORKEYCOLOR] = value; }
+void __stdcall D3DDevice_SetTextureState_BumpEnv(DWORD stage, DWORD type, DWORD value) { s_gameTexture[stage][type] = value; }
 
 void __stdcall D3DDevice_SetTransform(DWORD state, const XMatrix * matrix) {
 	if (state >= TS_MAX) return;
-	s_transforms[state] = *matrix;
-	s_transformEpoch++;
+	// (the stage sets the same again for each of its parts: nothing of it is made anew then. The projection is the
+	// game's view volume too, below.)
+	if (state != TS_PROJECTION && !memcmp(&s_gameTransforms[state], matrix, sizeof *matrix)) return;
+	s_gameTransforms[state] = *matrix;
 	// the game culls against the 4:3 view it asked for: widen its two side planes to what the window shows
 	if (state == TS_PROJECTION && (const void *)matrix == (const void *)&g_projectionBuffer && s_wideScale < 1.0f) {
 		float tangent = matrix->m[2][3] / s_wideScale;
@@ -2256,23 +2397,40 @@ void __stdcall D3DDevice_SetTransform(DWORD state, const XMatrix * matrix) {
 		g_viewVolume[2][0] = length;
 		g_viewVolume[2][1] = tangent;
 	}
+	LATER([state, m = *matrix](const uint8_t *) { s_transforms[state] = m; s_transformEpoch++; });
+	s_transforms[state] = *matrix;
+	s_transformEpoch++;
 }
 
 void __stdcall D3DDevice_GetTransform(DWORD state, XMatrix * matrix) {
-	if (state < TS_MAX) *matrix = s_transforms[state];
+	if (state < TS_MAX) *matrix = s_gameTransforms[state];
 }
 
 void __stdcall D3DDevice_SetTexture(DWORD stage, XPixelContainer * texture) {
-	if (stage < 4) s_textures[stage] = texture;
+	if (stage >= 4) return;
+	if (s_gameTextures[stage] == texture) return;
+	s_gameTextures[stage] = texture;
+	LATER([=](const uint8_t *) { s_textures[stage] = texture; });
+	s_textures[stage] = texture;
 }
 
 void __stdcall D3DDevice_GetTexture2(DWORD stage, XPixelContainer ** out) {
-	*out = stage < 4 ? s_textures[stage] : nullptr;
+	*out = stage < 4 ? s_gameTextures[stage] : nullptr;
 	if (*out) D3DResource_AddRef(*out);
 }
 
 void __stdcall D3DDevice_SetStreamSource(UINT stream, XResource * buffer, UINT stride) {
-	if (stream < 16) s_streams[stream] = { buffer, stride };
+	if (stream >= 16) return;
+#ifdef __vita__
+	if (!s_queued && buffer && buffer->Common & XCOMMON_CREATED) ((XHostResource *)buffer)->drawn = 1;
+#endif
+	if (!stream && s_gameStream.buffer == buffer && s_gameStream.stride == stride) return;
+	if (!stream) s_gameStream = { buffer, stride };
+#ifdef __vita__
+	else if (buffer) s_moreStreams = true;
+#endif
+	LATER([=](const uint8_t *) { s_streams[stream] = { buffer, stride }; });
+	s_streams[stream] = { buffer, stride };
 }
 
 void __stdcall D3DDevice_SetIndices(XResource * indices, UINT base) {
@@ -2280,27 +2438,43 @@ void __stdcall D3DDevice_SetIndices(XResource * indices, UINT base) {
 	s_baseVertex = base;
 }
 
-void __stdcall D3DDevice_SetShaderConstantMode(DWORD mode) { s_constantMode = mode; }
+void __stdcall D3DDevice_SetShaderConstantMode(DWORD mode) {
+	LATER([=](const uint8_t *) { s_constantMode = mode; });
+	s_constantMode = mode;
+}
 
 void __stdcall D3DDevice_SetVertexShaderConstant(INT index, const void * data, DWORD count) {
 	int first = index + 96;
 	if (first < 0 || first >= 192) return;
 	if (first + count > 192) count = 192 - first;
+	LATER([=](const uint8_t * values) { memcpy(s_constants[first], values, count * 16); }, data, count * 16);
 	memcpy(s_constants[first], data, count * 16);
+}
+
+static void SetLight(DWORD index, const XLight & light) {
+	LATER([=](const uint8_t *) { s_lights[index] = light; });
+	s_lights[index] = light;
+}
+static void SetLightOn(DWORD index, bool on) {
+	LATER([=](const uint8_t *) { s_lightOn[index] = on; });
+	s_lightOn[index] = on;
 }
 
 // S_OK, as the XDK declares them: the game reads the answer
 LONG __stdcall D3DDevice_SetLight(DWORD index, const XLight * light) {
-	if (index < 32) s_lights[index] = *light;
+	if (index < 32) SetLight(index, *light);
 	return 0;
 }
 
 LONG __stdcall D3DDevice_LightEnable(DWORD index, BOOL enable) {
-	if (index < 32) s_lightOn[index] = enable != 0;
+	if (index < 32) SetLightOn(index, enable != 0);
 	return 0;
 }
 
-void __stdcall D3DDevice_SetMaterial(const XMaterial * material) { s_material = *material; }
+void __stdcall D3DDevice_SetMaterial(const XMaterial * material) {
+	LATER([m = *material](const uint8_t *) { s_material = m; });
+	s_material = *material;
+}
 
 void __stdcall D3DDevice_SetGammaRamp(DWORD, const void *) {}
 
@@ -2331,21 +2505,25 @@ HRESULT __stdcall D3DDevice_CreatePixelShader(const DWORD * definition, DWORD * 
 
 void __stdcall D3DDevice_DeletePixelShader(DWORD handle) {
 	PixelShaderObject * shader = (PixelShaderObject *)HandleObject(handle);
+	SettleDraws();
 	if (shader && s_pixelShader == shader->definition) s_pixelShader = nullptr;
+	if (shader && s_gamePixelShader == shader->definition) s_gamePixelShader = nullptr;
 	if (shader) ForgetHandle(handle);
 	delete shader;
 }
 
 void __stdcall D3DDevice_SetPixelShader(DWORD handle) {
 	PixelShaderObject * shader = (PixelShaderObject *)HandleObject(handle);
-	s_pixelShader = shader ? shader->definition : nullptr;
+	s_gamePixelShader = shader ? shader->definition : nullptr;
 	if (shader) {
 		// the definition's leading words are the render states of the same order
-		memcpy(D3D__RenderState, shader->definition, 57 * sizeof(DWORD));
-		D3D__RenderState[RS_PSTEXTUREMODES] = shader->definition[54];
-		D3D__RenderState[RS_PSDOTMAPPING] = shader->definition[55];
-		D3D__RenderState[RS_PSINPUTTEXTURE] = shader->definition[56];
+		memcpy(s_gameRender, shader->definition, 57 * sizeof(DWORD));
+		s_gameRender[RS_PSTEXTUREMODES] = shader->definition[54];
+		s_gameRender[RS_PSDOTMAPPING] = shader->definition[55];
+		s_gameRender[RS_PSINPUTTEXTURE] = shader->definition[56];
 	}
+	LATER([definition = s_gamePixelShader](const uint8_t *) { s_pixelShader = definition; });
+	s_pixelShader = s_gamePixelShader;
 }
 
 static DWORD PackColour(const float * f) {
@@ -2354,16 +2532,16 @@ static DWORD PackColour(const float * f) {
 }
 
 void __stdcall D3DDevice_SetPixelShaderConstant(DWORD index, const float * data, DWORD count) {
-	if (!s_pixelShader) return;
-	DWORD mapping0 = s_pixelShader[57], mapping1 = s_pixelShader[58], mappingFinal = s_pixelShader[59];
+	if (!s_gamePixelShader) return;
+	DWORD mapping0 = s_gamePixelShader[57], mapping1 = s_gamePixelShader[58], mappingFinal = s_gamePixelShader[59];
 	for (DWORD n = 0; n < count; n++, index++, data += 4) {
 		DWORD colour = PackColour(data);
 		for (int stage = 0; stage < 8; stage++) {
-			if (((mapping0 >> (4 * stage)) & 15) == index) D3D__RenderState[RS_PSCONSTANT0 + stage] = colour;
-			if (((mapping1 >> (4 * stage)) & 15) == index) D3D__RenderState[RS_PSCONSTANT1 + stage] = colour;
+			if (((mapping0 >> (4 * stage)) & 15) == index) s_gameRender[RS_PSCONSTANT0 + stage] = colour;
+			if (((mapping1 >> (4 * stage)) & 15) == index) s_gameRender[RS_PSCONSTANT1 + stage] = colour;
 		}
-		if ((mappingFinal & 15) == index) D3D__RenderState[RS_PSFINALCONSTANT0] = colour;
-		if (((mappingFinal >> 4) & 15) == index) D3D__RenderState[RS_PSFINALCONSTANT1] = colour;
+		if ((mappingFinal & 15) == index) s_gameRender[RS_PSFINALCONSTANT0] = colour;
+		if (((mappingFinal >> 4) & 15) == index) s_gameRender[RS_PSFINALCONSTANT1] = colour;
 	}
 }
 
@@ -2503,6 +2681,8 @@ static const VertexLayout & CurrentLayout() {
 	return s_fvfLayout;
 }
 
+static void SetVertexShaderNow(DWORD handle);
+
 extern "C" {
 
 HRESULT __stdcall D3DDevice_CreateVertexShader(const DWORD * declaration, const DWORD * function, DWORD * handle, DWORD) {
@@ -2526,13 +2706,26 @@ HRESULT __stdcall D3DDevice_CreateVertexShader(const DWORD * declaration, const 
 void __stdcall D3DDevice_DeleteVertexShader(DWORD handle) {
 	VertexShaderObject * shader = (VertexShaderObject *)HandleObject(handle - 1);
 	if (!shader) return;
+	SettleDraws();
 	ForgetHandle(handle - 1);
 	if (s_vertexHandle == handle) s_vertexHandle = 2;
+	if (s_gameVertexHandle == handle) s_gameVertexHandle = 2;
+#ifdef __vita__
+	memset((void *)s_known, 0, sizeof s_known);   // (another may get its handle)
+#endif
 	shader->~VertexShaderObject();
 	AlignedFree(shader);
 }
 
 void __stdcall D3DDevice_SetVertexShader(DWORD handle) {
+	s_gameVertexHandle = handle;
+	SetVertexShaderNow(handle);
+}
+
+}  // extern "C"
+
+static void SetVertexShaderNow(DWORD handle) {
+	LATER([=](const uint8_t *) { SetVertexShaderNow(handle); });
 	s_vertexHandle = handle;
 	if (VertexShaderObject * shader = CurrentProgramObject())
 		for (auto & [address, values] : shader->constants)
@@ -2548,8 +2741,6 @@ void __stdcall D3DDevice_SetVertexShader(DWORD handle) {
 	if (!(attributes & 1 << 7)) memcpy(s_vertexData[7], white, 16);
 	if (!(attributes & 1 << 8)) memcpy(s_vertexData[8], black, 16);
 }
-
-}  // extern "C"
 
 // ---- shaders on the host ------------------------------------------------------------------------------------------
 
@@ -3193,9 +3384,18 @@ struct TextureMemo {
 static TextureMemo s_textureMemo[1024];
 
 extern "C" void * HostDrawActionObject(void);   // src/JSRF/Event/HostGlue.cpp
+#ifdef __vita__
+// The action of the draw being made: the game may be at another's by now
+static struct { void * object; int id; } s_action, s_actionSent;
+static void * DrawActionObject() { return s_async ? s_action.object : HostDrawActionObject(); }
+#else
+static void * DrawActionObject() { return HostDrawActionObject(); }
+#endif
 
 // The scene is drawn: what follows is drawn over it
 extern "C" void HostEndScene(void) {
+	s_wideKnown = false;
+	LATER([](const uint8_t *) { HostEndScene(); });
 	HdrEndScene();
 	ShowAtPictureSize();
 }
@@ -3449,7 +3649,10 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 		if (transformed) {
 			fixed[0] = FIXED_TRANSFORMED;
 		} else {
-			if (rs[RS_LIGHTING]) fixed[0] |= FIXED_LIGHTING;
+			if (rs[RS_LIGHTING]) {
+				fixed[0] |= FIXED_LIGHTING;
+				if (!(attributes & 4)) memcpy(head.defaults[2], s_lastNormal, 16);
+			}
 			if (rs[RS_NORMALIZENORMALS]) fixed[0] |= FIXED_NORMALIZE;
 			if (rs[RS_COLORVERTEX]) fixed[0] |= FIXED_COLORVERTEX;
 			if (rs[RS_SPECULARENABLE]) fixed[0] |= FIXED_SPECULAR;
@@ -3648,8 +3851,8 @@ static bool Prepare(uint16_t attributes, Place place, DrawRecord & r) {
 	if (unseen) d.state.writeMask = 0;
 #endif
 	// (the game's own 2D draws in the scene, the shadows' quad over the screen, are no action's)
-	s_hdrOverlay = s_hdr && s_hdrSceneDrawn && !s_hdrSceneEnded && transformed && b.colour == BackTarget() && HostDrawActionObject();
-	s_scaleOverlay = s_scaleScene && !s_shown.target && transformed && b.colour == BackTarget() && HostDrawActionObject();
+	s_hdrOverlay = s_hdr && s_hdrSceneDrawn && !s_hdrSceneEnded && transformed && b.colour == BackTarget() && DrawActionObject();
+	s_scaleOverlay = s_scaleScene && !s_shown.target && transformed && b.colour == BackTarget() && DrawActionObject();
 	DumpDraw(programmed ? object : nullptr, fixed, attributes, pixelKey, place);
 	return true;
 }
@@ -3777,8 +3980,18 @@ template <class F> static gpu::Topology Expand(DWORD type, UINT count, std::vect
 // as it is drawn: what the game draws beyond the 4:3 picture's edges shows in the bars.
 // The HUD of play is the game's own to place (src/JSRF/Hud/HudEdge.hpp): how much wider than the 4:3 picture the
 // window is on each side, on the 640x480 picture; 0 in a menu, whose pictures stay 4:3, and on a target that is not wide.
+static bool WideTarget() {
+	static bool wide;
+#ifdef __vita__
+	if (s_async && s_queued) return CurrentTargets().colour->wide;
+	if (s_async && s_wideKnown) return wide;
+#endif
+	SettleDraws();
+	s_wideKnown = true;
+	return wide = CurrentTargets().colour->wide;
+}
 extern "C" float HostHudBar(void) {
-	if (s_menu || s_wideScale >= 1.0f || !CurrentTargets().colour->wide) return 0;
+	if (s_menu || s_wideScale >= 1.0f || !WideTarget()) return 0;
 	return HudOut();
 }
 
@@ -3790,7 +4003,7 @@ extern "C" float HostHudAway(void) { return !s_menu && HostHudHidden() ? 8000.0f
 // And whatever is on the screen, for what the port itself draws at a side of the window (the chat, the prompt to skip an
 // event scene)
 extern "C" float HostWindowBar(void) {
-	if (s_wideScale >= 1.0f || !CurrentTargets().colour->wide) return 0;
+	if (s_wideScale >= 1.0f || !WideTarget()) return 0;
 	return HudOut();
 }
 // Where PlaceOf puts a draw of count vertices, when the state alone decides it; PLACE_UNKNOWN when it depends on where
@@ -3804,6 +4017,9 @@ extern "C" float HostWindowBar(void) {
 static const float TITLE_OUT = 40.0f;
 static bool TitleDraw() {
 	void * vtable;
+#ifdef __vita__
+	if (s_async) return s_action.id == 0x1DD9;
+#endif
 	return HostCurrentDrawAction(&vtable) == 0x1DD9;   // eACTID_TITLESCREEN
 }
 
@@ -3928,6 +4144,7 @@ static Place PlaceOf(uint16_t attributes, UINT count) {
 // a scene drawn small. Each draw sets its whole state, so this one leaves none behind that matters.
 extern "C" void HostShrinkScene(void * from, void * to) {
 	if (!s_device || !from || !to) return;
+	LATER([=](const uint8_t *) { HostShrinkScene(from, to); });
 	Target * src = ColourTarget((XPixelContainer *)from), * dst = ColourTarget((XPixelContainer *)to);
 	if (!src || !dst || src == dst) return;
 	static gpu::Shader * vs, * ps;
@@ -4045,6 +4262,8 @@ static void DrawPlaced(Place place, uint16_t attributes, gpu::Topology topology,
 		d.indices = geometry ? nullptr : s_expanded.data();
 		d.indexCount = indexCount;
 		d.state.topology = topology;
+		d.counted = s_counted && !geometry && d.depth;
+		if (d.counted) d.state.depthEnable = 1, d.state.depthWrite = 0, d.state.depthFunc = 6;   // (greater or equal: ReverseDepth)
 		s_stats.draws++;
 		s_stats.cached += geometry != nullptr;
 		s_stats.vertices += vertexCount;
@@ -4092,6 +4311,10 @@ static void DrawPlaced(Place place, uint16_t attributes, gpu::Topology topology,
 // Draws the vertices in s_fetched through the indices in s_expanded.
 static void Submit(gpu::Topology topology, uint16_t attributes, UINT vertexCount) {
 	if (s_expanded.empty() || !vertexCount) return;
+	if (attributes & 4) {
+		const UINT at = ((attributes & 1) + (attributes >> 1 & 1)) * 4;
+		memcpy(s_lastNormal, &s_fetched[s_expanded.back() * (s_fetched.size() / vertexCount) + at], 16);
+	}
 	Place place = Dumping() ? PLACE_UNKNOWN : PlaceQuick(vertexCount);
 	if (place == PLACE_UNKNOWN) place = PlaceOf(attributes, vertexCount);
 	DrawPlaced(place, attributes, topology, nullptr, vertexCount, (UINT)s_expanded.size());
@@ -4253,7 +4476,11 @@ struct GeometryEntry {
 	uint8_t changes = 0;    // the times it was found changed
 	uint8_t same = 0;       // the times running its hashes were found the same (SURE)
 	bool seen = false;      // its hashes are of a draw
+	uint32_t tag = 0;       // under what it is told to be unchanging (HowToDraw), 0: it was not yet
+	uint16_t slot = 0;
 	float colourLeast = 0;  // the least alpha of its vertices' colours
+	float lastNormal[4] = {};   // the last one's normal, if they have any (s_lastNormal)
+	DWORD locks = 0;        // the times its vertex buffer had been locked when it was last compared (Locks)
 	uint16_t firstRow = 0;  // and which of their texture coordinates keep to the first row (s_firstRow)
 	unsigned seenFrame = 0;
 	unsigned frame = 0;     // the frame it was last drawn
@@ -4264,11 +4491,49 @@ static unsigned s_drawFrame = 1;
 static size_t s_geometryBytes;
 constexpr UINT KEEP_A_FRAME = 2 << 20;   // the bytes of geometry newly kept in one frame, about: a stage coming into view is kept over a few
 static UINT s_keepRoom = KEEP_A_FRAME;
+#ifdef __vita__
+// A draw queued with its vertices and indices (DrawCopy): it goes by where they are in the game's memory, as any, but
+// what is read of them is the copy, the game being free to write there by now. vertices: from the lowest, low, on
+static struct Given { const BYTE * vertices; const WORD * indices; UINT low, count; } s_given;
+#endif
 static GeometryEntry * s_watching;      // the entry of the draw being drawn the long way, for Watch
 
 static size_t GeometryKept() { return s_geometryBytes; }
 
+#ifdef __vita__
+// What the draws' thread knows not to change (SURE of it), for the game's to look up: a mark of each key, in a table by
+// another part of its hash. The key is the game's: the shader by its handle. (With one place for each some twenty of a
+// street's five hundred took another's, and for each of them the two threads waited for each other.)
+static uint32_t KnownAs(DWORD type, UINT count, const WORD * indices, UINT first, size_t vertices, UINT stride, DWORD shader, uint16_t & slot) {
+	uint32_t a = 0x9E3779B9u, b = 0x85EBCA77u;
+	for (uint32_t w : { (uint32_t)(size_t)indices, (uint32_t)vertices, (uint32_t)shader, (uint32_t)count, (uint32_t)first, (uint32_t)(stride << 8 | type) }) {
+		a = (a ^ w) * 0x01000193u, a ^= a >> 15;
+		b = (b + w) * 0x9E3779B1u, b ^= b >> 13;
+	}
+	slot = b & 4095;
+	return a | 1;
+}
+static bool Known(uint32_t tag, uint16_t slot) {
+	const volatile uint32_t * set = s_known[slot];
+	return set[0] == tag || set[1] == tag || set[2] == tag || set[3] == tag;
+}
+static void MakeKnown(uint32_t tag, uint16_t slot) {
+	if (Known(tag, slot)) return;
+	for (volatile uint32_t & place : s_known[slot])
+		if (!place) { place = tag; return; }
+	s_known[slot][tag >> 8 & 3] = tag;
+}
+static void Forget(GeometryEntry & e) {
+	if (!e.tag) return;
+	for (volatile uint32_t & place : s_known[e.slot])
+		if (place == e.tag) place = 0;
+}
+#endif
+
 static void Drop(GeometryEntry & e) {
+#ifdef __vita__
+	Forget(e);
+#endif
 	g_gpu->Release(e.geometry);
 	e.geometry = nullptr;
 	s_geometryBytes -= e.bytes;
@@ -4277,6 +4542,9 @@ static void Drop(GeometryEntry & e) {
 
 // What changed too often is left alone: for a second (of 240 Hz frames) the first time, to half a minute.
 static void Changed(GeometryEntry & e) {
+#ifdef __vita__
+	Forget(e);
+#endif
 	e.stable = 0;
 	e.same = 0;
 	e.seen = false;
@@ -4314,6 +4582,10 @@ static bool DrawKept(DWORD type, UINT count, const WORD * indices, UINT first) {
 	const XResource * buffer = s_streams[0].buffer;
 	UINT stride = s_streams[0].stride;
 	if (layout.streams != 1 || !buffer || !stride) return false;
+#ifdef __vita__
+	if (Rewritten(buffer)) return false;
+#endif
+	const WORD * content = indices;   // where the indices are read
 	GeometryKey key = { (size_t)indices, buffer->Data, (s_vertexHandle & 1) ? CurrentProgramObject()->serial << 1 | 1 : (uint64_t)s_vertexHandle << 1,
 	                    count, first, stride, type };
 	GeometryEntry & e = s_geometry[key];
@@ -4325,25 +4597,52 @@ static bool DrawKept(DWORD type, UINT count, const WORD * indices, UINT first) {
 	const BYTE * vertices = (const BYTE *)(size_t)buffer->Data + (size_t)(first + e.low) * stride;
 	size_t vertexBytes = (size_t)e.vertexCount * stride, indexBytes = (size_t)count * 2;
 #ifdef __vita__
+	if (s_given.vertices) {
+		if (e.low != s_given.low || e.vertexCount != s_given.count) {   // (its indices are others)
+			Drop(e);
+			Changed(e);
+			if (e.retry <= s_drawFrame) s_watching = &e;
+			return false;
+		}
+		vertices = s_given.vertices;
+		if (indices) content = s_given.indices;
+	}
+#endif
+#ifdef __vita__
 	// (even Sample's places are dear, each a line of memory the cache has not got: what is SURE is sampled in every
 	// fourth frame, each thing in a frame of its own)
 	uint32_t turn = s_drawFrame + ((uint32_t)(size_t)&e * 0x9E3779B1u >> 16);
-	bool rests = e.same >= SURE && turn % 4;
+	const DWORD locks = Locks(buffer);
+	bool rests = e.same >= SURE && turn % 4 && locks == e.locks;
 #else
 	const bool rests = false;
 #endif
-	uint32_t indexWritten = rests ? e.indexWritten : indices ? HostWatchGeneration(indices, indexBytes) : 1;
+	uint32_t indexWritten = rests ? e.indexWritten : content ? HostWatchGeneration(content, indexBytes) : 1;
 	uint32_t vertexWritten = rests ? e.vertexWritten : HostWatchGeneration(vertices, vertexBytes);
-	uint64_t sample = rests ? e.sample : Sample(vertices, vertexBytes) ^ (indices ? Sample(indices, indexBytes) * 3 : 0);
+	uint64_t sample = rests ? e.sample : Sample(vertices, vertexBytes) ^ (content ? Sample(content, indexBytes) * 3 : 0);
 	bool look = !rests && ( !indexWritten || !vertexWritten || indexWritten != e.indexWritten || vertexWritten != e.vertexWritten || sample != e.sample);
 #ifdef __vita__
 	if (sample == e.sample && e.same >= SURE && turn % EVERY) look = false;
+	if (locks != e.locks) look = true;
 #endif
 	if (look) {
 #ifdef __vita__
 		DrawPart part(DrawPart::HASH);
 #endif
-		if ((indices && HashBytes(indices, indexBytes) != e.indexHash) || HashBytes(vertices, vertexBytes) != e.vertexHash) {
+		if ((content && HashBytes(content, indexBytes) != e.indexHash) || HashBytes(vertices, vertexBytes) != e.vertexHash) {
+#ifdef __vita__
+			if (s_queued && !s_given.vertices) {
+				// (written since, perhaps right now by the game: it is not read again here. What is kept of it is drawn
+				// once more, and from the next frame on the game's thread draws it.)
+				Place place = PlaceQuick(e.vertexCount);
+				s_colourLeast = e.colourLeast;
+				s_firstRow = e.firstRow;
+				if (place != PLACE_UNKNOWN) DrawPlaced(place, e.attributes, (gpu::Topology)e.topology, e.geometry, e.vertexCount, e.indexCount);
+				Drop(e);
+				Changed(e);
+				return true;
+			}
+#endif
 			Drop(e);
 			Changed(e);
 			if (e.retry <= s_drawFrame) s_watching = &e;
@@ -4352,8 +4651,18 @@ static bool DrawKept(DWORD type, UINT count, const WORD * indices, UINT first) {
 		e.indexWritten = indexWritten;
 		e.vertexWritten = vertexWritten;
 		e.sample = sample;
+#ifdef __vita__
+		e.locks = locks;
+#endif
 		if (e.same < 255) e.same++;
 	}
+#ifdef __vita__
+	if (s_async && e.same >= SURE) {
+		if (!e.tag) e.tag = KnownAs(type, count, indices, first, buffer->Data, stride, s_vertexHandle, e.slot);
+		MakeKnown(e.tag, e.slot);
+	}
+#endif
+	if (e.attributes & 4) memcpy(s_lastNormal, e.lastNormal, 16);
 	Place place = PlaceQuick(e.vertexCount);
 	if (place == PLACE_UNKNOWN) return false;   // its place depends on its vertices: the long way
 #ifdef __vita__
@@ -4375,6 +4684,9 @@ static void Watch(GeometryEntry & e, const WORD * indices, UINT count, UINT firs
 	} timed;
 	UINT stride = s_streams[0].stride;
 	const BYTE * vertices = (const BYTE *)(size_t)s_streams[0].buffer->Data + (size_t)(first + low) * stride;
+#ifdef __vita__
+	if (s_given.vertices) vertices = s_given.vertices;
+#endif
 	size_t vertexBytes = (size_t)vertexCount * stride, indexBytes = (size_t)count * 2;
 	// the pages' generations before the memory is read: a write after is seen
 	uint32_t indexWritten = indices ? HostWatchGeneration(indices, indexBytes) : 1;
@@ -4407,6 +4719,10 @@ static void Watch(GeometryEntry & e, const WORD * indices, UINT count, UINT firs
 	e.indexWritten = indexWritten;
 	e.vertexWritten = vertexWritten;
 	e.sample = Sample(vertices, vertexBytes) ^ (indices ? Sample(indices, indexBytes) * 3 : 0);
+	memcpy(e.lastNormal, s_lastNormal, 16);
+#ifdef __vita__
+	e.locks = Locks(s_streams[0].buffer);
+#endif
 	e.low = low;
 	e.vertexCount = vertexCount;
 	e.indexCount = (UINT)s_expanded.size();
@@ -4423,6 +4739,11 @@ static void DrawIndices(DWORD type, UINT count, const WORD * indices, UINT base,
 	}
 #ifdef __vita__
 	DrawPart part(DrawPart::FETCH);
+	if (!up && s_given.vertices) {
+		indices = s_given.indices;
+		stride = s_streams[0].stride;
+		up = s_given.vertices - size_t(base + s_given.low) * stride;
+	}
 #endif
 	UINT low = 0xFFFFFFFF, high = 0;
 	for (UINT i = 0; i < count; i++) {
@@ -4438,15 +4759,152 @@ static void DrawIndices(DWORD type, UINT count, const WORD * indices, UINT base,
 
 // Immediate mode (Begin, SetVertexData, End): every vertex carries all sixteen registers; the ones set inside the
 // brackets or part of the vertex shader's declaration are sent.
+#ifdef __vita__
+static unsigned s_draws, s_drawsHere, s_drawsCopied;   // of the queue's frames, since last said: queued, made by the game's thread, queued with their vertices
+static uint32_t s_waitedAtEnd;   // microseconds, of the queue's waited
+
+// The game's states as of the next draw, as far as they are not those of the last
+static void SendState() {
+	static struct { uint16_t at[RS_MAX + 128]; DWORD to[RS_MAX + 128]; } news;
+	UINT count = 0;
+	auto compare = [&](const DWORD * game, DWORD * sent, UINT words, UINT from) {
+		for (UINT i = 0; i < words; i += 8) {
+			const UINT end = std::min(i + 8, words);
+			DWORD other = 0;
+			for (UINT k = i; k < end; k++) other |= game[k] ^ sent[k];
+			if (!other) continue;
+			for (UINT k = i; k < end; k++)
+				if (game[k] != sent[k]) news.at[count] = uint16_t(from + k), news.to[count++] = sent[k] = game[k];
+		}
+	};
+	compare(s_gameRender, s_sentRender, RS_MAX, 0);
+	compare(&s_gameTexture[0][0], &s_sentTexture[0][0], 128, RS_MAX);
+	if (count) {
+		struct Change { DWORD at, to; } list[RS_MAX + 128];
+		for (UINT i = 0; i < count; i++) list[i] = { news.at[i], news.to[i] };
+		s_queue.Put([count](const uint8_t * p) {
+			const Change * c = (const Change *)p;
+			for (UINT i = 0; i < count; i++)
+				if (c[i].at < RS_MAX) s_drawRender[c[i].at] = c[i].to;
+				else (&s_drawTexture[0][0])[c[i].at - RS_MAX] = c[i].to;
+		}, list, count * sizeof(Change));
+	}
+	void * object = HostDrawActionObject();
+	if (object != s_actionSent.object) {
+		void * vtable;
+		s_actionSent = { object, HostCurrentDrawAction(&vtable) };
+		s_queue.Put([action = s_actionSent](const uint8_t *) { s_action = action; });
+	}
+	s_draws++;
+}
+
+// Until all that is queued is done; then the game's thread may do itself what the queue's did, with the states as they are
+static void SettleDraws() {
+	if (!s_async || s_queued) return;
+	static const SceUID game = sceKernelGetThreadId();   // (the first to come here is the game's: ChooseQueue)
+	if (sceKernelGetThreadId() != game) { if (!s_queue.Mine()) s_queue.WaitElsewhere(); return; }
+	s_queue.Wait();
+	memcpy(s_drawRender, s_gameRender, sizeof s_drawRender);
+	memcpy(s_sentRender, s_gameRender, sizeof s_sentRender);
+	memcpy(s_drawTexture, s_gameTexture, sizeof s_drawTexture);
+	memcpy(s_sentTexture, s_gameTexture, sizeof s_sentTexture);
+	void * vtable;
+	s_action = { HostDrawActionObject(), 0 };
+	if (s_action.object) s_action.id = HostCurrentDrawAction(&vtable);
+	s_actionSent = s_action;
+}
+
+static void RestQueue() {
+	const uint32_t waited = s_queue.waited;
+	SettleDraws();
+	s_waitedAtEnd += s_queue.waited - waited;
+	s_async = false;
+	g_drawRender = s_gameRender;
+	g_drawTexture = s_gameTexture;
+}
+
+// Whether the next frame's calls are queued, after a frame is presented
+static void ChooseQueue() {
+	static const bool wanted = !getenv("JSRF_DRAWTHREAD") || atoi(getenv("JSRF_DRAWTHREAD"));
+	static const bool dumped = getenv("JSRF_DUMP") || getenv("JSRF_SKIP") || getenv("JSRF_ONLY");
+	s_wideKnown = false;
+	if (!wanted) return;
+	const bool now = !dumped && !s_report && s_queue.Start();
+	static bool said;
+	if (now && !said) {
+		said = true;
+		HostLog("the draws have a thread of their own");
+		sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_0);   // (the draws' is on 2)
+	}
+	s_async = now;
+	g_drawRender = now ? s_drawRender : s_gameRender;
+	g_drawTexture = now ? s_drawTexture : s_gameTexture;
+	if (now) SettleDraws();
+#ifndef PORT_RELEASE
+	static double last;
+	static unsigned frames;
+	frames++;
+	if (Seconds() - last < 2) return;
+	if (last && now) HostLog("   the draws' thread: %.1f ms a frame, the game waited for it %.1f, %.1f of it at the end; %u draws queued, %u of them with their vertices, %.1f made by the game's",
+		s_queue.busy / 1e3 / frames, s_queue.waited / 1e3 / frames, s_waitedAtEnd / 1e3 / frames, s_draws / frames, s_drawsCopied / frames, s_drawsHere / double(frames));
+	last = Seconds(), frames = s_draws = s_drawsHere = s_drawsCopied = 0, s_queue.busy = s_queue.waited = s_waitedAtEnd = 0;
+#endif
+}
+
+extern "C" void __stdcall D3DDevice_DrawVertices(DWORD type, UINT first, UINT count);
+extern "C" void __stdcall D3DDevice_DrawVerticesUP(DWORD type, UINT count, const BYTE * data, UINT stride);
+
+// How a draw is made: by the queue from the game's own memory, when it is known that what it reads there keeps the same;
+// by the queue from a copy, of which it also learns whether it does (s_given); or, when it is of more than one stream or
+// too large to copy, by the game's thread, the queue being waited for.
+enum How { FROM_GAMES, FROM_COPY, HERE };
+static How HowToDraw(DWORD type, UINT count, const WORD * indices, UINT first) {
+	if (!s_gameStream.buffer || !s_gameStream.stride) return HERE;
+	uint16_t slot;
+	uint32_t tag = KnownAs(type, count, indices, first, s_gameStream.buffer->Data, s_gameStream.stride, s_gameVertexHandle, slot);
+	if (!Rewritten(s_gameStream.buffer) && Known(tag, slot)) return FROM_GAMES;
+	return s_moreStreams ? HERE : FROM_COPY;
+}
+
+static void DrawIndices(DWORD type, UINT count, const WORD * indices, UINT base, const BYTE * up, UINT stride);
+
+// Queued with a copy of the indices and of the vertices they reach; false when that is too much
+static bool DrawCopy(DWORD type, UINT count, const WORD * indices, UINT first) {
+	const UINT stride = s_gameStream.stride;
+	UINT low = 0, high = count - 1;
+	if (indices) {
+		low = 0xFFFF, high = 0;
+		for (UINT i = 0; i < count; i++) low = std::min<UINT>(low, indices[i]), high = std::max<UINT>(high, indices[i]);
+	}
+	const size_t indexBytes = indices ? (count * 2 + 15) & ~15u : 0, vertexBytes = size_t(high - low + 1) * stride;
+	if (indexBytes + vertexBytes > DrawQueue::MOST / 2) return false;
+	static std::vector<BYTE> both;
+	if (both.size() < indexBytes + vertexBytes) both.resize(indexBytes + vertexBytes);
+	if (indices) memcpy(both.data(), indices, count * 2);
+	memcpy(both.data() + indexBytes, (const BYTE *)(size_t)s_gameStream.buffer->Data + size_t(first + low) * stride, vertexBytes);
+	SendState();
+	s_drawsCopied++;
+	s_queue.Put([=, vertexCount = high - low + 1](const uint8_t * copy) {
+		s_given = { copy + indexBytes, indices ? (const WORD *)copy : nullptr, low, vertexCount };
+		if (indices) DrawIndices(type, count, indices, first, nullptr, 0);
+		else D3DDevice_DrawVertices(type, first, count);
+		s_given = {};
+	}, both.data(), uint32_t(indexBytes + vertexBytes));
+	return true;
+}
+#endif
+
 static DWORD s_immediateType;
 static std::vector<float> s_immediate;
 static uint16_t s_immediateSet;
 
 static void SetVertexData(INT index, float a, float b, float c, float d) {
+	LATER([=](const uint8_t *) { SetVertexData(index, a, b, c, d); });
 	int reg = index == -1 ? 0 : index;
 	if (reg < 0 || reg > 15) return;
 	float * v = s_vertexData[reg];
 	v[0] = a; v[1] = b; v[2] = c; v[3] = d;
+	if (reg == 2) memcpy(s_lastNormal, v, 16);
 	if (s_immediateType) {
 		s_immediateSet |= 1 << reg;
 		if (index == -1 || index == 0)
@@ -4458,9 +4916,30 @@ extern "C" {
 
 void __stdcall D3DDevice_DrawVertices(DWORD type, UINT first, UINT count) {
 	if (!count) return;
+#ifdef __vita__
+	if (s_async && !s_queued) {
+		const How how = HowToDraw(type, count, nullptr, first);
+		if (how == FROM_COPY && DrawCopy(type, count, nullptr, first)) return;
+		if (how == FROM_GAMES) {
+			SendState();
+			s_queue.Put([=](const uint8_t *) { D3DDevice_DrawVertices(type, first, count); });
+			return;
+		}
+		SettleDraws();
+		s_drawsHere++;
+	}
+#endif
 	if (DrawKept(type, count, nullptr, first)) return;
 	GeometryEntry * watching = s_watching;
-	uint16_t attributes = Fetch(first, count, nullptr, 0);
+	const BYTE * up = nullptr;
+	UINT stride = 0;
+#ifdef __vita__
+	if (s_given.vertices) {
+		stride = s_streams[0].stride;
+		up = s_given.vertices - size_t(first) * stride;
+	}
+#endif
+	uint16_t attributes = Fetch(first, count, up, stride);
 	gpu::Topology topology = Expand(type, count, s_expanded, [](UINT i) { return i; });
 	Submit(topology, attributes, count);
 	if (watching) Watch(*watching, nullptr, count, first, 0, count, attributes, topology);
@@ -4468,20 +4947,45 @@ void __stdcall D3DDevice_DrawVertices(DWORD type, UINT first, UINT count) {
 
 void __stdcall D3DDevice_DrawVerticesUP(DWORD type, UINT count, const BYTE * data, UINT stride) {
 	if (!count) return;
+#ifdef __vita__
+	if (s_async && !s_queued) {
+		if (count * stride <= DrawQueue::MOST / 2) {
+			SendState();
+			s_queue.Put([=](const uint8_t * copy) { D3DDevice_DrawVerticesUP(type, count, copy, stride); }, data, count * stride);
+			return;
+		}
+		SettleDraws();
+	}
+#endif
 	uint16_t attributes = Fetch(0, count, data, stride);
 	gpu::Topology topology = Expand(type, count, s_expanded, [](UINT i) { return i; });
 	Submit(topology, attributes, count);
 }
 
 void __stdcall D3DDevice_DrawIndexedVertices(DWORD type, UINT count, const WORD * indices) {
+#ifdef __vita__
+	if (s_async && !s_queued) {
+		const How how = count ? HowToDraw(type, count, indices, s_baseVertex) : HERE;
+		if (how == FROM_COPY && DrawCopy(type, count, indices, s_baseVertex)) return;
+		if (how == FROM_GAMES) {
+			SendState();
+			s_queue.Put([=, base = s_baseVertex](const uint8_t *) { DrawIndices(type, count, indices, base, nullptr, 0); });
+			return;
+		}
+		SettleDraws();
+		s_drawsHere++;
+	}
+#endif
 	DrawIndices(type, count, indices, s_baseVertex, nullptr, 0);
 }
 
 void __stdcall D3DDevice_DrawIndexedVerticesUP(DWORD type, UINT count, const WORD * indices, const BYTE * data, UINT stride) {
+	SettleDraws();
 	DrawIndices(type, count, indices, 0, data, stride);
 }
 
 void __stdcall D3DDevice_Begin(DWORD type) {
+	LATER([=](const uint8_t *) { D3DDevice_Begin(type); });
 	s_immediateType = type;
 	s_immediate.clear();
 	s_immediateSet = 0;
@@ -4491,6 +4995,13 @@ void __stdcall D3DDevice_SetVertexData2f(INT index, float a, float b) { SetVerte
 void __stdcall D3DDevice_SetVertexData4f(INT index, float a, float b, float c, float d) { SetVertexData(index, a, b, c, d); }
 
 void __stdcall D3DDevice_End() {
+#ifdef __vita__
+	if (s_async && !s_queued) {
+		SendState();
+		s_queue.Put([](const uint8_t *) { D3DDevice_End(); });
+		return;
+	}
+#endif
 	DWORD type = s_immediateType;
 	s_immediateType = 0;
 	UINT count = (UINT)(s_immediate.size() / 64);

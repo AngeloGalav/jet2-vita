@@ -18,7 +18,15 @@ What the Vita does differently lives here:
 * `src/window_vita.cpp` — the one 960x544 screen, vitaGL's; the window's and the absent keyboard's calls.
 * `src/pads_vita.cpp` — the Vita's pad into pads::State.
 * `src/gpu_vita.cpp` — the device's shape over vitaGL.
+* `src/draw_queue.h` — the game's draws done by a thread of their own on the third core, within a frame (`host/device.cpp`);
+  not with `JSRF_DRAWTHREAD=0`. `JSRF_UNIFORMS=1` gives vitaGL the constants by its own calls, to compare.
 * `src/png_vita.cpp` — PNG over libpng.
+* `shaders.list` — the shaders compiled at the first start (`src/shader_list.h`). A test build run with
+  `JSRF_RECORDSHADERS=1` in `ux0:data/jet2/env.txt` adds what it draws with to `shaders.rec`, which `shaderlist.py`
+  merges into the list.
+
+A build without `--release` is a test build: it logs, reads `env.txt`, and has a menu on SELECT that begins any mission
+or cutscene (`src/JSRF/Menu/DevMenu.cpp`; its list is `devlist.py`'s).
 
 The toolchain is the Docker image (`docker build -t jet2vita-sdk:local vita/`): vitasdk with clang and lld, and
 vitaGL, vitashark and libshaccg, whose built libraries and headers `vita/deps` holds (extract it from the image;
@@ -31,6 +39,8 @@ refuses to install a package with any other. `build.py --vpk` packs what is ther
 
 * `Jet2-vita.vpk`, installed with VitaShell (unsafe homebrew enabled in HENkaku's settings).
 * The disc's `default.xbe` and `Media` folder (2.4 GB) in `ux0:data/jet2/`.
+* Optional, for shorter loading: `python3 vita/pack.py Media Media-small` makes most of those files small, and what is in
+  `Media-small` is copied over `ux0:data/jet2/Media`. The game reads either.
 * Sony's shader compiler, `libshacccg.suprx`, in `ur0:data/`: the game compiles its shaders on the console and keeps
   them in `ux0:data/jet2/shaders`, so what is drawn for the first time takes a while.
 

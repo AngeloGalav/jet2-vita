@@ -239,6 +239,10 @@ static void NetChatText() {
 void NetGangHud();
 void SpeedText();
 void NetRaceHud();   // the online world's race (Mission/NetRace.cpp)
+#ifdef PORT_DEV
+void DevMenuTick();      // the test builds' menu (Menu/DevMenu.cpp)
+void DevMenuOverlay();
+#endif
 void MenuKeyHints();   // the keys of a menu, for a player on the keyboard (Menu/MenuKeys.cpp)
 
 // Flat shapes over the frame, in one colour each: FlatShapes first, then an arc of a ring about (x, y) from `from` to
@@ -1177,6 +1181,9 @@ void CActMan::draw() {
 	g_pMGameGLInterface->setTexCoordIndex(3, 3);
 
 	if (!this->m_bSkipDraw) {
+#ifdef PORT_DEV
+		DevMenuOverlay();
+#endif
 		SkipPromptText();
 		FreeCamText();
 		NetChatText();
@@ -1230,12 +1237,16 @@ void CActMan::IdleSub() {
 	NetGhostsTick();
 	NetGraffitiTick();
 	readInput();
+#ifdef PORT_DEV
+	DevMenuTick();
+#endif
 	TickRateInputRead();
 	// above the frame rate the GPU keeps up with, ticks are run without drawing them, so the game keeps its speed
 	// DrawSkip (the mission hides the frame it moves the players and the camera in) hides a 60 Hz frame: all its ticks
 	static BOOL s_hidden;
 	BOOL skip = HostSkipDraw() ? TRUE : FALSE;
 	if (g_tick60) s_hidden = FALSE;
+	g_drawFollows = !skip || g_tickRate > 60;   // (above 60 Hz one tick of each 60 Hz frame is drawn: HostSkipDraw)
 	this->m_bSkipDraw = FALSE;
 	this->ActionExec();
 	if (this->m_bSkipDraw) s_hidden = TRUE;

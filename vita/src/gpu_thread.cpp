@@ -166,6 +166,7 @@ public:
 	}
 
 	UINT Samples(UINT) override { return 1; }
+	float Seen() override { return inner->Seen(); }
 	void EndFrame(Texture * back, UINT width, UINT height) override { Put(OP_END, EndCommand{ back, width, height }); }
 	void Present() override {
 		// one picture ahead and no more: what the player does is seen that much later

@@ -136,6 +136,9 @@ static int s_shown = -1;     // the frame the last 60 Hz frame showed (-1 before
 static int s_before = -1;    // the frame the 60 Hz frame before it showed
 static float s_part;         // how far this tick is past s_shown (0 on a 60 Hz frame, and while the event stays on a frame)
 static BOOL s_moving;        // the event goes on to the next frame
+#ifdef PORT_DEV
+BOOL DevMenuGoing();
+#endif
 static BOOL s_skip;          // a press that skips the event, kept from the tick it came on to the frame that ends it
 static int s_at;             // the frame PlaceEventCamera places the camera of
 
@@ -378,6 +381,9 @@ void CEventPlayer::Exec0Event() {
 		if (g_SaveData.GetEventSeen(this->eventId) && (g_activeControllerInput_MAYBE.pressedButtonMask & 5)) {
 			s_skip = TRUE;
 		}
+#ifdef PORT_DEV
+		if (DevMenuGoing()) s_skip = TRUE;   // port: the test builds' menu (Menu/DevMenu.cpp) leaves the mission
+#endif
 		if (g_frame && (HostSkipEvent(g_activeControllerInput_MAYBE.heldButtonMask & 1) || s_skip)) {
 			this->endEvent_MAYBE();
 		}

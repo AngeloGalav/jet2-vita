@@ -4,6 +4,13 @@ them to build/src. Changes of a function written in assembly are whole functions
 changes that fit every file are X64_REWRITES of build.py."""
 
 EDITS = {
+    # Endless loops are the mixer's to turn, not the game's
+    'MUSASHI/SoundBufferPlayback.cpp': [
+        ('\t\t\t\t} else {\n\t\t\t\t\tthis->directSoundBuffer->SetLoopRegion(0, this->bufferDesc.dwBufferBytes);\n\t\t\t\t}\n',
+         "\t\t\t\t} else if ((a & 2) != 0 && this->loopCount == 0xFFFFFFFF && this->loopStart < this->loopEnd && this->loopEnd <= this->endPosition) {\n\t\t\t\t\t// Port: a sound that goes round for good is turned at its end by the mixer. The game did it, asking every\n\t\t\t\t\t// tick where the sound was, and until it did the buffer went on from its very start: while a stage loads\n\t\t\t\t\t// a tick can take half a second, and the loading screen's loop began again and jumped at random.\n\t\t\t\t\tthis->directSoundBuffer->SetLoopRegion(this->loopStart, this->loopEnd - this->loopStart);\n\t\t\t\t} else {\n\t\t\t\t\tthis->directSoundBuffer->SetLoopRegion(0, this->bufferDesc.dwBufferBytes);\n\t\t\t\t}\n"),
+        ('\t\t\t\t\tif (position < this->lastPosition || position >= this->loopEnd || position >= this->endPosition) {\n',
+         '\t\t\t\t\t// (port: one the mixer turns, StartPlaying, is past its end only when its loop was changed since)\n\t\t\t\t\tconst BOOL turned = this->loopCount == 0xFFFFFFFF && this->queue.size() == 0 && this->loopStart < this->loopEnd && this->loopEnd <= this->endPosition;\n\t\t\t\t\tconst DWORD past = turned ? this->format->nBlockAlign * 8 : 0;   // (the mixer turns it with the next frame it makes)\n\t\t\t\t\tif ((position < this->lastPosition && !turned) || position >= this->loopEnd + past || position >= this->endPosition + past) {\n'),
+    ],
     # A combo's level goes to 8, the ninth row, and the table has eight: the Xbox's linker had the pair behind it there,
     # { 8, 16 }, which nothing names. The Windows build has another table behind it, and a turnaround combo fell from
     # 16 times to 7 at its top. The row is the table's own.
@@ -175,7 +182,9 @@ EDITS = {
         ('	g_worldMatrixPtr = this->m_lplpMMatrixCurrentMatrix;', '	g_worldMatrixPtr = (float * *)this->m_lplpMMatrixCurrentMatrix;'),
         # the draw distance (src/JSRF/Core/DrawDistance.hpp): the far plane, of the picture and of the visibility tests
         ('#include "fold_DeviceLights.h"\n', '#include "fold_DeviceLights.h"\n#include "../JSRF/Core/DrawDistance.hpp"\n'),
-        ('	this->nearZ = nearZ;\n	this->fieldOfView = angle;', '	farZ *= DrawFarScale();\n	this->nearZ = nearZ;\n	this->fieldOfView = angle;'),
+        # (a draw distance below the original's is for the cameras of the world, whose far plane is 5000 all: the loading
+        # screen's sees from 1000 to 1300 and has its picture at 1200, which was cut off, and the menus' are of 4000)
+        ('	this->nearZ = nearZ;\n	this->fieldOfView = angle;', '	if (DrawFarScale() > 1.0f || farZ == 5000.0f) farZ *= DrawFarScale();\n	this->nearZ = nearZ;\n	this->fieldOfView = angle;'),
     ],
     'JSRF/Files/EventFiles.cpp': [
         ('	if (info->lookModelCnts[kind] > 0) {\n		Progress ** models;', '	if (info->lookModelCnts[kind] > 0) {\n		Progress * __ptr32 * models;'),
@@ -183,6 +192,26 @@ EDITS = {
     # Past the last logo (logoIndex 5, while the opening hands over) no case sets the buffer: the original then
     # draws what the slot held from the frame before, the legal screen's, which here it does on purpose.
     'JSRF/Menu/Opening.cpp': [
+        # the legal screen ("Graffiti is art") goes at any button from its first frame; the disc's, at A or start alone
+        # and only once it has been up for seven seconds
+        ('''	case 12:
+		if (getSomeUnknownAllocated_0x6Field()) {''', '''	case 12:
+		if (AnyButtonPressed()) {
+			this->logoDisplayState = 14;
+			SetFadeEndColour(0xFF000000, 1.0f / 30.0f);
+		} else if (getSomeUnknownAllocated_0x6Field()) {'''),
+        ('''		} else if (this->logoSustainedFramecount > 420 && this->skipAttempted != 0) {
+			this->logoDisplayState = 14;
+			SetFadeEndColour(0xFF000000, 0.008333334f);''', '''		} else if (AnyButtonPressed()) {
+			this->logoDisplayState = 14;
+			SetFadeEndColour(0xFF000000, 1.0f / 30.0f);'''),
+        ('// Address: 0x0007E6A0\n// Status: matching\nOpening::Opening(', '''static BOOL AnyButtonPressed() {   // port
+	return ((g_inputs[0].pressedButtonMask | g_inputs[1].pressedButtonMask | g_inputs[2].pressedButtonMask | g_inputs[3].pressedButtonMask) & 0xFFF) != 0;
+}
+
+// Address: 0x0007E6A0
+// Status: matching
+Opening::Opening('''),
         ('	const void * logoBuf;\n	switch (logoIndex) {', '	const void * logoBuf = legalLogoBufs[this->language];\n	switch (logoIndex) {'),
         # the port's card (src/JSRF/Menu/PortCredits.cpp) between the last logo and the legal screen, states 100 (half
         # a second in, four shown) and 101 (half a second out); any button ends it
@@ -341,6 +370,19 @@ EDITS = {
          '			object->alphaOverride = (400.0f * DrawScale() - this->cameraDistance) * (0.01f / DrawScale());'),
         ('	if (depth < 400.0f) {', '	if (depth < 400.0f * DrawScale()) {'),
         ('				if (this->cameraDistance < 300.0f) {', '				if (this->cameraDistance < 300.0f * DrawScale()) {'),
+    ],
+    # what their draws say of them (drawn, in sight) stays over a tick that is not drawn (g_drawFollows, TickRate.hpp)
+    'JSRF/Effect/CClothStageObject.cpp': [
+        ('\tthis->drawn = 0;\n\tthis->visible = 0;\n',
+         '\t{ extern BOOL g_drawFollows; if (g_drawFollows) this->drawn = this->visible = 0; }\n'),
+    ],
+    'JSRF/Effect/CStageHitEffect.cpp': [
+        ('\tthis->drawn = 0;\n\tthis->visible = 0;\n',
+         '\t{ extern BOOL g_drawFollows; if (g_drawFollows) this->drawn = this->visible = 0; }\n'),
+    ],
+    'JSRF/Stage/CStageParentObject.cpp': [
+        ('\tthis->drawn = 0;\n\tthis->visible = 0;\n',
+         '\t{ extern BOOL g_drawFollows; if (g_drawFollows) this->drawn = this->visible = 0; }\n'),
     ],
     # the effect elements run and draw to 400, their second pass to 50
     'JSRF/Effect/CEffectList.cpp': [
@@ -725,6 +767,21 @@ HOOKS = {
     'JSRF/Input/PadHost.hpp': [('extern int g_controllerReconnected_MAYBE;',
                                 'extern int g_controllerReconnected_MAYBE;\nextern "C" int HostAutoSkip(void);\nextern "C" int HostSkipEvent(int startHeld);\n'
                                 'extern "C" void HostScreen(const char * format, ...);')],
+    # The game takes a read that is not done after 15 seconds for a damaged disc, says so and stops for good. The seconds
+    # pass in a frame that stands still too (the Vita compiled an area's shaders for 20, with a read asked for before it),
+    # and the read's next step is only taken in the frame after: so the reader must have been asked 150 times as well.
+    'JSRF/Files/FileTypeReaders.cpp': [
+        ('void freeCurrentFile();\n', 'void freeCurrentFile();\nstatic UINT s_readAsked;   // port: how often the reader was asked for the read in hand\n'
+                                     'extern void HostLog(const char * format, ...);\n'),
+        ('			if (perfCount.u.HighPart <= 0 && perfCount.u.LowPart < 15000000) {\n				return;\n			}\n			ShowProblemWithDisc();',
+         '			s_readAsked++;\n			if (perfCount.u.HighPart <= 0 && perfCount.u.LowPart < 15000000 || s_readAsked < 150) {\n				return;\n			}\n'
+         '			HostLog("a read of file %u of type %u is not done after 15 seconds: the disc error is shown", (UINT)this->currentFileId, (UINT)this->currentFileType);\n'
+         '			ShowProblemWithDisc();'),
+        ('				QueryPerformanceCounter(&this->perfCount2);\n', '				QueryPerformanceCounter(&this->perfCount2);\n				s_readAsked = 0;\n'),
+        ('(perfCount.u.HighPart > 0 || perfCount.u.LowPart >= 15000000)) {\n				ShowProblemWithDisc();',
+         '(perfCount.u.HighPart > 0 || perfCount.u.LowPart >= 15000000) && s_readAsked >= 150) {\n'
+         '				HostLog("%s is not read after 15 seconds: the disc error is shown", this->pathFileName);\n				ShowProblemWithDisc();'),
+    ],
     # A test that runs faster than the sound plays (JSRF_FAST) sees an ADX stream wait five seconds of its ticks for
     # room (error -2): the disc error is not shown for it (the x64 build has this in its own CTrtADXStreamManagerXbox)
     'JSRF/Sound/CTrtADXStreamManagerXbox.cpp': [

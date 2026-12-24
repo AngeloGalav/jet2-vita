@@ -42,17 +42,17 @@ void HostLog(const char * format, ...);   // host/log.cpp
 // half). The display's and the graphics' rows show the game behind them, so that what they change can be seen. HDR's
 // three detail rows (its white, peak and HUD white) are left out, drawn and moved through, while HDR is off
 // (HostGraphicsHidden).
-// The frame rate, the textures' detail and the cans' glow (23 to 25) are the Vita's, which has none of the rows about a window, a mouse or HDR.
-static const int ITEMS = 32, ROWS = 27, GRAPHICS = 6, AUDIO = 5, DISPLAY = 10, QUALITY = 20, HDR_WHITE = GRAPHICS + 10, MOUSE_SENS = GRAPHICS + 13, STICK_SENS = GRAPHICS + 21, STICK_DEAD = GRAPHICS + 22;
+// The frame rate, the textures' detail, the cans' glow and how many people there are (23 to 26) are the Vita's, which has none of the rows about a window, a mouse or HDR.
+static const int ITEMS = 33, ROWS = 28, GRAPHICS = 6, AUDIO = 5, DISPLAY = 10, QUALITY = 20, HDR_WHITE = GRAPHICS + 10, MOUSE_SENS = GRAPHICS + 13, STICK_SENS = GRAPHICS + 21, STICK_DEAD = GRAPHICS + 22;
 static const int HDR_PEAK = GRAPHICS + 16;
 static const int s_order[ROWS] = { GRAPHICS + 11, MOUSE_SENS, STICK_SENS, STICK_DEAD, 0,
                                     GRAPHICS + 14, 2, 1, 3, GRAPHICS + 15,
                                     5, 4, GRAPHICS + 23, GRAPHICS + 7, GRAPHICS + 0, GRAPHICS + 8, GRAPHICS + 9, HDR_WHITE, HDR_PEAK, GRAPHICS + 17,
-                                    GRAPHICS + 24, GRAPHICS + 6, GRAPHICS + 5, GRAPHICS + 1, GRAPHICS + 2, GRAPHICS + 4, GRAPHICS + 25 };
+                                    GRAPHICS + 24, GRAPHICS + 6, GRAPHICS + 5, GRAPHICS + 1, GRAPHICS + 2, GRAPHICS + 4, GRAPHICS + 26, GRAPHICS + 25 };
 static const char * s_graphicsNames[ITEMS - GRAPHICS] = {
 	"Update Rate", "Draw Distance", "Object Draw Distance", "" /* 3: unused */, "Fog", "Anisotropic Filtering",
 	"Anti-aliasing", "Render Scale", "VSync", "HDR", "HDR Brightness", "Freelook", "Camera Mode", "Mouse Sensitivity", "Sound Output", "Custom Music",
-	"HDR Peak", "HDR HUD Brightness", "HDR Highlights", "HDR Colour", "Camera Recentering", "Stick Sensitivity", "Stick Dead Zone", "Frame Rate", "Texture Quality", "Can Glow"
+	"HDR Peak", "HDR HUD Brightness", "HDR Highlights", "HDR Colour", "Camera Recentering", "Stick Sensitivity", "Stick Dead Zone", "Frame Rate", "Texture Quality", "Can Glow", "Pedestrians"
 };
 
 // Whether a row of s_order is left out now
@@ -219,6 +219,14 @@ void DrawSettingsHint() {
 BOOL PauseTitleOffered() {
 	CActSequence * sequence = (CActSequence *)g_lpActMan->GetAction((eACTID)0);
 	return sequence != NULL && sequence->m_NextMethod == eSEQUENCE_WaitEndStoryOrVsMission;
+}
+
+// The port's version in the bottom right corner of the title's menu, where it has one (host/window.cpp)
+extern "C" const char * HostPortVersion(void);
+float TextStringWidth(float scaleFactor, char * text);
+void DrawPortVersion() {
+	const char * version = HostPortVersion();
+	if (version) Text(600.0f - TextStringWidth(0.6f, (char *)version), 444.0f, 0xFFFFFFFF, 0.6f, (char *)version);
 }
 
 // "X  Title Screen" above the settings' hint, with the key that is X for a player on the keyboard

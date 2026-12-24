@@ -16,7 +16,7 @@ static inline BOOL Seen(int flag) {
 }
 
 static inline void SeenFrameEnd(int * flag) {
-	if (g_frame) *flag = (*flag & 1) ? 2 : 0;
+	if (g_frame && g_drawFollows) *flag = (*flag & 1) ? 2 : 0;
 }
 
 // What a speed slowed by a friction a frame (TickApproach of it a tick) moves by in a tick, as a part of the speed:

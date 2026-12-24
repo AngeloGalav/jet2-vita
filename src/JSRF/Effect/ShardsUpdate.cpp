@@ -322,7 +322,7 @@ void CShards::Exec1Default() {
 			break;
 		}
 		// the draws of a frame say anew whether the shard is seen (a tick's draw may be skipped)
-		if (g_frame) {
+		if (g_frame && g_drawFollows) {
 			this->objects[i].regionVisible = 0;
 			this->objects[i].inView_MAYBE = 0;
 		}

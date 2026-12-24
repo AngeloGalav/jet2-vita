@@ -86,6 +86,7 @@ struct Draw {
 	const uint32_t * indices;
 	UINT indexCount;
 	bool later = false;   // may wait until the frame's solid draws are drawn (Vita: device.cpp's Prepare; the others draw it at once)
+	bool counted = false;   // drawn to know how much of it is seen (Seen); no kept geometry
 };
 
 enum Stage { STAGE_VERTEX, STAGE_PIXEL };
@@ -114,6 +115,9 @@ public:
 	virtual void Release(Geometry * geometry) = 0;   // once the draws recorded with it are done
 
 	virtual void Submit(const Draw & draw) = 0;
+	// The pixels of the last counted draw the card is done with that nothing drawn before it hid, as a share of its
+	// target's height squared; below 0 when none was of late, or the renderer cannot tell.
+	virtual float Seen() { return -1; }
 
 	// The most samples a target can have, wanted at most.
 	virtual UINT Samples(UINT wanted) = 0;

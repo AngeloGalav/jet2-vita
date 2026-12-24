@@ -108,7 +108,30 @@ extern "C" void HostNewGameSave(void);
 extern "C" int HostDiscFileExists(const char * name);   // host/files.cpp
    // src/JSRF/Event/HostGlue.cpp: the save data of a new game
 
+#ifdef PORT_DEV
+// The test builds' menu (src/JSRF/Menu/DevMenu.cpp): the New Game the title is about to begin is this mission
+static int s_devGo, s_devChapter, s_devMission, s_devCharacter;
+extern "C" void HostDevGo(int chapter, int mission, int character) {
+	s_devGo = 1;
+	s_devChapter = chapter, s_devMission = mission, s_devCharacter = character;
+}
+extern "C" int HostDevGoing(void) { return s_devGo; }
+static void DevGo() {
+	CActBase * sequence = g_lpActMan ? g_lpActMan->GetAction((eACTID)0) : NULL;
+	if (!sequence || *HostSequenceMethod(sequence) != SEQUENCE_STORYMISSION) return;
+	s_devGo = 0;
+	g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHAPTER, s_devChapter);
+	g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_MISSION, s_devMission);
+	g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_SPAWNPOS, 0);
+	g_lpActMan->SetGlobal((eGLOBAL)GLOBAL_CHARID_P1, s_devCharacter);
+	HostLog("dev menu: starting chapter %d mission %d with character %d", s_devChapter, s_devMission, s_devCharacter);
+}
+
+#endif
 void HostSkipToMission() {
+#ifdef PORT_DEV
+	if (s_devGo) DevGo();
+#endif
 	static const char * value = getenv("JSRF_START");
 	static int step = 0, chapter = 1, mission = 0, character = 6;
 	HostLoadMenuSeconds();   // marks when the Load Game menu comes up, whoever asks

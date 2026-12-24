@@ -29,6 +29,7 @@
 #endif
 #ifdef __vita__
 #include <psp2/kernel/threadmgr.h>   // sceKernelGetTLSAddr, for t_self below
+#include "squeezed_file.h"           // (vita/src) the disc's files made small
 #endif
 
 extern "C" void * HostLowAlloc(void * address, SIZE_T bytes, DWORD type, DWORD protect);   // memory.cpp
@@ -246,7 +247,12 @@ struct Timer : Object {
 
 struct File : Object {
 	File() : Object(FILE) {}
+#ifdef __vita__
+	~File() override { delete squeezed; if (fd >= 0) close(fd); }
+	squeeze::File * squeezed = nullptr;   // the file is one vita/pack.py made small: read through this, its size (below) the disc's
+#else
 	~File() override { if (fd >= 0) close(fd); }
+#endif
 	int fd = -1;
 	// a file inside the app's package (Packed): where in fd it is, its size (-1: fd is the file), and its file pointer
 	int64_t base = 0, size = -1, at = 0;
@@ -1106,6 +1112,13 @@ HANDLE CreateFileW(const wchar_t * name, DWORD access, DWORD, SECURITY_ATTRIBUTE
 	}
 	File * file = new File;
 	file->fd = fd;
+#ifdef __vita__
+	if (!(access & GENERIC_WRITE)) {
+		file->squeezed = squeeze::File::Open(fd);
+		if (file->squeezed) file->size = file->squeezed->size;
+		else lseek(fd, 0, SEEK_SET);
+	}
+#endif
 	Locked locked;
 	return NewHandle(file);
 }
@@ -1132,10 +1145,16 @@ BOOL KernelReadFile(HANDLE handle, void * buffer, DWORD bytes, DWORD * done, OVE
 	const DWORD wanted = bytes;
 	int fd = -1;
 	int64_t base = 0, size = -1, from = 0;
+#ifdef __vita__
+	squeeze::File * squeezed = nullptr;
+#endif
 	{
 		Locked locked;
 		if (File * file = FindKind<File>(handle, Object::FILE)) {
 			fd = file->fd, base = file->base, size = file->size;
+#ifdef __vita__
+			squeezed = file->squeezed;
+#endif
 			if (size >= 0) {   // inside the package: no further than its own end, from its own pointer
 				from = overlapped ? (int64_t)((uint64_t)overlapped->OffsetHigh << 32 | overlapped->Offset) : file->at;
 				int64_t left = from < size ? size - from : 0;
@@ -1153,7 +1172,11 @@ BOOL KernelReadFile(HANDLE handle, void * buffer, DWORD bytes, DWORD * done, OVE
 #endif
 	ssize_t total = 0;
 	while ((DWORD)total < bytes) {
+#ifdef __vita__
+		ssize_t got = squeezed ? squeezed->Read((char *)buffer + total, bytes - total, from + total) : size >= 0 ? pread(fd, (char *)buffer + total, bytes - total, (off_t)(base + from + total))
+#else
 		ssize_t got = size >= 0 ? pread(fd, (char *)buffer + total, bytes - total, (off_t)(base + from + total))
+#endif
 		            : overlapped ? pread(fd, (char *)buffer + total, bytes - total, (off_t)(((uint64_t)overlapped->OffsetHigh << 32 | overlapped->Offset) + total))
 		                         : read(fd, (char *)buffer + total, bytes - total);
 		if (got < 0 && errno == EINTR) continue;

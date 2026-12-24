@@ -8,6 +8,14 @@
 #include <algorithm>
 #include "host.h"
 
+#ifdef __vita__
+// (the states of the draw being made, which may not be the game's of now: host/device.cpp)
+extern DWORD * g_drawRender;
+extern DWORD (* g_drawTexture)[32];
+#define D3D__RenderState g_drawRender
+#define D3D__TextureState g_drawTexture
+#endif
+
 static void Add(std::string & s, const char * format, ...) {
 	char line[1024];
 	va_list args;

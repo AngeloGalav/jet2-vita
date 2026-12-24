@@ -120,6 +120,7 @@ static void ReadOptions() {
 		else if (!strcmp(line, "framerate")) g_options.frameRate = std::clamp(value, 0, 2);
 		else if (!strcmp(line, "texturedetail")) g_options.textureDetail = std::clamp(value, 0, 2);
 		else if (!strcmp(line, "glow")) g_options.glow = value != 0;
+		else if (!strcmp(line, "pedestrians")) g_options.pedestrians = std::clamp(value, 0, 4);
 		else if (!strcmp(line, "vsync")) g_options.vsync = value != 0;
 		else if (!strcmp(line, "speakers")) {
 			char text[32];
@@ -321,7 +322,16 @@ extern "C" int HostPadSymbols(void) {
 	return 0;
 #endif
 }
+extern "C" int HostPedestrians(void) { ReadOptions(); return g_options.pedestrians; }   // JSRF/Effect/CEffectList.cpp
 extern "C" int HostGlow(void) { ReadOptions(); return g_options.glow; }   // src/JSRF/Player/CPlayer.cpp
+// The port's own version, for the corner of the title's menu; null where there is none (PORT_VERSION: vita/VERSION)
+extern "C" const char * HostPortVersion(void) {
+#ifdef PORT_VERSION
+	return "v" PORT_VERSION;
+#else
+	return nullptr;
+#endif
+}
 extern "C" int HostPortCredits(void) { return HostPadSymbols() && !getenv("JSRF_NOCREDITS"); }
 
 extern "C" void HostCycleResolution(int direction) {
@@ -498,6 +508,13 @@ extern "C" void HostGraphicsChange(int item, int direction) {
 		g_options.glow = !g_options.glow;
 		SetIniValue("glow", g_options.glow);
 		break;
+	case 26: {   // all of them, half, a quarter, none
+		static const int shares[4] = { 0, 1, 2, 4 };
+		int at = g_options.pedestrians >= 3 ? 3 : g_options.pedestrians;
+		g_options.pedestrians = shares[(at + direction + 4) % 4];
+		SetIniValue("pedestrians", g_options.pedestrians);
+		break;
+	}
 	case 9:
 		g_options.hdr = !g_options.hdr;
 		SetIniValue("hdr", g_options.hdr);
@@ -606,6 +623,7 @@ extern "C" void HostGraphicsText(int item, char * text, int size) {
 	case 23: snprintf(text, size, g_options.frameRate == 2 ? "Uncapped" : g_options.frameRate == 1 ? "Capped (30)" : "Capped (60 or 30)"); break;
 	case 24: snprintf(text, size, g_options.textureDetail == 2 ? "Low (quarter)" : g_options.textureDetail == 1 ? "Medium (half)" : "High (original)"); break;
 	case 25: snprintf(text, size, g_options.glow ? "On" : "Off"); break;
+	case 26: snprintf(text, size, g_options.pedestrians >= 3 ? "All (original)" : g_options.pedestrians == 2 ? "Half" : g_options.pedestrians ? "Few (a quarter)" : "None"); break;
 	case 9: snprintf(text, size, !g_options.hdr ? "Off" : HostHdrShown() ? "On" : "On (the display's HDR is off)"); break;
 	case 10: snprintf(text, size, "%d nits", g_options.paperWhite); break;
 	case 11: {

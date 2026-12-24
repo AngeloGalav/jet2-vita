@@ -7,6 +7,13 @@ Object 0x000C3860-0x000C3B5F: the action CEffectList (vtable 0x001CDD60).
 #include "../Core/TickRate.hpp"
 #include "../Files/SaveData.hpp" // g_scratchPad
 
+// Only as many of the people as the settings have: a share of each street's, the same ones every time
+extern "C" int HostPedestrians(void);   // host/window.cpp: of every four people, how many there are
+static BOOL Shown(const EffectElement * element) {
+	static const int order[4] = { 0, 2, 1, 3 };
+	return order[(size_t)element->record / sizeof(*element->record) % 4] < HostPedestrians();
+}
+
 // Address: 0x000C3860
 // Status: matching
 // Makes an element for each 20-byte record of the table (until a record that
@@ -72,7 +79,7 @@ inline void CEffectList::Exec0FreezeCam() {
 void CEffectList::Exec0Default() {
 	TICK_EVERY(this);
 	for (EffectElement * element = this->first; element != NULL; element = element->next) {
-		if (element->cameraDistance < 400.0f * DrawScale()) {
+		if (element->cameraDistance < 400.0f * DrawScale() && Shown(element)) {
 			element->Update();
 		}
 	}
@@ -84,7 +91,7 @@ void CEffectList::Exec0Default() {
 // are active (bit 0 set, bit 1 clear).
 void CEffectList::Exec1Default() {
 	for (EffectElement * element = this->first; element != NULL; element = element->next) {
-		if (element->cameraDistance <= 400.0f * DrawScale() && (element->flags & 2) == 0 && (element->flags & 1) != 0) {
+		if (element->cameraDistance <= 400.0f * DrawScale() && (element->flags & 2) == 0 && (element->flags & 1) != 0 && Shown(element)) {
 			element->TryStart();
 		}
 	}
@@ -106,6 +113,7 @@ void CEffectList::DrawListDefault(unsigned phase) {
 	}
 	EffectElement * element;
 	for (element = this->first; element != NULL; element = element->next) {
+		if (!Shown(element)) continue;
 		PushMatrix();
 		element->Draw();
 		PopMatrix();
@@ -113,7 +121,7 @@ void CEffectList::DrawListDefault(unsigned phase) {
 	element = this->first;
 	g_pMGameGLInterface->SetBlendFunc(0x306, 0);
 	for (; element != NULL; element = element->next) {
-		if ((element->flags & 2) == 0 && element->visibility == 2) {
+		if ((element->flags & 2) == 0 && element->visibility == 2 && Shown(element)) {
 			PushMatrix();
 			element->DrawShadow_MAYBE();
 			PopMatrix();
@@ -121,7 +129,7 @@ void CEffectList::DrawListDefault(unsigned phase) {
 	}
 	g_pMGameGLInterface->SetBlendFunc(0x302, 0x303);
 	for (element = this->first; element != NULL; element = element->next) {
-		if ((element->flags & 2) == 0 && element->visibility == 2 && element->cameraDistance <= 50.0f * DrawScale()) {
+		if ((element->flags & 2) == 0 && element->visibility == 2 && element->cameraDistance <= 50.0f * DrawScale() && Shown(element)) {
 			PushMatrix();
 			element->DrawSecondPass_MAYBE();
 			PopMatrix();

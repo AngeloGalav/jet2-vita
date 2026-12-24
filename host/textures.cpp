@@ -572,6 +572,75 @@ static void DrawSymbols(uint8_t * data) {
 			}
 	HostLog("the pad's symbols are drawn on the font's second page");
 }
+
+// The game's sheet of small pictures (the talks' windows, the garage's, the graffiti's: the same in each) has the Xbox
+// pad's buttons: a green A and a red B, which a talk shows when it waits, and a row of A, B, X and Y. The PlayStation's
+// are drawn in their places. The sheet is told by the first blocks of the A.
+constexpr size_t SHEET_ROW = 128 * 16;   // of its blocks
+static bool ButtonSheet(const XTextureInfo & info, const uint8_t * data) {
+	if (info.format != 0x0E || info.width != 512 || info.height != 512 || info.cube || info.volume) return false;
+	static const uint8_t a[32] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xC4, 0x06, 0x84, 0x06, 0xAA, 0xAA, 0xFF, 0xFF,
+	                               0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x84, 0x06, 0xA1, 0x02, 0x00, 0x00, 0x00, 0x40 };
+	return !memcmp(data + 118 * SHEET_ROW + 2 * 16, a, sizeof a);
+}
+void HostDecodeBlock(DWORD format, const uint8_t * block, uint32_t out[16]);   // below
+static void DrawButtons(uint8_t * data) {
+	auto line = [](float x, float y, float ax, float ay, float bx, float by) {
+		float dx = bx - ax, dy = by - ay, t = std::clamp(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0.0f, 1.0f);
+		return hypotf(x - ax - dx * t, y - ay - dy * t);
+	};
+	// each button: its place and size on the sheet, its symbol (cross, circle, square, triangle)
+	static const struct { int x, y, wide, high, symbol; } buttons[] = {
+		{ 4, 461, 30, 30, 0 }, { 34, 461, 30, 30, 1 },
+		{ 3, 312, 18, 18, 0 }, { 21, 312, 17, 18, 1 }, { 38, 312, 18, 18, 2 }, { 56, 312, 17, 18, 3 } };
+	static const float colours[4][3] = { { 130, 170, 240 }, { 240, 100, 100 }, { 235, 140, 200 }, { 90, 215, 170 } }, dark[3] = { 40, 40, 48 };
+	auto pack = [](const float * c) { return uint16_t(int(c[0] * 31 / 255 + 0.5f) << 11 | int(c[1] * 63 / 255 + 0.5f) << 5 | int(c[2] * 31 / 255 + 0.5f)); };
+	for (const auto & b : buttons) {
+		const float middleX = b.x + b.wide * 0.5f, middleY = b.y + b.high * 0.5f, r = b.high * 0.27f, thick = b.high * 0.06f;
+		// block by block: of the button's colour and the dark one, but where the white frame comes in (beyond the symbol),
+		// which has the dark one and the white; what is neither is left as it was
+		for (int by = b.y / 4; by <= (b.y + b.high - 1) / 4; by++)
+			for (int bx = b.x / 4; bx <= (b.x + b.wide - 1) / 4; bx++) {
+				uint8_t * block = data + by * SHEET_ROW + bx * 16;
+				uint32_t was[16];
+				HostDecodeBlock(0x0E, block, was);
+				static const float white[3] = { 255, 255, 255 };
+				float share[16];   // of the other colour than the dark one
+				bool frame = false;
+				for (int i = 0; i < 16; i++) {
+					const int px = bx * 4 + i % 4, py = by * 4 + i / 4;
+					// (the next button of the row begins where this one ends: its part of a block they share is dark)
+					bool inside = py >= b.y && py < b.y + b.high;
+					bool within = false;
+					for (const auto & o : buttons) within |= px >= o.x && px < o.x + o.wide && py >= o.y && py < o.y + o.high;
+					inside &= within;
+					if (!inside) { share[i] = 1, frame = true; continue; }
+					const float x = px + 0.5f - middleX, y = py + 0.5f - middleY;
+					float far;
+					if (b.symbol == 0) far = std::min(line(x, y, -r, -r, r, r), line(x, y, -r, r, r, -r));
+					else if (b.symbol == 1) far = fabsf(hypotf(x, y) - r * 1.1f);
+					else if (b.symbol == 2) far = std::min({ line(x, y, -r, -r, r, -r), line(x, y, r, -r, r, r), line(x, y, r, r, -r, r), line(x, y, -r, r, -r, -r) });
+					else far = std::min({ line(x, y, 0, -r * 1.2f, r * 1.15f, r * 0.8f), line(x, y, r * 1.15f, r * 0.8f, -r * 1.15f, r * 0.8f), line(x, y, -r * 1.15f, r * 0.8f, 0, -r * 1.2f) });
+					share[i] = std::clamp(thick + 0.8f - far, 0.0f, 1.0f);
+				}
+				const uint16_t first = pack(frame ? white : colours[b.symbol]), second = pack(dark);   // (first is the larger)
+				uint32_t choices = 0;
+				for (int i = 0; i < 16; i++) {
+					static const uint32_t choice[4] = { 1, 3, 2, 0 };   // the dark one, a third, two thirds, the other
+					choices |= choice[int(share[i] * 3 + 0.5f)] << 2 * i;
+				}
+				// the alphas: whole inside, as they were outside
+				uint64_t alphas = 0;
+				for (int i = 0; i < 16; i++) {
+					const int px = bx * 4 + i % 4, py = by * 4 + i / 4;
+					const bool inside = px >= b.x && px < b.x + b.wide && py >= b.y && py < b.y + b.high;
+					alphas |= uint64_t(inside ? 15 : was[i] >> 28) << 4 * i;
+				}
+				memcpy(block, &alphas, 8), memcpy(block + 8, &first, 2), memcpy(block + 10, &second, 2), memcpy(block + 12, &choices, 4);
+			}
+	}
+	HostLog("the pad's buttons are drawn on the sheet of small pictures");
+}
 #endif
 
 static bool Create(const XTextureInfo & info, const uint8_t * data, CacheEntry & entry) {
@@ -580,6 +649,10 @@ static bool Create(const XTextureInfo & info, const uint8_t * data, CacheEntry &
 	if (SecondFontPage(info, data)) {
 		page.assign(data, data + 65536);
 		DrawSymbols(page.data());
+		data = page.data();
+	} else if (ButtonSheet(info, data)) {
+		page.assign(data, data + 512 * 512);
+		DrawButtons(page.data());
 		data = page.data();
 	}
 #endif

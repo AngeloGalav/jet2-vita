@@ -47,6 +47,12 @@ static void CountGlyphs(CTextRenderer * renderer, int counts[2][5]) {
 			counts[sheet][page] = renderer->buffers[renderer->strIndex][sheet].count[page];
 }
 
+#ifdef PORT_DEV
+// port: the test builds' menu (Menu/DevMenu.cpp)
+BOOL DevMenuHidesText();
+void DevMenuBackdrop();
+#endif
+
 // Address: 0x0003C150
 // Status: matching
 CTextRenderer::CTextRenderer(CActBase * lpParent, eACTID ActID, eACTFLAG ActFlag) :
@@ -318,6 +324,9 @@ void CTextRenderer::LayOut(char * str) {
 // Address: 0x0003D170
 // Status: matching
 void CTextRenderer::DrawText(float x, float y, float depth, D3DCOLOR colour, float scaleX, float scaleY, char * str) {
+#ifdef PORT_DEV
+	if (DevMenuHidesText()) return;   // port: under the test builds' menu
+#endif
 	this->positions[this->strIndex][0] = x;
 	this->xStart[this->strIndex] = x;
 	this->positions[this->strIndex][1] = y;
@@ -338,6 +347,9 @@ void CTextRenderer::DrawText(float x, float y, float depth, D3DCOLOR colour, flo
 // raw dword copy through the string index: VC7 then reloads the index for the
 // xStart store and loads x on the FPU first, as the original does.
 void CTextRenderer::DrawTextEx(float x, float y, float depth, D3DCOLOR colour, float scaleX, float scaleY, char * str) {
+#ifdef PORT_DEV
+	if (DevMenuHidesText()) return;   // port: under the test builds' menu
+#endif
 	this->strIndex = 1;
 	this->positions[this->strIndex][0] = x;
 	this->xStart[this->strIndex] = x;
@@ -409,6 +421,9 @@ void CTextRenderer::DrawListDefault(unsigned drawPass) {
 			g_pMGameGLInterface->setAlphaBlendEnabled(1);
 		}
 		g_pMGameGLInterface->SetBlendFunc(0x302, 0x303);
+#ifdef PORT_DEV
+		DevMenuBackdrop();
+#endif
 		for (int sheet = 0; sheet < 2; sheet++) {
 			const FontSheet * font = &g_fontSheets[sheet];
 			for (int page = 0; page < font->pages; page++) {

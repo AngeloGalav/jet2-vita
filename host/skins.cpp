@@ -300,8 +300,10 @@ gpu::Texture * HostSkinTexture(int picture) {
 }
 
 // Set by NetGhost.cpp/PlayerHelpers.cpp around drawing another player
+void HostSettleDraws();   // host/device.cpp
 extern "C" void HostSkinOwner(int ghost) {
 	if (ghost == s_owner) return;
+	HostSettleDraws();   // (those before are still the other's)
 	s_owner = ghost;
 	g_textureEpoch++;   // make the device look textures up again
 }

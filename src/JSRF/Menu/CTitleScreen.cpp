@@ -36,6 +36,11 @@ void OpenTitleSettingsShortcut();
 void DrawTitleSettingsOverlay();
 // port: the pause screen's settings (Menu/PauseSettings.cpp), on Y here too: the same menu in both places
 BOOL PauseSettingsOpen();
+#ifdef PORT_DEV
+// port: the test builds' menu (Menu/DevMenu.cpp)
+BOOL DevMenuGoing();
+void DevMenuHint();
+#endif
 void PauseSettingsShow();
 BOOL PauseSettingsInput();
 void PauseSettingsOverlay();
@@ -133,7 +138,11 @@ void CTitleScreen::Exec0Default() {
 		this->animFrame = (float)(*this->animation)->frames - 1.0f;
 	}
 	// port: a test begins at the menu (JSRF_START=menu or load, host/start.cpp), as if start had been pressed
+#ifdef PORT_DEV
+	if (this->state < 4 && (DevMenuGoing() || HostTitleSkipPress())) {
+#else
 	if (this->state < 4 && HostTitleSkipPress()) {
+#endif
 		this->state = 4;
 		this->stateFrames = 0;
 		this->pressSeen_MAYBE = 1;
@@ -266,6 +275,9 @@ void CTitleScreen::RunTitleMenu() {
 	// (or a test chooses Load Game: JSRF_START=load, host/start.cpp)
 	int begin = NetLobbyStart();
 	if (begin < 0) begin = HostTitleChoice();
+#ifdef PORT_DEV
+	if (begin < 0 && DevMenuGoing()) begin = 0;   // (New Game, which host/start.cpp makes what was chosen there)
+#endif
 	if (begin >= 0) {
 		this->menuCursor = begin;
 		this->state = 7;
@@ -488,6 +500,11 @@ void CTitleScreen::DrawMenuScreen() {
 	}
 	this->titleSprites->sprites[3]->Draw(*this->animation, (float)(*this->animation)->frames - 1.0f);
 	this->DrawMenuItems();
+	void DrawPortVersion();   // port: Menu/PauseSettings.cpp
+	DrawPortVersion();
+#ifdef PORT_DEV
+	DevMenuHint();
+#endif
 }
 
 // Address: 0x0007D8B0

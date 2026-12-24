@@ -108,7 +108,14 @@ void * __wrap_vgl_calloc(size_t count, size_t size, vglMemType type) {
 }
 void * __real_vgl_memalign(size_t align, size_t size, vglMemType type);
 void * __wrap_vgl_memalign(size_t align, size_t size, vglMemType type) {
-	return type == VGL_MEM_EXTERNAL ? memalign(align, size) : __real_vgl_memalign(align, size, type);
+	if (type != VGL_MEM_EXTERNAL) return __real_vgl_memalign(align, size, type);
+	// (what the pools have no room for: textures and vertices, which the chip reads here as well, MapHeap)
+	static unsigned times;
+	static size_t bytes;
+	bytes += size;
+	if (!(times & times + 1)) HostLog("vitaGL: its pools are full: %u times, %u KB in all, from the C library's heap", times + 1, unsigned(bytes >> 10));
+	times++;
+	return memalign(align, size);
 }
 void * __real_vgl_realloc(void * p, size_t size);
 void * __wrap_vgl_realloc(void * p, size_t size) {
@@ -133,6 +140,21 @@ size_t __wrap_vgl_malloc_usable_size(void * p) {
 	if (HostOwns(p)) return HostBlockBytes(p);
 	return Pooled(p) ? __real_vgl_malloc_usable_size(p) : malloc_usable_size(p);
 }
+}
+
+// The C library's heap, for the chip to read. vitaGL means to do it when it starts, and asks malloc for something to know
+// the heap by; but that malloc is the game's (above), so it was a piece of the game's memory the chip was given, and
+// the first texture or vertices the pools had no room for were read where it may not: the console said the GPU had
+// crashed, in the first pictures of a stage, when nothing of it is kept yet.
+static void MapHeap() {
+	void * some = __real_malloc(1);
+	SceKernelMemBlockInfo info = {};
+	info.size = sizeof info;
+	int found = sceKernelGetMemBlockInfoByAddr(some, &info);
+	int mapped = found < 0 ? found : sceGxmMapMemory(info.mappedBase, info.mappedSize, SCE_GXM_MEMORY_ATTRIB_RW);
+	__real_free(some);
+	if (mapped < 0) HostLog("the C library's heap cannot be given to the graphics chip: %08x", mapped);
+	else HostLog("the C library's heap, %u MB at %p, is the graphics chip's to read", unsigned(info.mappedSize >> 20), info.mappedBase);
 }
 
 void HostVitaInit() {
@@ -172,6 +194,7 @@ void HostCreateWindow() {
 	int videoPool = free.size_cdram & ~(256 * 1024 - 1);   // (video memory is given in blocks of 256 KB)
 	int contiguousPool = std::max(1 * MB, (free.size_phycont - 1 * MB) & ~(1 * MB - 1));   // (and this in 1 MB)
 	vglInitWithCustomSizes(256 << 10, 960, 544, ramPool, videoPool, contiguousPool, 6 * MB, SCE_GXM_MULTISAMPLE_NONE);
+	MapHeap();
 	HostLog("vitaGL: pools of %d MB of %d free, %d MB of video memory, %d MB contiguous", ramPool >> 20,
 	        free.size_user >> 20, videoPool >> 20, contiguousPool >> 20);
 	g_options.width = 960;

@@ -91,6 +91,44 @@ struct UnusedObject_MAYBE {
 
 extern void HostLog(const char * format, ...);
 
+// Whether the sun is covered, by what is drawn in front of it (the Vita's; host/device.cpp). The game asks the stage's
+// collisions, which are not what is seen: many a building's upper walls have none, a wall is one from its front alone,
+// and the line ends a thousand units away. In a stage of the city that missed up to a third of the places where a
+// building hides the sun, and the glare shone through it. So a small patch, black and added to the picture, which
+// changes nothing of it, is drawn where the sun is, behind all buildings and before the sky's shells (3700 units), and
+// the graphics chip tells some frames later how much of it was seen.
+extern "C" int HostCounted(int on);   // the draws until it is told 0 are counted; 0: it cannot count
+extern "C" float HostSeen(void);      // the share of the picture's height squared that was seen, or below 0: not known
+float HostFarScale();
+static const float SUN_PATCH = 1.0f / 30.0f;   // its height, of the picture's
+static BOOL s_sunPatchDrawn;   // the last one was on the picture
+static BOOL s_sunSeen;         // what the chip said last: it holds while the sun is past the picture's edge
+
+static void DrawSunPatch(CLensFlare * flare) {
+	float wide = flare->projected[0] - 320.0f, high = flare->projected[1] - 240.0f;
+	s_sunPatchDrawn = FALSE;
+	// (the sun ahead and well on the picture, 16:9 at its widest: of one past its edges the chip sees nothing)
+	if (flare->sunInView.z <= 0.0f || wide < -410.0f || wide > 410.0f || high < -230.0f || high > 230.0f || !HostCounted(1)) return;
+	float farScale = HostFarScale();
+	float away = 3600.0f * (farScale < 1.0f ? farScale : 1.0f);
+	float edge[2] = { 320.0f, 480.0f };
+	D3DVECTOR half, position;
+	g_pMGameGLInterface->UnprojectHomogeneous(&half.x, edge, away);
+	g_pMGameGLInterface->UnprojectHomogeneous(&position.x, flare->projected, away);
+	BOOL fog = g_fogEnable;
+	if (fog) g_pMGameGLInterface->setFogEnable(FALSE);
+	IdentityMatrix();
+	flare->DrawPoint(0, &position, 0xFF000000, (half.y < 0.0f ? -half.y : half.y) * SUN_PATCH, 0);
+	if (g_texIndexPerStage[0] != g_textureSlots.getTexIndex(flare->layer1Texture)) {
+		g_texIndexPerStage[0] = g_textureSlots.getTexIndex(flare->layer1Texture);
+		g_pMGameGLInterface->setTextureByIndex(0, g_textureSlots.getTexIndex(flare->layer1Texture));
+	}
+	flare->quadBuffer->DrawQuads(1);
+	if (fog) g_pMGameGLInterface->setFogEnable(TRUE);
+	HostCounted(0);
+	s_sunPatchDrawn = TRUE;
+}
+
 // Address: 0x0018ADC0
 // Status: matching
 // Symbol: _$E1
@@ -281,6 +319,7 @@ int CLensFlare::UpdateVisibility() {
 	if (!(this->viewCos >= this->cosFadeEnd)) {
 		this->state = 0;
 		this->timer = 0;
+		s_sunSeen = s_sunPatchDrawn = FALSE;   // (covered until it is seen: it comes in in six frames)
 		return 0;
 	}
 	BOOL hidden = IsOccluded();
@@ -410,6 +449,9 @@ void CLensFlare::QueueSunQueries() {
 // Status: matching
 // TRUE if any queued box hit stage geometry.
 BOOL CLensFlare::IsOccluded() {
+	float seen = HostSeen();
+	if (s_sunPatchDrawn && seen >= 0.0f) s_sunSeen = seen >= 0.3f * SUN_PATCH * SUN_PATCH;
+	if (HostCounted(0)) return !s_sunSeen;
 	SegmentHits out;
 	for (int i = 0; i < this->queryCount; i++) {
 		CollisionQuery * query = &this->queries[i];
@@ -552,7 +594,9 @@ void CLensFlare::DrawPointSprites() {
 			}
 			this->quadBuffer->DrawQuads(1);
 		}
-		if ((this->layers & 2) && (this->state == 4 || this->state == 3 || this->state == 2)) {
+		// (the second is a faint halo that stays over whatever covers the sun, the original's: not where it is known to
+		// be covered by what is seen)
+		if ((this->layers & 2) && !HostCounted(0) && (this->state == 4 || this->state == 3 || this->state == 2)) {
 			DrawPoint(0, &position, colour2, 9.0f, 0);
 			if (g_texIndexPerStage[0] != g_textureSlots.getTexIndex(this->layer2Texture)) {
 				g_texIndexPerStage[0] = g_textureSlots.getTexIndex(this->layer2Texture);
@@ -790,6 +834,7 @@ void CLensFlare::DrawListDefault(unsigned drawPass) {
 	g_pMGameGLInterface->SetDepthWriteEnable(FALSE);
 	g_pMGameGLInterface->SetBlendFunc(0x302, 1);
 	PushMatrix();
+	if (!this->fixedView && !this->filesPending) DrawSunPatch(this);
 	if (this->state != 0 || this->fixedView == TRUE) {
 		switch (this->drawStyle) {
 			case 0:
@@ -852,6 +897,7 @@ void CLensFlare::DrawListEvent(unsigned drawPass) {
 	g_pMGameGLInterface->SetDepthWriteEnable(FALSE);
 	g_pMGameGLInterface->SetBlendFunc(0x302, 1);
 	PushMatrix();
+	if (!this->fixedView && !this->filesPending) DrawSunPatch(this);
 	if (this->state != 0) {
 		switch (this->drawStyle) {
 			case 0:

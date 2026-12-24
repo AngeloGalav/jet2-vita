@@ -8,6 +8,7 @@ destructor (which waits for the destructor).
 */
 
 #include <string.h>
+#include "../Core/TickRate.hpp"
 #include "../Effect/CShards.hpp"
 #include "CStageRegions.hpp"
 #include "../Files/Files.hpp"
@@ -330,8 +331,10 @@ void CFallingStageObjects::Exec1Default() {
 			if (this->objects[i].state == 3 && this->objects[i].drawn_MAYBE == 0) {
 				this->objects[i].state = 10;
 			}
-			this->objects[i].drawn_MAYBE = 0;
-			this->objects[i].regionVisible = 0;
+			if (g_drawFollows) {
+				this->objects[i].drawn_MAYBE = 0;
+				this->objects[i].regionVisible = 0;
+			}
 		} else {
 			switch (this->objects[i].state) {
 			case 1:
@@ -443,9 +446,11 @@ void CFallingStageObjects::Exec1Default() {
 				break;
 			}
 			}
-			this->objects[i].regionVisible = 0;
-			this->objects[i].drawn_MAYBE = 0;
-			this->objects[i].inView_MAYBE = 0;
+			if (g_drawFollows) {
+				this->objects[i].regionVisible = 0;
+				this->objects[i].drawn_MAYBE = 0;
+				this->objects[i].inView_MAYBE = 0;
+			}
 		}
 	}
 }

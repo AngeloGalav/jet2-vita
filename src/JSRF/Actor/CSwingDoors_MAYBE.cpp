@@ -16,7 +16,7 @@ static inline BOOL Seen(int flag) {
 }
 
 static inline void SeenFrameEnd(int * flag) {
-	if (g_frame) *flag = (*flag & 1) ? 2 : 0;
+	if (g_frame && g_drawFollows) *flag = (*flag & 1) ? 2 : 0;
 }
 #include "../Stage/CStageRegions.hpp"
 #include "../Files/Files.hpp"

@@ -15,10 +15,13 @@
 #include "gpu.h"
 #include "gpu_thread.h"
 #include "hlsl2glsl.h"
+#include "shader_list.h"
 
+#include <arm_neon.h>
 #include <vitaGL.h>
 #include <vitashark.h>
 #include <psp2/display.h>
+#include <psp2/io/fcntl.h>
 #include <psp2/kernel/processmgr.h>
 
 #include <stdio.h>
@@ -115,6 +118,7 @@ struct Linked {
 		uint32_t slots;
 		bool matrix;
 		bool pixel;   // from the pixel constants, else the vertex ones
+		uint8_t * place;   // where vitaGL keeps it, or null: then it is given by glUniform (PlaceOf)
 	};
 	std::vector<Upload> uploads;
 	std::vector<uint8_t> had[2];   // the vertex and the pixel constants it was last given
@@ -230,6 +234,7 @@ public:
 		HostLog("vitaGL: %s, %s; uniforms %d vertex %d fragment, textures to %d, %d attributes",
 		        (const char *)glGetString(GL_VERSION), (const char *)glGetString(GL_RENDERER),
 		        maxVertexUniform, maxFragmentUniform, maxTexture, maxAttribs);
+		Prepare();
 	}
 
 	const char * Name() override { return "vitaGL"; }
@@ -420,8 +425,11 @@ public:
 		// Every picture is drawn upside down in GL's terms, so that its first row in memory is its top one, as D3D's is
 		// and as the game expects when it samples a picture it has drawn. The screen turns it over (EndFrame).
 		if (stage == STAGE_VERTEX) {
-			size_t end = p.glsl.rfind("\treturn;\n}");
-			if (end == std::string::npos) end = p.glsl.rfind('}');
+			// (before the last return, wherever on its line it is: past it, it was never done, and the boost's picture of the
+			// frame before stood on its head)
+			const size_t close = p.glsl.rfind('}');
+			size_t end = p.glsl.rfind("return;");
+			if (end == std::string::npos || p.glsl.find_first_not_of(" \t\n", end + 7) != close) end = close;
 			p.glsl.insert(end, "\tgl_Position.y = -gl_Position.y;\n");
 		}
 		Shader * s = new Shader;
@@ -676,15 +684,54 @@ public:
 		// (a draw of no colour is one of depth and stencil alone: the chip is told so. With a pixel shader that writes
 		// nothing it is taken for a solid surface, and hides whatever it is in front of.)
 		if (!r.state.writeMask) sceGxmSetFrontFragmentProgramEnable(gxm_context, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
+		const bool counted = r.counted && BeginCount(r.colour->height);
 		glDrawElements(topologies[r.state.topology], GLint(indexCount),
 		               r.geometry ? r.geometry->indexType : GL_UNSIGNED_INT, nullptr);
+		if (counted) glEndQuery(GL_SAMPLES_PASSED);
 		if (!r.state.writeMask) sceGxmSetFrontFragmentProgramEnable(gxm_context, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
 		Said("at a draw");
 		Spent(PART_DRAW);
 	}
 
+	// The counted draws (Draw::counted). The chip counts, and is asked frames later, when it is done with the scene the
+	// draw was in: waited for, it would end the scene there and stand still. So there are several, taken in turn, and
+	// one is used again only once it has been read.
+	struct Count { GLuint query = 0; UINT height = 0; bool out = false; };
+	Count counts[6];
+	uint32_t countNext = 0, countRead = 0, countFrames = 0;
+	std::atomic<float> seen{ -1 };
+	float Seen() override { return seen.load(); }
+	bool BeginCount(UINT height) {
+		Count & c = counts[countNext % 6];
+		if (c.out) return false;
+		if (!c.query) glGenQueries(1, &c.query);
+		if (!c.query) return false;
+		c.height = height;
+		c.out = true;
+		countNext++;
+		glBeginQuery(GL_SAMPLES_PASSED, c.query);
+		return true;
+	}
+	void ReadCounts() {
+		countFrames++;
+		for (; countRead != countNext; countRead++) {
+			Count & c = counts[countRead % 6];
+			GLuint done = GL_FALSE, pixels = 0;
+			glGetQueryObjectuiv(c.query, GL_QUERY_RESULT_AVAILABLE, &done);
+			if (!done) break;
+			glGetQueryObjectuiv(c.query, GL_QUERY_RESULT, &pixels);
+			c.out = false;
+			seen = float(pixels) / float(c.height * c.height);
+			countFrames = 0;
+			static unsigned said;
+			if (said < 8) said++, HostLog("vitaGL: a counted draw had %u pixels seen of a picture %u high", pixels, c.height);
+		}
+		if (countFrames > 10) seen = -1;
+	}
+
 	void EndFrame(Texture * back, UINT pictureWidth, UINT pictureHeight) override {
 		if (waits) DrawWaiting();
+		ReadCounts();
 		SayParts();
 		Clock(2);
 		Cost();
@@ -890,27 +937,83 @@ private:
 	// of program, this was half of what a draw cost the processor.)
 	static void UploadStage(Linked * l, const void * constants, UINT bytes, bool pixel) {
 		std::vector<uint8_t> & had = l->had[pixel];
-		bool all = had.size() != bytes;
-		if (!all && !memcmp(had.data(), constants, bytes)) return;
-		if (all) had.resize(bytes);
+		const bool all = had.size() != bytes;
+		bool byName = false;
+		const Linked::Upload * changed = nullptr;
 		for (const Linked::Upload & u : l->uploads) {
 			if (u.pixel != pixel || u.loc < 0 || size_t(u.offset) + size_t(u.slots) * 16 > bytes) continue;
 			const uint8_t * at = (const uint8_t *)constants + u.offset;
+			if (u.place) {
+				if (Bring(u.place, at, u.slots)) changed = &u;
+				continue;
+			}
+			byName = true;
 			if (!all && !memcmp(&had[u.offset], at, size_t(u.slots) * 16)) continue;
 			if (u.matrix) glUniformMatrix4fv(u.loc, GLint(u.slots / 4), GL_FALSE, (const float *)at);
 			else glUniform4fv(u.loc, GLint(u.slots), (const float *)at);
 		}
-		memcpy(had.data(), constants, bytes);
+		// (one of them the usual way as well: by that vitaGL knows that there is something to send)
+		if (changed || all) {
+			for (const Linked::Upload & u : l->uploads)
+				if (all ? u.pixel == pixel && u.place && size_t(u.offset) + size_t(u.slots) * 16 <= bytes : &u == changed) {
+					glUniform4fv(u.loc, 1, (const float *)((const uint8_t *)constants + u.offset));
+					break;
+				}
+		}
+		if (all) had.resize(bytes);
+		if (byName) memcpy(had.data(), constants, bytes);
+	}
+
+	// Copies rows of four numbers, and says whether any was another
+	static bool Bring(uint8_t * to, const uint8_t * from, uint32_t rows) {
+		uint32x4_t other = vdupq_n_u32(0);
+		for (; rows >= 4; rows -= 4, to += 64, from += 64) {
+			__builtin_prefetch(from + 128);
+			const uint32x4x2_t a = { vld1q_u32((const uint32_t *)from), vld1q_u32((const uint32_t *)(from + 16)) };
+			const uint32x4x2_t b = { vld1q_u32((const uint32_t *)(from + 32)), vld1q_u32((const uint32_t *)(from + 48)) };
+			other = vorrq_u32(other, vorrq_u32(veorq_u32(a.val[0], vld1q_u32((uint32_t *)to)), veorq_u32(a.val[1], vld1q_u32((uint32_t *)(to + 16)))));
+			other = vorrq_u32(other, vorrq_u32(veorq_u32(b.val[0], vld1q_u32((uint32_t *)(to + 32))), veorq_u32(b.val[1], vld1q_u32((uint32_t *)(to + 48)))));
+			vst1q_u32((uint32_t *)to, a.val[0]), vst1q_u32((uint32_t *)(to + 16), a.val[1]);
+			vst1q_u32((uint32_t *)(to + 32), b.val[0]), vst1q_u32((uint32_t *)(to + 48), b.val[1]);
+		}
+		for (; rows; rows--, to += 16, from += 16) {
+			const uint32x4_t a = vld1q_u32((const uint32_t *)from);
+			other = vorrq_u32(other, veorq_u32(a, vld1q_u32((uint32_t *)to)));
+			vst1q_u32((uint32_t *)to, a);
+		}
+		const uint32x2_t half = vorr_u32(vget_low_u32(other), vget_high_u32(other));
+		return (vget_lane_u32(half, 0) | vget_lane_u32(half, 1)) != 0;
+	}
+
+	// vitaGL's number of a constant is where its own note of it is, subtracted from nothing; and the note says where the
+	// constant is kept until a draw sends them all (custom_shaders.c: uniform, get_uniform_from_ptr). Written there at
+	// once, a draw's constants are looked at once and copied once, where they were compared twice and copied twice: they
+	// were nearly half of what a draw cost this thread. Only what is rows of four whole numbers in one of the two
+	// stages is; anything else is null here, and goes as GL has it. (JSRF_UNIFORMS=1: all of it does)
+	static uint8_t * PlaceOf(GLint location, uint32_t & rows, bool pixel) {
+		static const bool asGl = getenv("JSRF_UNIFORMS") && atoi(getenv("JSRF_UNIFORMS"));
+		struct Note { const SceGxmProgramParameter * parameter; uint8_t * pixels, * vertices; };
+		if (!location || location == -1) return nullptr;
+		const Note * note = (const Note *)(0 - (uintptr_t)location);
+		if (!note->parameter) return nullptr;
+		// (an array is as long as the last of it the shader reads, and vitaGL writes as much as it is given: all eight
+		// lights of a shader that reads one went over whatever is behind them)
+		rows = std::min(rows, std::max(sceGxmProgramParameterGetArraySize(note->parameter), 1u));
+		if (asGl || !!note->pixels == !!note->vertices || !!note->pixels != pixel) return nullptr;
+		if (sceGxmProgramParameterGetCategory(note->parameter) != SCE_GXM_PARAMETER_CATEGORY_UNIFORM ||
+		    sceGxmProgramParameterGetType(note->parameter) != SCE_GXM_PARAMETER_TYPE_F32 ||
+		    sceGxmProgramParameterGetComponentCount(note->parameter) != 4 || sceGxmProgramParameterGetArraySize(note->parameter) < rows) return nullptr;
+		return pixel ? note->pixels : note->vertices;
 	}
 
 	// The programs, compiled, are kept in shaders\, as the other renderers' are: Sony's compiler takes a second or more
 	// for each, half a minute for the title's. In front of each its length, so that one half written is not used.
-	static std::wstring ProgramPath(const Shader * vs, const Shader * ps) {
-		return ShaderCachePath(vs->text + "\n----\n" + ps->text, "vitagl", 2);
+	static std::wstring ProgramPath(const std::string & vs, const std::string & ps) {
+		return ShaderCachePath(vs + "\n----\n" + ps, "vitagl", 2);
 	}
 	static const DWORD PROGRAM_MARK = 0x31504756;   // "VGP1"
 
-	bool LoadProgram(GLuint prog, const Shader * vs, const Shader * ps) {
+	bool LoadProgram(GLuint prog, const std::string & vs, const std::string & ps) {
 		HANDLE file = CreateFileW(ProgramPath(vs, ps).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
 		if (file == INVALID_HANDLE_VALUE) return false;
 		DWORD size = GetFileSize(file, nullptr), got = 0;
@@ -922,7 +1025,7 @@ private:
 		return whole;
 	}
 
-	void SaveProgram(GLuint prog, const Shader * vs, const Shader * ps) {
+	void SaveProgram(GLuint prog, const std::string & vs, const std::string & ps) {
 		GLint ok = 0;
 		glGetProgramiv(prog, GL_LINK_STATUS, &ok);
 		if (!ok) return;
@@ -958,32 +1061,135 @@ private:
 		}
 	}
 
+	void CompileProgram(GLuint prog, const std::string & vs, const std::string & ps) {
+		double from = HostSeconds();
+		std::string vertex = vs, pixel = ps;
+		Trim(vertex, pixel);
+		// (the colours in halves, which the pixel processor works on two at a time; the coordinates stay whole)
+		size_t body = pixel.find("void main() {");
+		for (size_t at = body; body != std::string::npos && (at = pixel.find("\tvec4 ", at)) != std::string::npos; at += 6) pixel.replace(at + 1, 4, "half4");
+		static int shown;
+		if (getenv("JSRF_SHADERS") && shown++ < 6) HostLog("---- vertex\n%s\n---- pixel\n%s", vertex.c_str(), pixel.c_str());
+		GLuint both[2] = { glCreateShader(GL_VERTEX_SHADER), glCreateShader(GL_FRAGMENT_SHADER) };
+		const char * texts[2] = { vertex.c_str(), pixel.c_str() };
+		for (int i = 0; i < 2; i++) {
+			glShaderSource(both[i], 1, &texts[i], nullptr);
+			glCompileShader(both[i]);
+			glAttachShader(prog, both[i]);
+		}
+		glLinkProgram(prog);
+		for (GLuint made : both) glDeleteShader(made);
+		SaveProgram(prog, vs, ps);
+		HostLog("a pair of shaders compiled in %.0f ms", (HostSeconds() - from) * 1000);
+	}
+
+	// At the first start, before the game's: the shaders of the list that comes with it (shader_list.h) are compiled, each
+	// of which would otherwise stop the game for a second or more when it is first drawn with. Those the card has already
+	// are left as they are, so that a start broken off goes on where it was, and a new version compiles only what is new
+	// in its list. shaders\prepared.txt has the sum of the list that is done.
+	void Prepare() {
+		std::vector<uint8_t> bytes;
+		SceUID file = sceIoOpen("app0:shaders.list", SCE_O_RDONLY, 0);
+		if (file < 0) return;
+		SceOff size = sceIoLseek(file, 0, SCE_SEEK_END);
+		sceIoLseek(file, 0, SCE_SEEK_SET);
+		if (size > 0 && size < 16 << 20) bytes.resize(size_t(size));
+		const bool whole = !bytes.empty() && sceIoRead(file, bytes.data(), SceSize(bytes.size())) == int(bytes.size());
+		sceIoClose(file);
+		shader_list::List list;
+		if (!whole || !shader_list::Read(bytes.data(), bytes.size(), list)) { HostLog("the list of shaders cannot be read"); return; }
+		std::vector<uint8_t>().swap(bytes);
+
+		std::wstring note = ProgramPath("", "");
+		note = note.substr(0, note.find_last_of(L'\\') + 1) + L"prepared.txt";
+		char sum[17], had[17] = "";
+		snprintf(sum, sizeof sum, "%016llx", (unsigned long long)list.sum);
+		DWORD count = 0;
+		HANDLE done = CreateFileW(note.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+		if (done != INVALID_HANDLE_VALUE) {
+			if (!ReadFile(done, had, 16, &count, nullptr)) count = 0;
+			CloseHandle(done);
+			if (count == 16 && !memcmp(had, sum, 16)) return;
+		}
+
+		std::vector<std::pair<uint32_t, uint32_t>> wanted;
+		for (const auto & pair : list.pairs)
+			if (GetFileAttributesW(ProgramPath(list.texts[pair.first], list.texts[pair.second]).c_str()) == INVALID_FILE_ATTRIBUTES) wanted.push_back(pair);
+		HostLog("shaders: %u of the list's %u are to be compiled", unsigned(wanted.size()), unsigned(list.pairs.size()));
+		const double from = HostSeconds();
+		if (!wanted.empty()) {
+			GLuint picture = 0;
+			glGenTextures(1, &picture);
+			std::vector<uint32_t> pixels;
+			for (uint32_t i = 0; i <= wanted.size(); i++) {
+				shader_list::Paint(pixels, i, uint32_t(wanted.size()));
+				ShowPicture(picture, pixels);
+				sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);   // (nobody presses anything: it would go to sleep)
+				if (i == wanted.size()) break;
+				GLuint prog = glCreateProgram();
+				CompileProgram(prog, list.texts[wanted[i].first], list.texts[wanted[i].second]);
+				glDeleteProgram(prog);
+			}
+			glFinish();
+			glDeleteTextures(1, &picture);
+			glBindTexture(GL_TEXTURE_2D, 0);
+			memset(boundTex, 0, sizeof boundTex);
+			boundProgram = ~0u;
+			stateKnown = false;
+		}
+		HostLog("shaders: done in %.0f seconds", HostSeconds() - from);
+		done = CreateFileW(note.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+		if (done == INVALID_HANDLE_VALUE) return;
+		WriteFile(done, sum, 16, &count, nullptr);
+		CloseHandle(done);
+	}
+
+	void ShowPicture(GLuint picture, const std::vector<uint32_t> & pixels) {
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, picture);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, shader_list::WIDE, shader_list::HIGH, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		glViewport(0, 0, 960, 544);
+		Scissor(nullptr);
+		glDisable(GL_DEPTH_TEST), glDisable(GL_STENCIL_TEST), glDisable(GL_BLEND), glDisable(GL_CULL_FACE);
+		glDepthMask(GL_FALSE);
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+		glClearColor(0, 0, 0, 1);
+		glClear(GL_COLOR_BUFFER_BIT);
+		boundProgram = ~0u;
+		memset(boundTex, 0, sizeof boundTex);
+		DrawQuad(picture, GL_NEAREST, true);
+		vsync_interval = 0;
+		vglSwapBuffers(GL_FALSE);
+	}
+
+#ifndef PORT_RELEASE
+	// JSRF_RECORDSHADERS=1: every pair drawn with is added to shaders.rec, of which vita/shaderlist.py makes the list
+	static void Record(const std::string & vs, const std::string & ps) {
+		static const bool on = getenv("JSRF_RECORDSHADERS") && atoi(getenv("JSRF_RECORDSHADERS"));
+		if (!on) return;
+		SceUID file = sceIoOpen("ux0:/data/jet2/shaders.rec", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
+		if (file < 0) return;
+		const uint32_t lengths[2] = { uint32_t(vs.size()), uint32_t(ps.size()) };
+		std::string all = "PAIR";
+		all.append((const char *)lengths, 8);
+		all += vs + ps;
+		sceIoWrite(file, all.data(), SceSize(all.size()));
+		sceIoClose(file);
+	}
+#endif
+
 	Linked * LinkFor(Shader * vs, Shader * ps) {
 		auto key = std::make_pair(vs->shader, ps->shader);
 		auto it = linked.find(key);
 		if (it != linked.end()) return it->second;
 		GLuint prog = glCreateProgram();
-		if (!LoadProgram(prog, vs, ps)) {
-			double from = HostSeconds();
-			std::string vertex = vs->text, pixel = ps->text;
-			Trim(vertex, pixel);
-			// (the colours in halves, which the pixel processor works on two at a time; the coordinates stay whole)
-			size_t body = pixel.find("void main() {");
-			for (size_t at = body; body != std::string::npos && (at = pixel.find("\tvec4 ", at)) != std::string::npos; at += 6) pixel.replace(at + 1, 4, "half4");
-			static int shown;
-			if (getenv("JSRF_SHADERS") && shown++ < 6) HostLog("---- vertex\n%s\n---- pixel\n%s", vertex.c_str(), pixel.c_str());
-			GLuint both[2] = { glCreateShader(GL_VERTEX_SHADER), glCreateShader(GL_FRAGMENT_SHADER) };
-			const char * texts[2] = { vertex.c_str(), pixel.c_str() };
-			for (int i = 0; i < 2; i++) {
-				glShaderSource(both[i], 1, &texts[i], nullptr);
-				glCompileShader(both[i]);
-				glAttachShader(prog, both[i]);
-			}
-			glLinkProgram(prog);
-			for (GLuint made : both) glDeleteShader(made);
-			SaveProgram(prog, vs, ps);
-			HostLog("a pair of shaders compiled in %.0f ms", (HostSeconds() - from) * 1000);
-		}
+#ifndef PORT_RELEASE
+		Record(vs->text, ps->text);
+#endif
+		if (!LoadProgram(prog, vs->text, ps->text)) CompileProgram(prog, vs->text, ps->text);
 		GLint ok = 0;
 		glGetProgramiv(prog, GL_LINK_STATUS, &ok);
 		if (!ok) {
@@ -997,9 +1203,10 @@ private:
 		Linked * l = new Linked;
 		l->program = prog;
 		for (const hlsl2glsl::Constant & c : vs->constants)
-			l->uploads.push_back({ glGetUniformLocation(prog, c.name.c_str()), c.offset, c.slots, c.matrix, false });
+			l->uploads.push_back({ glGetUniformLocation(prog, c.name.c_str()), c.offset, c.slots, c.matrix, false, nullptr });
 		for (const hlsl2glsl::Constant & c : ps->constants)
-			l->uploads.push_back({ glGetUniformLocation(prog, c.name.c_str()), c.offset, c.slots, c.matrix, true });
+			l->uploads.push_back({ glGetUniformLocation(prog, c.name.c_str()), c.offset, c.slots, c.matrix, true, nullptr });
+		for (Linked::Upload & u : l->uploads) u.place = PlaceOf(u.loc, u.slots, u.pixel);
 		for (int i = 0; i < 16; i++) {
 			char name[8];
 			snprintf(name, sizeof name, "attr%d", i);

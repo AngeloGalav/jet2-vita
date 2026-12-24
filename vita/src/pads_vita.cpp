@@ -47,6 +47,9 @@ State Read(int port) {
 	s.ly = axis(128 - d.ly);
 	s.rx = axis(d.rx - 128);
 	s.ry = axis(128 - d.ry);
+	// JSRF_PAUSEAT=seconds (a test): START is pressed then, for a look at the pause screen
+	static const double pauseAt = getenv("JSRF_PAUSEAT") ? atof(getenv("JSRF_PAUSEAT")) : 0;
+	if (pauseAt > 0 && HostSeconds() > pauseAt && HostSeconds() < pauseAt + 0.2) s.buttons |= 1u << START;
 	// JSRF_AUTOPLAY=seconds (a test): A is tapped through whatever is being said until then, and after that the player
 	// skates about: the same play each time, for its speed to be measured
 	static const double talk = getenv("JSRF_AUTOPLAY") ? atof(getenv("JSRF_AUTOPLAY")) : 0;

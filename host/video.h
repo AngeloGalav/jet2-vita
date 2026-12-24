@@ -31,8 +31,9 @@ struct HostOptions {
 	int msaa = 4;               // anti-aliasing: the samples of a pixel, 1 (none, as on the Xbox), 2, 4 or 8 (MSAA)
 	int renderScale = 100;      // percent of the resolution the picture is drawn at, then scaled to it: 50 to 400 (below 100 it is drawn smaller and scaled up)
 #endif
-	int frameRate = 0;          // the Vita's: 0 capped, sixty or an even thirty where sixty cannot be held; 1 thirty; 2 as many as it can
+	int frameRate = 1;          // the Vita's: 0 capped, sixty or an even thirty where sixty cannot be held; 1 thirty; 2 as many as it can
 	int textureDetail = 0;      // the Vita's: the largest levels of the world's textures left out, 0 to 2, each a quarter of the memory of the one before
+	int pedestrians = 4;        // the Vita's: of every four people in the streets, how many there are (4, 2, 1 or none)
 	bool glow = true;           // the Vita's: the red and green cans' glow
 	bool vsync = false;         // frames are shown at the display's refresh (no tearing)
 	bool hdr = false;           // HDR on a display that shows it (host/device.cpp, HdrPicture): light brighter than white stays so

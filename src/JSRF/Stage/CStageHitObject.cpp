@@ -17,7 +17,7 @@ static inline BOOL Seen(int flag) {
 }
 
 static inline void SeenFrameEnd(int * flag) {
-	if (g_frame) *flag = (*flag & 1) ? 2 : 0;
+	if (g_frame && g_drawFollows) *flag = (*flag & 1) ? 2 : 0;
 }
 
 // Address: 0x000B8230

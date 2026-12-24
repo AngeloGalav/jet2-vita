@@ -298,7 +298,7 @@ void PickupList::Exec1Default() {
 			this->allocatedPickups[i].scale = 0.05f;
 		}
 		// drawn on any tick of the 60 Hz frame counts for the next
-		if (g_frame) {
+		if (g_frame && g_drawFollows) {
 			this->allocatedPickups[i].drawn = FALSE;
 		}
 	}
@@ -512,7 +512,7 @@ void CSpawnedGraffitiSoul::Exec0Default() {
 // Status: matching
 void CSpawnedGraffitiSoul::Exec1Default() {
 	// in view on any tick of the 60 Hz frame counts for the next
-	if (g_frame) {
+	if (g_frame && g_drawFollows) {
 		this->inView = FALSE;
 	}
 }

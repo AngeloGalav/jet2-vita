@@ -23,7 +23,7 @@ static inline BOOL Seen(int flag) {
 }
 
 static inline void SeenFrameEnd(int * flag) {
-	if (g_frame) *flag = (*flag & 1) ? 2 : 0;
+	if (g_frame && g_drawFollows) *flag = (*flag & 1) ? 2 : 0;
 }
 
 // A motion played once at a tick's step holds at its last key until the frame after it is over (past the last key the

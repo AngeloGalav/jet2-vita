@@ -28,6 +28,9 @@ struct XHostResource : XPixelContainer {
 	DWORD magic;
 	XHostResource * parent;
 	void * memory;
+	// of a vertex buffer: the times the game locked it to write; whether it has been drawn from; whether it was ever
+	// locked after that, and the picture of the last such time (host/device.cpp, Rewritten)
+	DWORD locks, drawn, again, lockedAt;
 };
 
 constexpr DWORD XCOMMON_REFCOUNT = 0x0000FFFF;

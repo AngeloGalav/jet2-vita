@@ -50,18 +50,24 @@ static SRWLOCK s_recentLock = SRWLOCK_INIT;
 // each large block of memory taken and given back, each kind of sound buffer, the missions' files), kept in memory
 // with the game's clock and the thread, and written into the log only when the game crashes (Report) and into F12's
 // report. A line is a few hundred nanoseconds; nothing goes to the disk.
-static const LONG EVENTS = 2048;   // a power of 2
+#ifdef PORT_RELEASE   // (a released Vita build records and logs nothing: Print)
+static const LONG EVENTS = 1, GAME_EVENTS = 1, FRAMES = 1;
+#else
+static const LONG EVENTS = 2048, GAME_EVENTS = 4096, FRAMES = 1024;   // powers of 2
+#endif
 static char s_events[EVENTS][128];
 static volatile LONG s_eventNext;
 double HostGameSeconds();   // host/device.cpp
 
 void HostEvent(const char * format, ...) {
+#ifndef PORT_RELEASE
 	char * line = s_events[(InterlockedIncrement(&s_eventNext) - 1) & (EVENTS - 1)];
 	int n = snprintf(line, sizeof s_events[0], "%9.3f %5lu ", HostGameSeconds(), GetCurrentThreadId());
 	va_list args;
 	va_start(args, format);
 	vsnprintf(line + n, sizeof s_events[0] - n, format, args);
 	va_end(args);
+#endif
 }
 
 // A ring's lines, the oldest first, each given to put (a crash's report logs them; F12's writes them to its file)
@@ -75,16 +81,17 @@ template <class Put> static void Events(Put put) { Each(s_events, EVENTS, s_even
 // out. Each change of a global, each action with an id made or gone (the menus, the missions, the players), a menu's
 // choices: GAME_EVENTS of them, with the game's clock and its tick.
 unsigned long HostTicks();   // host/device.cpp
-static const LONG GAME_EVENTS = 4096;   // a power of 2
 static char s_game[GAME_EVENTS][112];
 static volatile LONG s_gameNext;
 void HostGameEvent(const char * format, ...) {
+#ifndef PORT_RELEASE
 	char * line = s_game[(InterlockedIncrement(&s_gameNext) - 1) & (GAME_EVENTS - 1)];
 	int n = snprintf(line, sizeof s_game[0], "%9.3f %7lu ", HostGameSeconds(), HostTicks());
 	va_list args;
 	va_start(args, format);
 	vsnprintf(line + n, sizeof s_game[0] - n, format, args);
 	va_end(args);
+#endif
 }
 
 // The frames' ring: a line for each of the last FRAMES 60 Hz frames (17 seconds), which says where the game was and
@@ -96,10 +103,10 @@ void HostWhere(int * chapter, int * mission, int * character);
 extern "C" int HostFrameState(char * out, int size);
 extern "C" void HostGameState(void (*put)(const char * line));    // src/JSRF/Event/HostGlue.cpp
 extern "C" void HostHeapCheck(void (*put)(const char * line));    // host/crt.cpp: the blocks written past their end
-static const LONG FRAMES = 1024;   // a power of 2
 static char s_frames[FRAMES][400];
 static volatile LONG s_frameNext;
 void HostFrameRecord() {
+#ifndef PORT_RELEASE
 	static unsigned long last;
 	unsigned long tick = HostTicks();
 	if (tick - last < (unsigned long)(g_options.logic / 60)) return;
@@ -113,6 +120,7 @@ void HostFrameRecord() {
 	for (int i = 0; i < 8; i++) n += snprintf(line + n, sizeof s_frames[0] - n, "%c%u", i ? ',' : ' ', pad.analog[i]);
 	n += snprintf(line + n, sizeof s_frames[0] - n, "; ");
 	HostFrameState(line + n, (int)sizeof s_frames[0] - n);
+#endif
 }
 
 // All of it, for a crash's report and F12's: the game's state now, then the three rings
@@ -384,6 +392,9 @@ static FILE * OpenLog() {
 }
 
 static FILE * LogFile() {
+#ifdef PORT_RELEASE
+	return nullptr;
+#endif
 	// (not a plain static: OpenLog says things while it opens — the arena's first pages are logged as they are
 	// taken, and taking them allocates, and the log's own opening allocates first — and a static asks the same
 	// question that is being asked. So the opening is claimed, and a nested ask gets no file: its line goes to
@@ -451,6 +462,9 @@ extern "C" void __wrap_abort(void) {
 #endif
 
 static void Print(const char * format, va_list args) {
+#ifdef PORT_RELEASE   // nothing is logged
+	return;
+#endif
 	FILE * file = LogFile();
 #ifdef __vita__
 	static volatile long keeping;
@@ -492,10 +506,12 @@ static void Print(const char * format, va_list args) {
 }
 
 void HostLog(const char * format, ...) {
+#ifndef PORT_RELEASE
 	va_list args;
 	va_start(args, format);
 	Print(format, args);
 	va_end(args);
+#endif
 }
 
 // The game closes as it should, for why: the log's last line says so (ENDED), which the next start looks for

@@ -38,6 +38,7 @@ void TickRateBegin() {
 
 BOOL g_draw60 = TRUE;
 float g_drawStep = 1.0f;
+BOOL g_drawFollows = TRUE;
 
 void TickRateDraw(BOOL drawn) {
 	static BOOL s_drawn60;

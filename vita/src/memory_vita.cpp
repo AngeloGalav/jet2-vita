@@ -8,6 +8,7 @@
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
 
 #include <errno.h>
 #include <pthread.h>
@@ -343,6 +344,10 @@ void HostVitaInit();   // vita/src/window_vita.cpp: the app util and the clocks
 // its first pages, and that is what opens the log. The same trick as the Android build's Home(), earlier still.
 __attribute__((constructor(1))) static void Workroom() {
 	if (chdir("ux0:/data/jet2")) {}
+#ifdef PORT_RELEASE
+	// A released build has none of the tests' switches (release.h), records nothing and logs nothing.
+	return;
+#endif
 	// The switches a computer's run is given in its environment (JSRF_SLOW=1 and the like) are read here from env.txt,
 	// a NAME=value a line, before anything asks for one. (By the kernel's own calls: there is no log or heap yet.)
 	SceUID file = sceIoOpen("ux0:/data/jet2/env.txt", SCE_O_RDONLY, 0);

@@ -2,6 +2,10 @@
 host does not see the game's headers, and on x64 their layout is not the Xbox's: a vtable pointer is eight bytes). */
 #include "ActSequence.hpp"
 #include "../Files/SaveData.hpp"
+#include "../Mission/CProgress.hpp"
+
+// Whether the loading screen is up (host/device.cpp HostSkipDraw)
+extern "C" int HostLoadingShown(void) { return g_lpProgress != 0 && g_lpProgress->active != 0; }
 
 // The m_NextMethod of the sequence action (host/start.cpp)
 extern "C" int * HostSequenceMethod(CActBase * sequence) {

@@ -49,6 +49,8 @@ SHADOW = BUILD / 'src'
 XDK = BUILD / 'xdk'
 OBJ = BUILD / 'obj'
 HOST_OBJ = BUILD / 'host'
+PORT_VERSION = (VITA / 'VERSION').read_text().strip()   # the port's own; Jet2's, which it is made from, is in ../VERSION
+RELEASE = False   # --release: without the log, the tests' switches and the recordings (vita/src/memory_vita.cpp)
 DEPS = VITA / 'deps'
 VITA_SRC = VITA / 'src'
 INCLUDE = VITA / 'include'
@@ -294,6 +296,8 @@ def compile_game():
         flags = up.x64_flags((m.group(1) if m else default).split()) + compiler['flags_game'].split()
         command = game_command(unit, flags)
         files = up.closure(unit.resolve(), set())
+        # the test builds' menu (src/JSRF/Menu/DevMenu.cpp), which a release is without
+        if not RELEASE and 'PORT_DEV' in text: command.append('-DPORT_DEV=1')
         digest = hashlib.sha256(json.dumps([*command]).encode())
         digest.update(own_headers)
         for f in sorted(files):
@@ -393,7 +397,8 @@ def host_command(src, obj):
     if src.stem in UNGUARDED: arch.append('-fno-threadsafe-statics')
     return [CLANGXX, *arch, '-c', '-g', '-O2', '-std=c++20', '-fms-extensions', '-fdeclspec', '-ffp-contract=off',
             '-w', '-ferror-limit=40', '-DNOMINMAX', '-D__vita__', '-DJET2_VITA=1',
-            f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"', *up.online_defines('-D'),
+            f'-DJET2_VERSION="{(PORT / "VERSION").read_text().strip()}"',
+            f'-DPORT_VERSION="{PORT_VERSION}"', *(['-DPORT_RELEASE=1', '-include', str(VITA_SRC / 'release.h')] if RELEASE else ['-DPORT_DEV=1']), *up.online_defines('-D'),
             f'-I{INCLUDE}', f'-I{SHIM}', f'-I{DEPS / "vita/include"}', f'-I{PORT / "host/posix"}', f'-I{PORT / "host"}',
             f'-I{VITA_SRC}', *SSE_INCLUDES, *CXX_BASE, '-idirafter', str(XDK),
             '-idirafter', str(SDK / 'arm-vita-eabi/include')]
@@ -404,7 +409,7 @@ def compile_host():
     sources += [s for s in sorted((PORT / 'host/posix').glob('*.cpp')) if s.name not in POSIX_SKIP]
     sources += sorted(VITA_SRC.glob('*.cpp'))
     headers = max(p.stat().st_mtime for p in [*PORT.glob('host/*.h'), *(PORT / 'host/posix').glob('*.h'),
-                                              *INCLUDE.glob('*'), *VITA_SRC.glob('*.h'), VITA / 'build.py'] if p.is_file())
+                                              *INCLUDE.glob('*'), *VITA_SRC.glob('*.h'), VITA / 'build.py', VITA / 'VERSION'] if p.is_file())
 
     def build(src):
         name = ('posix_' if src.parent.name == 'posix' else 'vita_' if src.parent.name == 'src' else '') + src.stem + '.o'
@@ -562,17 +567,23 @@ def make_vpk():
     subprocess.run([str(SDK / 'bin/vita-make-fself'), '-c', str(velf), str(fself)], check=True)
     sfo = OUT / 'param.sfo'
     # The Vita wants a version of two digits, a point and two more, and refuses to install a package with any other: of
-    # 0.9.26 it is told 00.09.
-    major, minor = ((PORT / 'VERSION').read_text().strip().split('.') + ['0'])[:2]
+    # 0.1.0 it is told 00.10, of 0.1.1 00.11 and of 1.2.3 01.23, so that each is above the last.
+    major, minor, patch = map(int, PORT_VERSION.split('.'))
+    assert minor < 10 and patch < 10, 'param.sfo has one digit for each'
     # (ATTRIBUTE2=12 asks for the larger memory of the games that need it, 365 MB in place of 256)
     subprocess.run([str(SDK / 'bin/vita-mksfoex'), '-s', f'TITLE_ID={TITLE_ID}',
-                    '-s', f'APP_VER={int(major):02}.{int(minor):02}', '-d', 'ATTRIBUTE2=12', 'JSRF', str(sfo)], check=True)
+                    '-s', f'APP_VER={major:02}.{minor}{patch}', '-d', 'ATTRIBUTE2=12', 'JSRF', str(sfo)], check=True)
     vpk = PORT / 'Jet2-vita.vpk'
     pack = [str(SDK / 'bin/vita-pack-vpk'), '-s', str(sfo), '-b', str(fself)]
     sce = VITA / 'sce_sys'
     for p in sorted(sce.rglob('*')):   # the icon, the loading picture and the LiveArea
         if p.is_file():
             pack += ['-a', f'{p}=sce_sys/{p.relative_to(sce).as_posix()}']
+    shaders = VITA / 'shaders.list'   # what the first start compiles (vita/shaderlist.py)
+    if shaders.exists():
+        pack += ['-a', f'{shaders}=shaders.list']
+    else:
+        print('no shaders.list: the game will compile each shader when it is first drawn with')
     subprocess.run(pack + [str(vpk)], check=True)
     print(f'packed {vpk.name}')
 
@@ -584,7 +595,11 @@ def main():
     ap.add_argument('--host', action='store_true')
     ap.add_argument('--link', action='store_true')
     ap.add_argument('--vpk', action='store_true')
+    ap.add_argument('--release', action='store_true', help='the package to publish')
     a = ap.parse_args()
+    if a.release:
+        global RELEASE, HOST_OBJ
+        RELEASE, HOST_OBJ, a.vpk = True, BUILD / 'host-release', True
     everything = not (a.stage or a.game or a.host or a.link or a.vpk)
     print(f'staging {SHADOW}')
     sync_shadow()
