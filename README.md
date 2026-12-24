@@ -79,8 +79,6 @@ They are in the game's own settings, from the title or the pause menu. If the ga
 | Fog, Can Glow (the light around the spray cans) | On, Off |
 | Pedestrians (how many people are in the streets) | All, Half, Few, None |
 
-The title screen always keeps to 30 fps.
-
 ## Status
 
 Playable, from the title through the first stages, with sound, the HUD and graffiti. What is open:
