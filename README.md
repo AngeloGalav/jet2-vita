@@ -22,7 +22,7 @@ jet2-vita plays Jet Set Radio Future from the Xbox disc's own files, as native c
 
 - The Xbox game itself, compiled for the Vita's processor: no emulation
 - Runs at the display's 960 x 544, or at 480p or 408p, which can be changed while playing
-- About 30 fps in the busiest streets, and more elsewhere; it is capped at 30 unless the settings say otherwise
+- About 30 fps in most of the busy streets, less in [the heaviest](#status), and more elsewhere; it is capped at 30 unless the settings say otherwise
 - The drawing spread over three of the processor's cores, and only the draws that need it blended or tested: both cost this chip dearly
 - The game's own shaders, translated on the console and kept on the card
 - Draw distances of the stage and of its objects, fog, the cans' glow, the number of pedestrians, texture quality and texture filtering in the settings
@@ -88,7 +88,7 @@ Playable, from the title through the first stages, with sound, the HUD and graff
 - No full playthrough has been done on the console
 - Entering a mission stops the picture for some seconds while its files are read
 - New shaders cause short pauses the first time they are needed
-- The busiest streets can drop below 30 fps
+- 99th Street, the heaviest level, runs below 30 fps in places, with drops to about 20; other busy streets can drop below 30 too
 - The game's reverb is off
 - Jet2's online play, custom music and mods are not offered on the Vita
 
