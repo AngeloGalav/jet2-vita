@@ -27,15 +27,25 @@ class Disc:
         return self.f.read(length)
 
     def find_root(self):
-        """The root directory's byte offset: one whose first record is a directory named Media, or whose first
-        two records are default.xbe and Media (what this disc has)."""
+        """Find an XDVDFS volume or fall back to the original ISO9660-style Xbox layout."""
+        magic = b'MICROSOFT*XBOX*MEDIA'
+        bases = (0, 0x18300000, 0x0FD90000, 0x02080000)
+        for base in bases:
+            volume_offset = base + 32 * SECTOR
+            if volume_offset + SECTOR > self.size:
+                continue
+            volume = self.read(volume_offset, SECTOR)
+            if len(volume) == SECTOR and volume[:20] == magic and volume[-20:] == magic:
+                sector, size = struct.unpack_from('<II', volume, 20)
+                return 'xdvdfs', base, sector, size
+
         for start in range(0x8000, min(self.size, 0x400000), SECTOR):
             d = self.read(start, SECTOR)
             for off in range(0, 8):
                 names = [n for n, _, _, _ in self.directory_bytes(d[off:], SECTOR - off)]
                 if 'Media' in names:
-                    return start + off
-        raise SystemExit('no root directory found in the first megabytes: is this an Xbox ISO9660 disc?')
+                    return 'iso9660', 0, start + off, 0
+        raise SystemExit('no Xbox XDVDFS or ISO9660 root directory found: is this an Xbox disc image?')
 
     def plausible(self, d, i):
         """Is there a record at d[i]: sector and size that fit the disc, known flags, a printable short name."""
@@ -74,30 +84,65 @@ class Disc:
         """The entries of the directory whose bytes start at the byte offset `at`."""
         return self.directory_bytes(self.read(at, max(size, SECTOR)), max(size, SECTOR))
 
+    def xdvdfs_directory(self, base, sector, size):
+        """Walk an XDVDFS binary directory table at base + sector * 2048."""
+        if not size:
+            return []
+        table = self.read(base + sector * SECTOR, size)
+        if len(table) < 14:
+            return []
+        if table[:2] == b'\xff\xff':
+            return []
+
+        out = []
+        pending = [0]
+        seen = set()
+        while pending:
+            at = pending.pop()
+            if at in seen or at + 14 > len(table):
+                continue
+            seen.add(at)
+            left, right = struct.unpack_from('<HH', table, at)
+            child, child_size = struct.unpack_from('<II', table, at + 4)
+            attributes, name_len = table[at + 12], table[at + 13]
+            if not name_len or at + 14 + name_len > len(table):
+                continue
+            name = table[at + 14:at + 14 + name_len].decode('ascii', 'replace')
+            if name not in ('.', '..'):
+                out.append((name, child, child_size, bool(attributes & 0x10)))
+            if left:
+                pending.append(left * 4)
+            if right:
+                pending.append(right * 4)
+        return out
+
 
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     disc = Disc(sys.argv[1])
     out = Path(sys.argv[2])
-    root = disc.find_root()
-    print(f'{sys.argv[1]}: root directory at 0x{root:x}')
+    kind, base, root_sector, root_size = disc.find_root()
+    root_offset = base + root_sector * SECTOR if kind == 'xdvdfs' else root_sector
+    print(f'{sys.argv[1]}: {kind} root at 0x{root_offset:x}')
 
     count, bytes_out = 0, 0
-    todo = [('', root, 0)]
+    todo = [('', base, root_sector, root_size)]
     while todo:
-        path, lba, size = todo.pop()
+        path, part_base, sector, size = todo.pop()
         here = out / path if path else out
         here.mkdir(parents=True, exist_ok=True)
-        for name, child, size, is_dir in disc.directory(lba, size):
+        entries = disc.xdvdfs_directory(part_base, sector, size) if kind == 'xdvdfs' else disc.directory(sector, size)
+        for name, child, child_size, is_dir in entries:
             if '/' in name or name in ('.', '..', ''):
                 continue
             if is_dir:
-                todo.append((f'{path}/{name}' if path else name, child * SECTOR, size))
+                next_sector = child if kind == 'xdvdfs' else child * SECTOR
+                todo.append((f'{path}/{name}' if path else name, part_base, next_sector, child_size))
             else:
                 with open(here / name, 'wb') as w:
-                    left = size
-                    at = child * SECTOR
+                    left = child_size
+                    at = part_base + child * SECTOR if kind == 'xdvdfs' else child * SECTOR
                     while left > 0:
                         block = disc.read(at, min(left, 1 << 20))
                         if not block:
@@ -106,7 +151,7 @@ def main():
                         at += len(block)
                         left -= len(block)
                 count += 1
-                bytes_out += size
+                bytes_out += child_size
                 if count % 200 == 0:
                     print(f'  {count} files, {bytes_out >> 20} MB', end='\r')
     print(f'\n{count} files, {bytes_out >> 20} MB out to {out}')
